@@ -1,0 +1,13 @@
+# Run this on a stronger/cooler PC (NOT on the overheating ThinkPad T410)
+# Usage:
+#   docker build -f Dockerfile.cross -t alqanas-rs-builder .
+#   docker run --rm -v "$PWD:/work" alqanas-rs-builder
+FROM rust:bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils file && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /opt/zig && curl -fsSL https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz | tar -xJ -C /opt/zig --strip-components=1
+ENV PATH="/opt/zig:${PATH}"
+RUN rustup target add armv7-unknown-linux-musleabihf
+
+WORKDIR /work
+CMD ["sh", "-c", "chmod +x scripts/zig-cc-arm.sh scripts/zig-ar-arm.sh && CC_armv7_unknown_linux_musleabihf=/work/scripts/zig-cc-arm.sh AR_armv7_unknown_linux_musleabihf=/work/scripts/zig-ar-arm.sh CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=/work/scripts/zig-cc-arm.sh cargo build --release --target armv7-unknown-linux-musleabihf && ls -lh target/armv7-unknown-linux-musleabihf/release/alqanas-rs"]

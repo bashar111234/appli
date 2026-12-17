@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="{{ brand.default_theme if brand and brand.default_theme else 'dark' }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>{{ brand.network_name if brand and brand.network_name else 'لوحة الفحص والإصلاح' }} — v{{ app_version }}</title>
+<link rel="stylesheet" href="/static/alqanas-theme.css">
+<script src="/static/alqanas-theme.js"></script>
+<style>
+.custom-bg-layer{
+  position:fixed;inset:0;z-index:-1;background-size:cover;background-position:center;
+  filter:brightness(.42);pointer-events:none;
+}
+body{min-height:100vh;padding:16px 14px 36px;margin:0}
+.wrap{max-width:1380px;margin:0 auto;position:relative;z-index:1}
+
+/* Topbar */
+.topbar{
+  background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-xl);
+  padding:14px 18px;box-shadow:var(--shadow-card);margin-bottom:16px;
+  display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+}
+.brand-box{display:flex;align-items:center;gap:12px}
+.brand-logo{width:40px;height:40px;border-radius:10px;object-fit:cover;background:var(--surface-inset);border:1px solid var(--border-strong)}
+.brand-title{font-size:1.12rem;font-weight:800;color:var(--text)}
+.brand-sub{font-size:.8rem;color:var(--muted);margin-top:2px}
+.nav-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+
+/* KPI Row (5 cards) */
+.kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px}
+@media(max-width:980px){.kpi-grid{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:600px){.kpi-grid{grid-template-columns:repeat(2,1fr)}}
+.kpi-card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);
+  padding:14px 16px;box-shadow:var(--shadow-card);border-right:4px solid var(--brand);
+}
+.kpi-card.ok{border-right-color:var(--ok)}
+.kpi-card.warn{border-right-color:var(--warn)}
+.kpi-card.purple{border-right-color:#8b5cf6}
+.kpi-card .klbl{font-size:.8rem;color:var(--muted);font-weight:600}
+.kpi-card .kval{font-size:1.65rem;font-weight:800;margin-top:4px;color:var(--text)}
+
+/* Cards & Forms */
+.card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
+  padding:18px;box-shadow:var(--shadow-card);margin-bottom:16px;
+}
+.card-head{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
+  margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border);
+}
+.card-head h2{font-size:1.05rem;font-weight:800;display:flex;align-items:center;gap:8px;margin:0;color:var(--text)}
+.sub-box{
+  background:var(--surface-inset);border:1px solid var(--border);border-radius:var(--radius-md);
+  padding:14px;margin-bottom:12px;
+}
+.form-row{display:grid;grid-template-columns:1.2fr .65fr .65fr 1.8fr .75fr;gap:10px;align-items:end}
+@media(max-width:960px){.form-row{grid-template-columns:1fr 1fr}}
+label.fld{display:block;font-size:.78rem;color:var(--text-2);margin-bottom:4px;font-weight:600}
+input[type="text"],input[type="number"],select{
+  width:100%;padding:9px 11px;border-radius:var(--radius-sm);
+  border:1px solid var(--border);background:var(--surface-inset);color:var(--text);font-size:.86rem;outline:none;
+}
+input:focus,select:focus{border-color:var(--brand)}
+
+/* 3-Stage Ops Bar */
+.ops-bar{
+  display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;
+  padding-top:12px;border-top:1px solid var(--border);
+}
+.chk-inline{
+  display:inline-flex;align-items:center;gap:7px;font-size:.82rem;color:var(--text);
+  background:var(--surface-inset);border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:7px 12px;cursor:pointer;
+}
+.chk-inline input{width:15px;height:15px;accent-color:var(--warn)}
+
+/* Progress & Live Log */
+.prog-wrap{background:var(--border);border-radius:999px;height:10px;overflow:hidden;margin:10px 0}
+.prog-fill{height:100%;background:var(--ok);width:0;transition:.25s}
+.log-box{
+  background:#050810;color:#cbd5e1;border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:10px 12px;font-size:.81rem;max-height:170px;overflow-y:auto;line-height:1.65;
+  white-space:pre-wrap;
+}
+
+/* Post-Audit Green Banner */
+.post-audit-bar{
+  display:none;background:var(--ok-bg);border:1px solid var(--ok-border);border-right:5px solid var(--ok);
+  border-radius:var(--radius-lg);padding:14px 18px;margin-bottom:16px;
+  justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+}
+.post-audit-bar.show{display:flex}
+
+/* Tables */
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.84rem}
+th,td{padding:9px 10px;border-bottom:1px solid var(--border);text-align:right;vertical-align:middle}
+th{color:var(--muted);font-weight:700;background:var(--surface-inset);white-space:nowrap}
+tr:hover td{background:var(--brand-bg)}
+.mono{font-family:"Consolas","Courier New",monospace;direction:ltr;display:inline-block}
+.b-ok{background:var(--ok-bg);color:var(--ok-fg);border:1px solid var(--ok-border)}
+.b-warn{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-border)}
+.b-err{background:var(--crit-bg);color:var(--crit-fg);border:1px solid var(--crit-border)}
+.b-info{background:var(--info-bg);color:var(--info-fg);border:1px solid var(--info-border)}
+.b-muted{background:var(--surface-inset);color:var(--muted);border:1px solid var(--border)}
+
+/* Modals */
+.modal-bg{
+  display:none;position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:999;
+  align-items:center;justify-content:center;padding:16px;
+}
+.modal-bg.open{display:flex}
+.modal{
+  background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-xl);
+  width:100%;max-width:860px;max-height:88vh;display:flex;flex-direction:column;
+  box-shadow:var(--shadow-modal);overflow:hidden;
+}
+.modal-head{
+  padding:14px 18px;border-bottom:1px solid var(--border);
+  display:flex;justify-content:space-between;align-items:center;
+}
+.modal-head h3{margin:0;font-size:1rem;color:var(--text)}
+.modal-body{padding:16px 18px;overflow-y:auto;flex:1}
+.modal-foot{
+  padding:12px 18px;border-top:1px solid var(--border);
+  display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
+}
+
+{% if is_root %}
+/* Root Silent Console (5 Tabs) */
+.root-shell{
+  border:2px solid var(--warn);background:var(--surface);border-radius:var(--radius-xl);
+  padding:18px;margin-top:24px;box-shadow:var(--shadow-card);
+}
+.root-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;border-bottom:1px solid var(--border);padding-bottom:10px}
+.rtab{
+  background:var(--surface-inset);border:1px solid var(--border);color:var(--muted);
+  padding:8px 13px;border-radius:9px;font-size:.82rem;font-weight:700;cursor:pointer;
+}
+.rtab.active{background:var(--warn);border-color:var(--warn);color:#0f172a}
+.rpanel{display:none}
+.rpanel.active{display:block}
+.stub-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+{% endif %}
+
+.toast{
+  position:fixed;bottom:18px;left:18px;background:var(--surface);border:1px solid var(--brand);
+  color:var(--text);padding:10px 16px;border-radius:var(--radius-sm);box-shadow:var(--shadow-modal);
+  font-size:.85rem;font-weight:600;z-index:1200;display:none;
+}
+.footer-fixed{text-align:center;color:var(--muted);font-size:.8rem;margin-top:24px}
+</style>
+</head>
+<body>
+{% if brand and brand.bg_url %}
+  <div class="custom-bg-layer" style="background-image:url('{{ brand.bg_url }}')"></div>
+{% else %}
+  <div id="alqanasBg" class="alqanas-bg-dark"></div>
+{% endif %}
+
+<div class="wrap">
+  <!-- 1. TOPBAR -->
+  <header class="topbar">
+    <div class="brand-box">
+      {% if brand and brand.logo_url %}
+        <img class="brand-logo" src="{{ brand.logo_url }}" alt="">
+      {% else %}
+        <div class="aq-brand-mark lg" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+          </svg>
+        </div>
+      {% endif %}
+      <div>
+        <div class="brand-title">{{ brand.network_name if brand and brand.network_name else 'لوحة الفحص والإصلاح الرئيسية' }}</div>
+        <div class="brand-sub">
+          الإصدار v{{ app_version }}
+          {% if brand and brand.support_phone %} • الدعم الفني: <span class="mono">{{ brand.support_phone }}</span>{% endif %}
+        </div>
+      </div>
+    </div>
+    <nav class="nav-btns">
+      <a class="btn btn-emerald" href="/noc">المراقبة الحية</a>
+      <a class="btn" href="/noc?open=mt">إعدادات المايكروتيك</a>
+      <button class="btn" type="button" onclick="openMonitorSettings()">إعدادات المراقبة</button>
+      <a class="btn" href="/manual/preview" target="_blank">دليل الاستخدام</a>
+      <a class="btn" href="/export/promo.pdf" target="_blank">ملخص الأداء PDF</a>
+      {% if is_root %}
+      <a class="btn" href="/manual/engineer/preview" target="_blank" style="border-color:var(--warn);color:var(--warn-fg)">دليل المهندس</a>
+      {% endif %}
+      <a class="btn" href="/setup">معالج الإعداد</a>
+      <button type="button" class="aq-theme-btn" data-theme-toggle>
+        <span class="aq-theme-icon-slot" aria-hidden="true">
+          <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </span>
+        <span class="aq-theme-label"></span>
+      </button>
+      <a class="btn btn-sm btn-danger" href="/logout">خروج</a>
+    </nav>
+  </header>
+
+  <!-- 1B. 5 KPI CARDS -->
+  <section class="kpi-grid">
+    <div class="kpi-card"><div class="klbl">إجمالي الأجهزة المكتشفة</div><div class="kval" id="kpiTotal">0</div></div>
+    <div class="kpi-card ok"><div class="klbl">الأجهزة السليمة</div><div class="kval" id="kpiOk" style="color:var(--ok-fg)">0</div></div>
+    <div class="kpi-card warn"><div class="klbl">تحتاج مراجعة / تنبيه</div><div class="kval" id="kpiWarn" style="color:var(--warn-fg)">0</div></div>
+    <div class="kpi-card purple"><div class="klbl">المفعّلة فيها المراقبة</div><div class="kval" id="kpiMon" style="color:#a78bfa">0</div></div>
+    <div class="kpi-card"><div class="klbl">التقارير المحفوظة</div><div class="kval" id="kpiRep">0</div></div>
+  </section>
+
+  <!-- 2. TARGET SELECTION & 3-STAGE OPERATIONS -->
+  <section class="card">
+    <div class="card-head">
+      <h2>تحديد النطاق والعمليات المتدرجة (3 مراحل)</h2>
+      <span style="font-size:.78rem;color:var(--muted)">يُستبعد تلقائياً البوابة (.1) وعنوان الجهاز نفسه وعناوين المايكروتك</span>
+    </div>
+
+    <div class="form-row">
+      <div>
+        <label class="fld">الشبكة (Subnet)</label>
+        <input type="text" id="inSubnet" value="{{ default_subnet }}" dir="ltr">
+      </div>
+      <div>
+        <label class="fld">من IP</label>
+        <input type="number" id="inStart" value="{{ default_start }}" min="1" max="254">
+      </div>
+      <div>
+        <label class="fld">إلى IP</label>
+        <input type="number" id="inEnd" value="{{ default_end }}" min="1" max="254">
+      </div>
+      <div>
+        <label class="fld">آيبيهات محددة (اختياري — يتجاوز النطاق)</label>
+        <input type="text" id="inCustomIps" placeholder="مثال: 10.0.2.76, 10.0.2.6" dir="ltr">
+      </div>
+      <div>
+        <label class="fld">الفاصل الزمني (ثانية)</label>
+        <input type="number" id="inDelay" value="0.5" min="0.2" max="10" step="0.1">
+      </div>
+    </div>
+
+    <div class="ops-bar">
+      <button class="btn btn-primary" type="button" id="btnScan" onclick="startScan()">1. استكشاف عادي للشبكة</button>
+
+      <button class="btn btn-emerald" type="button" id="btnAudit" onclick="startAudit()">2. فحص شامل للأجهزة</button>
+      <label class="chk-inline">
+        <input type="checkbox" id="chkDoScan">
+        <span>فحص الشبكات المجاورة (يفصل الواي فاي 1–3 ثوانٍ)</span>
+      </label>
+
+      <span id="stage3Wrap" style="display:none;gap:8px;align-items:center">
+        <button class="btn btn-purple" type="button" id="btnProv" onclick="startProvision()">3. تفعيل المراقبة الحية</button>
+      </span>
+
+      <button class="btn btn-danger btn-sm" type="button" id="btnStop" onclick="stopJob()" style="display:none;margin-right:auto">إيقاف العملية فوراً</button>
+    </div>
+
+    <!-- Progress & Live Clean Log -->
+    <div style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;font-size:.82rem;color:var(--muted)">
+        <span id="jobStatusLbl">جاهز لتنفيذ العمليات</span>
+        <span id="jobPctLbl">0%</span>
+      </div>
+      <div class="prog-wrap"><div class="prog-fill" id="jobProgFill"></div></div>
+      <div class="log-box" id="liveLogBox">بانتظار بدء العملية...</div>
+    </div>
+  </section>
+
+  <!-- 3. POST-AUDIT GREEN BAR (Shown only after a completed audit in this session) -->
+  <section class="post-audit-bar" id="postAuditBar">
+    <div>
+      <strong style="color:var(--ok-fg);font-size:1rem">الفحص الشامل مكتمل — يمكنك الآن مراجعة التقرير أو إصلاح الأعطال انتقائياً</strong>
+      <div style="font-size:.82rem;color:var(--muted);margin-top:2px">قبل أي تعديل يأخذ النظام نسخة احتياطية إلزامية تلقائياً مع إمكانية التراجع الفوري بضغطة زر.</div>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn btn-primary" type="button" onclick="openLatestReport()">عرض التقرير</button>
+      <button class="btn btn-emerald" type="button" onclick="openRemediationModal()">إصلاح الأعطال</button>
+    </div>
+  </section>
+
+  <!-- 4A. DEVICES TABLE -->
+  <section class="card">
+    <div class="card-head">
+      <h2>جدول سجل الأجهزة المكتشفة</h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="text" id="devSearch" oninput="renderDevices()" placeholder="بحث فوري (IP / اسم / موديل / MAC)..." style="width:240px">
+        <a class="btn btn-sm" href="/export/fleet.json" target="_blank">تصدير JSON</a>
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th><input type="checkbox" id="chkAllDevs" onchange="toggleAllDevs(this.checked)"></th>
+            <th>العنوان (IP)</th>
+            <th>الاسم</th>
+            <th>الموديل / الإصدار</th>
+            <th>MAC</th>
+            <th>الحالة</th>
+            <th>المراقبة</th>
+            <th>الملاحظات</th>
+            <th>إجراء</th>
+          </tr>
+        </thead>
+        <tbody id="devTbody">
+          <tr><td colspan="9" style="text-align:center;color:var(--muted)">جاري تحميل الأجهزة...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 4B. ROLLBACK & REMEDIATION HISTORY -->
+  <section class="card" id="rollbackCard" style="display:none">
+    <div class="card-head">
+      <h2>سجل الإصلاحات والتراجع الفوري</h2>
+      <button class="btn btn-sm" type="button" onclick="loadRollbackHistory()">تحديث</button>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>التاريخ</th><th>العنوان (IP)</th><th>العملية / التعديلات</th><th>النتيجة</th><th>التراجع الفوري</th></tr>
+        </thead>
+        <tbody id="rbTbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 4C. SAVED REPORTS -->
+  <section class="card">
+    <div class="card-head">
+      <h2>سجل التقارير المحفوظة</h2>
+      <button class="btn btn-primary btn-sm" type="button" onclick="generateFullReportNow()">+ إصدار تقرير شامل للأسطول الآن</button>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>#</th><th>عنوان التقرير</th><th>التاريخ</th><th>الإجراءات</th></tr>
+        </thead>
+        <tbody id="repTbody">
+          <tr><td colspan="4" style="text-align:center;color:var(--muted)">لا توجد تقارير محفوظة بعد</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {% if is_root %}
+  <!-- ================= SILENT ROOT-ONLY 5-TAB CONSOLE ================= -->
+  <section class="root-shell">
+    <div class="card-head" style="border-bottom-color:var(--warn)">
+      <h2 style="color:var(--warn-fg)">لوحة المهندس الصامتة (root فقط — مخفية تماماً عن admin)</h2>
+      <span class="badge b-warn">5 تبويبات هندسية</span>
+    </div>
+
+    <div class="root-tabs">
+      <button class="rtab active" type="button" onclick="switchRootTab(1, this)">1. الأمان والإنقاذ</button>
+      <button class="rtab" type="button" onclick="switchRootTab(2, this)">2. المنصات والباتشات</button>
+      <button class="rtab" type="button" onclick="switchRootTab(3, this)">3. شجر العتاد (DTS)</button>
+      <button class="rtab" type="button" onclick="switchRootTab(4, this)">4. تيرمينال SSH و OTA</button>
+      <button class="rtab" type="button" onclick="switchRootTab(5, this)">5. مراقب SSH المؤقتة والسجل الخام</button>
+    </div>
+
+    <!-- Root Tab 1: Security & Rescue IP -->
+    <div class="rpanel active" id="rtab-1">
+      <div class="sub-box" style="border-right:4px solid var(--warn)">
+        <div style="font-weight:700;color:var(--warn-fg);margin-bottom:4px">عنوان IP الإنقاذ الثابت (Rescue Static IP)</div>
+        <div style="font-size:.82rem;color:var(--muted);line-height:1.6">
+          العنوان الاحتياطي القياسي للوصول المباشر للجهاز عند تغيّر DHCP: <strong class="mono" style="color:var(--text)">{{ rescue_ip or '192.168.88.250' }}</strong>
+          (مُوثّق للمطوّر/المالك فقط — لا يُعدّل على واجهة الشبكة الحية تلقائياً دون أمر صريح).
+        </div>
+      </div>
+      <div class="stub-grid">
+        <a class="btn" href="/manual/engineer/preview" target="_blank">دليل المهندس التفصيلي (HTML)</a>
+        <a class="btn" href="/manual/engineer/pdf" target="_blank">تنزيل دليل المهندس (PDF)</a>
+        <button class="btn" type="button" onclick="toast('بصمة العتاد — جاهزة لمرحلة قفل جهاز Rust')">عرض بصمة العتاد</button>
+        <button class="btn" type="button" onclick="toast('تفعيل ربط الشبكة — جاهزة لمرحلة قفل جهاز Rust')">تفعيل ربط الشبكة</button>
+      </div>
+    </div>
+
+    <!-- Root Tab 2: Platforms & Patches -->
+    <div class="rpanel" id="rtab-2">
+      <div class="sub-box">
+        <div style="font-weight:700;margin-bottom:8px">الباتشات المثبّتة حالياً ({{ patches|length }}):</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+          {% for p in patches %}
+          <span class="badge b-info mono">{{ p }}</span>
+          {% else %}
+          <span style="color:var(--muted);font-size:.82rem">لا توجد ملفات باتش في المجلد</span>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <!-- Root Tab 3: Captured Hardware DTS Trees (Live Connected) -->
+    <div class="rpanel" id="rtab-3">
+      <div style="margin-bottom:10px"><button class="btn btn-sm" type="button" onclick="loadRootProfiles()">تحديث شجر العتاد المكتشفة</button></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>IP</th><th>الموديل / اللوحة</th><th>السوفت / النواة</th><th>التخزين المتاح</th><th>عرض DTS</th></tr></thead>
+          <tbody id="dtsTbody"><tr><td colspan="5" style="color:var(--muted)">اضغط تحديث لعرض الأجهزة المكتشفة</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Root Tab 4: SSH Terminal, OTA & Live RAM -->
+    <div class="rpanel" id="rtab-4">
+      <div class="stub-grid">
+        <button class="btn" type="button" onclick="toast('تيرمينال SSH — جاهز لمرحلة جهاز Rust')">فتح تيرمينال SSH</button>
+        <button class="btn" type="button" onclick="toast('تحديث OTA — جاهز لمرحلة جهاز Rust')">تحديث النظام OTA</button>
+        <button class="btn" type="button" onclick="toast('سجل الرام الحي — جاهز لمرحلة جهاز Rust')">عرض سجل الرام الحي</button>
+      </div>
+    </div>
+
+    <!-- Root Tab 5: Temp SSH Watchdog & Raw Engineering Log (Live Connected) -->
+    <div class="rpanel" id="rtab-5">
+      <div style="margin-bottom:10px"><button class="btn btn-sm" type="button" onclick="loadRootWatchdog()">تحديث جلسات SSH المؤقتة</button></div>
+      <div class="tbl-wrap" style="margin-bottom:12px">
+        <table>
+          <thead><tr><th>IP</th><th>الاستراتيجية</th><th>الوضع</th><th>الحالة</th><th>إجراء</th></tr></thead>
+          <tbody id="wdTbody"><tr><td colspan="5" style="color:var(--muted)">اضغط تحديث للفحص</td></tr></tbody>
+        </table>
+      </div>
+      <div style="font-size:.82rem;color:var(--warn-fg);font-weight:700;margin-bottom:4px">السجل الهندسي الخام (Raw Engineering Log):</div>
+      <div class="log-box" id="rawEngLogBox" style="direction:ltr;text-align:left">...</div>
+    </div>
+  </section>
+  {% endif %}
+
+  <div class="footer-fixed">{{ report_footer }}</div>
+</div>
+
+<!-- MODAL: Selective Remediation -->
+<div class="modal-bg" id="remedModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>نافذة إصلاح الأعطال الانتقائية (معاينة وموافقة)</h3>
+      <button class="btn btn-sm" type="button" onclick="closeModal('remedModal')">✕ إغلاق</button>
+    </div>
+    <div class="modal-body" id="remedBody">جاري تجهيز خطة الإصلاح...</div>
+    <div class="modal-foot">
+      <span style="font-size:.8rem;color:var(--muted)">يتم أخذ نسخة احتياطية إلزامية قبل تطبيق التعديلات المحددة.</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" onclick="buildRemedPreview()">إعادة بناء المعاينة</button>
+        <button class="btn btn-emerald" type="button" id="btnApplyRemed" onclick="applySelectedRemed()">تطبيق الإصلاحات المحددة</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Device Details -->
+<div class="modal-bg" id="devModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="devModalTitle">تفاصيل الجهاز</h3>
+      <button class="btn btn-sm" type="button" onclick="closeModal('devModal')">✕ إغلاق</button>
+    </div>
+    <div class="modal-body" id="devModalBody"></div>
+  </div>
+</div>
+
+<!-- MODAL: Monitoring Settings (Opaque for Admin) -->
+<div class="modal-bg" id="monModal">
+  <div class="modal" style="max-width:540px">
+    <div class="modal-head">
+      <h3>إعدادات المراقبة والتشغيل</h3>
+      <button class="btn btn-sm" type="button" onclick="closeModal('monModal')">✕ إغلاق</button>
+    </div>
+    <div class="modal-body">
+      <div style="margin-bottom:12px">
+        <label class="fld">فاصل قراءة المراقبة (ثانية)</label>
+        <input type="number" id="setMonInterval" value="60" min="15" max="600">
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="fld">فترة حفظ السجلات (أيام)</label>
+        <input type="number" id="setRetDays" value="90" min="7" max="365">
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="fld">نطاق التنظيم اللاسلكي (الدولة)</label>
+        <input type="text" id="setCountry" value="PA" dir="ltr" maxlength="4">
+      </div>
+      {% if is_root %}
+      <div style="margin-bottom:12px">
+        <label class="fld">SNMP Community (root فقط)</label>
+        <input type="text" id="setMonKey" dir="ltr">
+      </div>
+      {% endif %}
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <button class="btn btn-primary" type="button" onclick="saveMonitorSettings()">حفظ الإعدادات</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toastEl"></div>
+
+<script>
+const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+let DEVICES = [];
+let REPORTS = [];
+let LAST_PLAN_DATA = null;
+let WAS_RUNNING = false;
+let LAST_JOB_KIND = '';
+
+function apiFetch(url, opts){
+  const o = Object.assign({}, opts || {});
+  const h = Object.assign({}, o.headers || {});
+  if((o.method || 'GET').toUpperCase() !== 'GET'){
+    h['X-CSRF-Token'] = CSRF_TOKEN;
+  }
+  o.headers = h;
+  return fetch(url, o);
+}
+
+function toast(msg){
+  const el = document.getElementById('toastEl');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { el.style.display = 'none'; }, 3200);
+}
+function openModal(id){ document.getElementById(id).classList.add('open'); }
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function getSelectedIps(){
+  return Array.from(document.querySelectorAll('.dev-chk:checked')).map(c => c.value);
+}
+function toggleAllDevs(checked){
+  document.querySelectorAll('.dev-chk').forEach(c => { c.checked = checked; });
+}
+
+async function loadDevices(){
+  const r = await apiFetch('/api/devices');
+  const j = await r.json();
+  if(!j.ok) return;
+  DEVICES = (j.devices || []).filter(d => d.status !== 'empty');
+  updateKpis();
+  renderDevices();
+  document.getElementById('stage3Wrap').style.display = DEVICES.length ? 'inline-flex' : 'none';
+}
+
+function updateKpis(){
+  const total = DEVICES.length;
+  const ok = DEVICES.filter(d => d.health === 'ok' || d.health === 'healthy' || d.status === 'other_device').length;
+  const warn = DEVICES.filter(d => ['warn','warning','crit','critical','auth_failed'].includes(d.health) || d.status === 'auth_failed').length;
+  const mon = DEVICES.filter(d => !!d.has_snmpd).length;
+  document.getElementById('kpiTotal').textContent = total;
+  document.getElementById('kpiOk').textContent = ok;
+  document.getElementById('kpiWarn').textContent = warn;
+  document.getElementById('kpiMon').textContent = mon;
+  document.getElementById('kpiRep').textContent = REPORTS.length;
+}
+
+function renderDevices(){
+  const q = (document.getElementById('devSearch').value || '').trim().toLowerCase();
+  const list = DEVICES.filter(d => {
+    if(!q) return true;
+    const hay = `${d.ip} ${d.custom_name||''} ${d.hostname||''} ${d.model_group||''} ${d.model||''} ${d.mac||''}`.toLowerCase();
+    return hay.includes(q);
+  });
+  const tb = document.getElementById('devTbody');
+  if(!list.length){
+    tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted)">لا توجد أجهزة مطابقة — ابدأ بالمرحلة 1 (استكشاف عادي للشبكة)</td></tr>';
+    return;
+  }
+  tb.innerHTML = list.map(d => {
+    const name = d.custom_name ? `${d.custom_name} (${d.hostname||d.ip})` : (d.hostname || '—');
+    const h = d.health || '';
+    const hBadge = (h === 'ok' || h === 'healthy') ? '<span class="badge b-ok">سليم ✓</span>'
+      : (h === 'warn' || h === 'warning') ? '<span class="badge b-warn">تنبيه</span>'
+      : (h === 'crit' || h === 'critical') ? '<span class="badge b-err">حرج</span>'
+      : (d.status === 'other_device') ? '<span class="badge b-info">قياسي ✓</span>'
+      : '<span class="badge b-muted">مكتشف</span>';
+    const monBadge = d.has_snmpd
+      ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>';
+    const noteHtml = esc(d.last_note || '—');
+    return `<tr>
+      <td><input type="checkbox" class="dev-chk" value="${esc(d.ip)}"></td>
+      <td class="mono">${esc(d.ip)}</td>
+      <td><strong>${esc(name)}</strong></td>
+      <td>${esc(d.model_group || d.model || '—')} <div style="font-size:.75rem;color:var(--muted)">${esc(d.fw_subgroup || '')}</div></td>
+      <td class="mono" style="font-size:.78rem">${esc(d.mac || '—')}</td>
+      <td>${hBadge}</td>
+      <td>${monBadge}</td>
+      <td style="font-size:.8rem">${noteHtml}</td>
+      <td><button class="btn btn-sm js-dev-detail" type="button" data-ip="${esc(d.ip)}">تفاصيل</button></td>
+    </tr>`;
+  }).join('');
+}
+
+document.getElementById('devTbody').addEventListener('click', (e) => {
+  const btn = e.target.closest('.js-dev-detail');
+  if(btn && btn.dataset.ip) openDevDetail(btn.dataset.ip);
+});
+
+async function startScan(){
+  const payload = {
+    subnet: document.getElementById('inSubnet').value.trim(),
+    start_ip: parseInt(document.getElementById('inStart').value || '1', 10),
+    end_ip: parseInt(document.getElementById('inEnd').value || '115', 10),
+    custom_ips: document.getElementById('inCustomIps').value.trim(),
+    delay: parseFloat(document.getElementById('inDelay').value || '0.5'),
+  };
+  const r = await apiFetch('/api/scan/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  const j = await r.json();
+  toast(j.ok ? `بدأ الاستكشاف على ${j.count} عنوان...` : (j.error || 'تعذر البدء'));
+}
+
+async function startAudit(){
+  const ips = getSelectedIps();
+  const payload = {
+    ips,
+    custom_ips: document.getElementById('inCustomIps').value.trim(),
+    do_scan: document.getElementById('chkDoScan').checked,
+    delay: parseFloat(document.getElementById('inDelay').value || '0.5'),
+  };
+  const r = await apiFetch('/api/audit/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  const j = await r.json();
+  toast(j.ok ? `بدأ الفحص الشامل على ${j.count} جهاز...` : (j.error || 'تعذر البدء'));
+}
+
+async function startProvision(){
+  let ips = getSelectedIps();
+  if(!ips.length) ips = DEVICES.filter(d => d.status === 'ready_to_patch').map(d => d.ip);
+  const r = await apiFetch('/api/provision/start', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ips, delay: parseFloat(document.getElementById('inDelay').value || '0.5')})
+  });
+  const j = await r.json();
+  toast(j.ok ? `بدأ تفعيل المراقبة على ${j.count} جهاز...` : (j.error || 'لا توجد أجهزة جاهزة للتفعيل'));
+}
+
+async function stopJob(){
+  await apiFetch('/api/job/stop', {method:'POST'});
+  toast('تم إرسال أمر الإيقاف الفوري');
+}
+
+async function pollStatus(){
+  try{
+    const r = await apiFetch('/api/status');
+    const j = await r.json();
+    if(!j.ok) return;
+    const job = j.job || {};
+    const running = !!job.running;
+    const total = job.total || 0;
+    const done = job.done || 0;
+    const pct = total ? Math.min(100, Math.round((done * 100) / total)) : 0;
+
+    document.getElementById('btnStop').style.display = running ? 'inline-flex' : 'none';
+    document.getElementById('btnScan').disabled = running;
+    document.getElementById('btnAudit').disabled = running;
+    document.getElementById('jobProgFill').style.width = pct + '%';
+    document.getElementById('jobPctLbl').textContent = pct + '%';
+    document.getElementById('jobStatusLbl').textContent = running
+      ? `جاري التنفيذ (${done}/${total}) — الجهاز الحالي: ${job.current_ip || '...'}`
+      : (total ? `انتهت العملية (${done}/${total})` : 'جاهز لتنفيذ العمليات');
+
+    const logs = job.clean_logs && job.clean_logs.length ? job.clean_logs : (job.logs || []);
+    if(logs.length){
+      const box = document.getElementById('liveLogBox');
+      box.textContent = logs.join('\n');
+      box.scrollTop = box.scrollHeight;
+    }
+    const rawBox = document.getElementById('rawEngLogBox');
+    if(rawBox && job.logs) rawBox.textContent = job.logs.join('\n');
+
+    if(running) LAST_JOB_KIND = job.kind || job.type || '';
+    if(WAS_RUNNING && !running){
+      await loadDevices();
+      await loadReports();
+      await loadRollbackHistory();
+      if(LAST_JOB_KIND === 'audit' || LAST_JOB_KIND === 'fix_preview' || LAST_JOB_KIND === 'remediate_preview'){
+        document.getElementById('postAuditBar').classList.add('show');
+        if(LAST_JOB_KIND === 'fix_preview' || LAST_JOB_KIND === 'remediate_preview') loadRemedPlanIntoModal();
+      }
+    }
+    WAS_RUNNING = running;
+  }catch(e){}
+}
+
+/* Remediation Modal */
+async function openRemediationModal(){
+  openModal('remedModal');
+  await loadRemedPlanIntoModal();
+}
+async function buildRemedPreview(){
+  let ips = getSelectedIps();
+  if(!ips.length) ips = DEVICES.filter(d => d.status !== 'other_device').map(d => d.ip);
+  const r = await apiFetch('/api/remediate/preview', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ips, delay: parseFloat(document.getElementById('inDelay').value || '0.5')})
+  });
+  const j = await r.json();
+  document.getElementById('remedBody').innerHTML = j.ok
+    ? `<div style="color:var(--brand-fg)">جاري بناء خطة المعاينة لـ ${j.count} جهاز... ستظهر النتائج تلقائياً فور الانتهاء.</div>`
+    : `<div style="color:var(--crit-fg)">${esc(j.error || 'تعذر بناء المعاينة')}</div>`;
+}
+async function loadRemedPlanIntoModal(){
+  const r = await apiFetch('/api/remediate/plan');
+  const j = await r.json();
+  LAST_PLAN_DATA = j.plan || {plans:[]};
+  const plans = LAST_PLAN_DATA.plans || [];
+  if(!plans.length){
+    document.getElementById('remedBody').innerHTML = '<div style="color:var(--muted)">لا توجد خطة معاينة جاهزة بعد — اضغط «إعادة بناء المعاينة» لفحص الأعطال القابلة للإصلاح.</div>';
+    return;
+  }
+  document.getElementById('remedBody').innerHTML = plans.map(p => {
+    const items = p.changes || p.items || [];
+    if(!items.length) return '';
+    return `<div class="sub-box">
+      <div style="font-weight:700;margin-bottom:8px;color:var(--brand-fg)">${esc(p.hostname || p.ip)} (<span class="mono">${esc(p.ip)}</span>)</div>
+      ${items.map(it => {
+        const iid = it.item_id || `${p.ip}::${it.rule_id || it.id || ''}`;
+        return `<label class="chk-inline" style="display:flex;margin-bottom:6px;width:100%">
+          <input type="checkbox" class="rem-item-chk" data-ip="${esc(p.ip)}" data-rule="${esc(it.rule_id || it.id || '')}" data-item-id="${esc(iid)}" checked>
+          <span><strong>${esc(it.title || it.rule_id || 'تحسين')}</strong> — <span style="color:var(--muted)">${esc(it.detail || it.reason || '')}</span></span>
+        </label>`;
+      }).join('')}
+    </div>`;
+  }).join('') || '<div style="color:var(--ok-fg)">جميع الأجهزة المفحوصة سليمة ولا تحتاج إصلاحات حالياً ✓</div>';
+}
+async function applySelectedRemed(){
+  const chks = Array.from(document.querySelectorAll('.rem-item-chk'));
+  const ips = [...new Set(chks.filter(c => c.checked).map(c => c.dataset.ip))];
+  const enabled_rules = [...new Set(chks.filter(c => c.checked).map(c => c.dataset.rule).filter(Boolean))];
+  const disabled_items = chks.filter(c => !c.checked).map(c => c.dataset.itemId).filter(Boolean);
+  if(!ips.length){ toast('حدد إصلاحاً واحداً على الأقل'); return; }
+  const r = await apiFetch('/api/remediate/apply', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ips, enabled_rules, disabled_items})
+  });
+  const j = await r.json();
+  toast(j.ok ? `بدأ تطبيق الإصلاحات المحددة على ${j.count} جهاز...` : (j.error || 'تعذر التطبيق'));
+  if(j.ok) closeModal('remedModal');
+}
+
+/* Device Details */
+async function openDevDetail(ip){
+  openModal('devModal');
+  document.getElementById('devModalTitle').textContent = `تفاصيل الجهاز — ${ip}`;
+  document.getElementById('devModalBody').textContent = 'جاري التحميل...';
+  const r = await apiFetch(`/api/device/${encodeURIComponent(ip)}`);
+  const j = await r.json();
+  if(!j.ok){ document.getElementById('devModalBody').textContent = 'تعذر جلب البيانات'; return; }
+  const d = j.device || {};
+  const a = j.audit || {};
+  const findings = Array.isArray(a.findings) ? a.findings : (Array.isArray(a.issues) ? a.issues : []);
+  const findingsHtml = findings.length
+    ? `<div class="sub-box"><strong>الملاحظات والأعطال المكتشفة:</strong><ul style="margin:6px 18px">${findings.map(x => {
+        if(typeof x === 'string') return `<li>${esc(x)}</li>`;
+        return `<li><strong>${esc(x.title || x.code || 'ملاحظة')}:</strong> ${esc(x.detail || x.msg || '')}</li>`;
+      }).join('')}</ul></div>`
+    : '';
+  document.getElementById('devModalBody').innerHTML = `
+    <div class="sub-box">
+      <div><strong>الاسم:</strong> ${esc(d.custom_name || d.hostname || '—')} | <strong>IP:</strong> <span class="mono">${esc(d.ip)}</span></div>
+      <div><strong>الموديل:</strong> ${esc(d.model_group || d.model || '—')} | <strong>MAC:</strong> <span class="mono">${esc(d.mac || '—')}</span></div>
+      <div><strong>الحالة:</strong> ${esc(d.health || d.status || '—')} | <strong>الملاحظات:</strong> ${esc(d.last_note || '—')}</div>
+    </div>
+    ${findingsHtml}
+  `;
+}
+
+/* Rollback History */
+async function loadRollbackHistory(){
+  const r = await apiFetch('/api/remediate/history');
+  const j = await r.json();
+  const rows = j.history || [];
+  document.getElementById('rollbackCard').style.display = rows.length ? 'block' : 'none';
+  document.getElementById('rbTbody').innerHTML = rows.slice(0, 20).map(h => `
+    <tr>
+      <td class="mono" style="font-size:.78rem">${esc(h.created_at || h.ts || '')}</td>
+      <td class="mono">${esc(h.ip || '')}</td>
+      <td>${esc(h.summary || h.wave || 'إصلاح')}</td>
+      <td><span class="badge ${h.status==='ok'?'b-ok':'b-warn'}">${esc(h.status || 'تم')}</span></td>
+      <td>${h.backup_file ? `<button class="btn btn-sm js-rb-btn" type="button" data-ip="${esc(h.ip)}" data-backup="${esc(h.backup_file)}">تراجع فوري</button>` : '—'}</td>
+    </tr>`).join('');
+}
+document.getElementById('rbTbody').addEventListener('click', (e) => {
+  const btn = e.target.closest('.js-rb-btn');
+  if(btn && btn.dataset.ip && btn.dataset.backup){
+    doRollback(btn.dataset.ip, btn.dataset.backup);
+  }
+});
+async function doRollback(ip, bkp){
+  if(!confirm(`هل تريد استعادة إعدادات الجهاز ${ip} إلى ما قبل الإصلاح؟`)) return;
+  const r = await apiFetch('/api/remediate/rollback', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ip, backup_file: bkp})
+  });
+  const j = await r.json();
+  toast(j.ok ? `بدأ التراجع الفوري للجهاز ${ip}...` : (j.error || 'تعذر التراجع'));
+}
+
+/* Reports */
+async function loadReports(){
+  const r = await apiFetch('/api/reports');
+  const j = await r.json();
+  REPORTS = j.reports || [];
+  updateKpis();
+  const tb = document.getElementById('repTbody');
+  if(!REPORTS.length){
+    tb.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted)">لا توجد تقارير محفوظة بعد</td></tr>';
+    return;
+  }
+  tb.innerHTML = REPORTS.slice(0, 25).map(rep => `
+    <tr>
+      <td>#${rep.id}</td>
+      <td><strong>${esc(rep.title || 'تقرير فحص')}</strong></td>
+      <td class="mono" style="font-size:.78rem">${esc(rep.created_at || '')}</td>
+      <td style="display:flex;gap:6px">
+        <a class="btn btn-sm" href="/reports/preview/${rep.id}" target="_blank">معاينة</a>
+        <a class="btn btn-primary btn-sm" href="/reports/pdf/${rep.id}" target="_blank">PDF</a>
+      </td>
+    </tr>`).join('');
+}
+function openLatestReport(){
+  if(REPORTS.length) window.open(`/reports/preview/${REPORTS[0].id}`, '_blank');
+  else generateFullReportNow();
+}
+async function generateFullReportNow(){
+  toast('جاري إصدار التقرير الشامل للأسطول...');
+  const r = await apiFetch('/api/reports/full_fleet', {method:'POST'});
+  const j = await r.json();
+  if(j.ok){
+    await loadReports();
+    toast('تم إصدار التقرير بنجاح ✓');
+    const rid = (j.report && j.report.id) || j.report_id;
+    if(rid) window.open(`/reports/preview/${rid}`, '_blank');
+  } else {
+    toast(j.error || 'تعذر إصدار التقرير');
+  }
+}
+
+/* Monitoring Settings */
+async function openMonitorSettings(){
+  openModal('monModal');
+  const r = await apiFetch('/api/settings');
+  const j = await r.json();
+  if(j.ok){
+    const s = j.settings || j;
+    document.getElementById('setMonInterval').value = s.snmp_interval || 60;
+    document.getElementById('setRetDays').value = s.snmp_retention_days || 90;
+    document.getElementById('setCountry').value = s.target_country || 'PA';
+    const kEl = document.getElementById('setMonKey');
+    if(kEl) kEl.value = s.snmp_community || '';
+  }
+}
+async function saveMonitorSettings(){
+  const payload = {
+    snmp_interval: parseInt(document.getElementById('setMonInterval').value || '60', 10),
+    snmp_retention_days: parseInt(document.getElementById('setRetDays').value || '90', 10),
+    target_country: document.getElementById('setCountry').value.trim().toUpperCase() || 'PA',
+  };
+  const kEl = document.getElementById('setMonKey');
+  if(kEl) payload.snmp_community = kEl.value.trim();
+  const r = await apiFetch('/api/settings', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const j = await r.json();
+  toast(j.ok ? 'تم حفظ الإعدادات بنجاح ✓' : (j.error || 'تعذر الحفظ'));
+  if(j.ok) closeModal('monModal');
+}
+
+{% if is_root %}
+/* Root Silent Console Helpers */
+function switchRootTab(n, btn){
+  document.querySelectorAll('.rtab').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.rpanel').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  const p = document.getElementById('rtab-' + n);
+  if(p) p.classList.add('active');
+  if(n === 3) loadRootProfiles();
+  if(n === 5) loadRootWatchdog();
+}
+async function loadRootProfiles(){
+  const r = await apiFetch('/api/root/profiles');
+  const j = await r.json();
+  const rows = j.profiles || [];
+  const tb = document.getElementById('dtsTbody');
+  if(!tb) return;
+  tb.innerHTML = rows.length ? rows.map(p => `
+    <tr>
+      <td class="mono">${esc(p.ip)}</td>
+      <td>${esc(p.model || p.board_name || '—')}</td>
+      <td>${esc(p.fw_version || '')} (${esc(p.kernel || '')})</td>
+      <td>${p.overlay_free_kb != null ? p.overlay_free_kb + ' KB' : '—'}</td>
+      <td><button class="btn btn-sm" type="button" onclick="viewDts(${p.id})">عرض</button></td>
+    </tr>`).join('') : '<tr><td colspan="5" style="color:var(--muted)">لا توجد بصمات عتاد مسجلة بعد</td></tr>';
+}
+async function viewDts(id){
+  const r = await apiFetch(`/api/root/profile/${id}`);
+  const j = await r.json();
+  openModal('devModal');
+  document.getElementById('devModalTitle').textContent = `شجرة العتاد (DTS) — #${id}`;
+  document.getElementById('devModalBody').innerHTML = `<pre style="direction:ltr;text-align:left;font-size:.78rem;white-space:pre-wrap">${esc(JSON.stringify(j.profile || j, null, 2))}</pre>`;
+}
+async function loadRootWatchdog(){
+  const r = await apiFetch('/api/root/watchdog');
+  const j = await r.json();
+  const rows = j.open_sessions || j.sessions || [];
+  const tb = document.getElementById('wdTbody');
+  if(!tb) return;
+  tb.innerHTML = rows.length ? rows.map(s => `
+    <tr>
+      <td class="mono">${esc(s.ip)}</td>
+      <td>${esc(s.strategy_used || '—')}</td>
+      <td>${esc(s.mode || '—')}</td>
+      <td><span class="badge ${s.status==='open'?'b-warn':'b-ok'}">${esc(s.status)}</span></td>
+      <td>${s.status==='open' ? `<button class="btn btn-danger btn-sm js-wd-close" type="button" data-ip="${esc(s.ip)}">إغلاق SSH</button>` : '—'}</td>
+    </tr>`).join('') : '<tr><td colspan="5" style="color:var(--muted)">لا توجد جلسات SSH مؤقتة مفتوحة ✓</td></tr>';
+}
+document.getElementById('wdTbody').addEventListener('click', (e) => {
+  const btn = e.target.closest('.js-wd-close');
+  if(btn && btn.dataset.ip) closeWd(btn.dataset.ip);
+});
+async function closeWd(ip){
+  const r = await apiFetch('/api/root/watchdog/close', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ip})});
+  const j = await r.json();
+  toast(j.ok ? `تم إغلاق SSH للجهاز ${ip}` : (j.error || 'تعذر الإغلاق'));
+  loadRootWatchdog();
+}
+{% endif %}
+
+(async function init(){
+  await loadDevices();
+  await loadReports();
+  await loadRollbackHistory();
+  await pollStatus();
+  setInterval(pollStatus, 2500);
+})();
+</script>
+</body>
+</html>

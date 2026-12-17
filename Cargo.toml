@@ -1,0 +1,35 @@
+[package]
+name = "alqanas-rs"
+version = "0.1.0"
+edition = "2021"
+description = "ALQANAS Network Appliance - Rust Lab MVP (kt,kt9200ti / IPQ4019)"
+
+[dependencies]
+axum = { version = "0.7", features = ["multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "process", "sync", "fs", "signal", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+minijinja = { version = "2", features = ["loader"] }
+sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = "0.12"
+md-5 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+urlencoding = "2"
+regex = "1"
+ipnet = "2"
+ureq = { version = "2.10", default-features = false, features = ["tls", "json"] }
+http = "1"
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

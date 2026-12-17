@@ -1,0 +1,2542 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="{{ brand.default_theme if brand and brand.default_theme else 'dark' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>{% if is_root %}مركز المراقبة الحية SNMP NOC{% else %}مركز المراقبة الحية{% endif %} — {{ brand.network_name if brand and brand.network_name else 'نظام القناص' }} (v{{ app_version }})</title>
+<link rel="stylesheet" href="/static/alqanas-theme.css">
+<script src="/static/alqanas-theme.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --bg: #060b16;
+    --surface: #0d1629;
+    --surface2: #121f38;
+    --border: #1e2f4d;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --emerald: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a78bfa;
+  }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: Tahoma, "Segoe UI", Arial, sans-serif; font-size: 13px;
+  }
+  .topbar {
+    background: linear-gradient(90deg, #091224, #0f203d);
+    border-bottom: 1px solid #1e3a5f;
+    padding: 11px 18px;
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+    position: sticky; top: 0; z-index: 40;
+  }
+  .brand { font-size: 16.5px; font-weight: bold; color: #34d399; display: flex; align-items: center; gap: 10px; }
+  .brand small { display: block; font-size: 11px; color: var(--muted); font-weight: normal; margin-top: 2px; }
+  .pulse {
+    width: 11px; height: 11px; border-radius: 50%; background: var(--emerald);
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75); animation: pulse 2s infinite; flex-shrink: 0;
+  }
+  .pulse.paused { background: var(--amber); animation: none; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(16,185,129,0.75); }
+    70% { box-shadow: 0 0 0 10px rgba(16,185,129,0); }
+    100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); }
+  }
+  .container { max-width: 1600px; margin: 0 auto; padding: 14px 16px; }
+  .panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 13px 15px; margin-bottom: 13px;
+  }
+  .panel h2 {
+    margin: 0 0 10px; font-size: 14px; color: #f8fafc;
+    border-right: 4px solid var(--emerald); padding-right: 9px;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 9px; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11px; color: var(--muted); }
+  input[type=text], input[type=date], select {
+    background: #070d1a; border: 1px solid #334155; color: #f8fafc;
+    border-radius: 8px; padding: 6px 10px; font-size: 12.5px;
+  }
+  .btn {
+    border: 0; border-radius: 8px; padding: 7px 12px; font-size: 12px;
+    font-weight: bold; cursor: pointer; color: #fff; text-decoration: none;
+    display: inline-flex; align-items: center; gap: 5px; transition: filter 0.15s;
+  }
+  .btn:hover { filter: brightness(1.12); }
+  .btn-sm { padding: 5px 9px; font-size: 11.5px; }
+  .btn-blue { background: #0284c7; }
+  .btn-green { background: #16a34a; }
+  .btn-teal { background: #0d9488; }
+  .btn-cyan { background: #0891b2; }
+  .btn-indigo { background: #4f46e5; }
+  .btn-amber { background: #d97706; }
+  .btn-gray { background: #334155; }
+
+  /* MikroTik Core Strip */
+  .mt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); gap: 10px; margin-bottom: 11px; }
+  .mt-card {
+    background: linear-gradient(180deg, #0f1e3a, #091326);
+    border: 1px solid #1e3a5f; border-right: 4px solid #38bdf8;
+    border-radius: 11px; padding: 10px 13px; cursor: pointer; position: relative;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .mt-card:hover { transform: translateY(-2px); border-color: #38bdf8; box-shadow: 0 8px 20px rgba(2,6,23,0.55); }
+  .mt-card.mc-lb { border-right-color: #22d3ee; }
+  .mt-card.mc-dist { border-right-color: #a78bfa; }
+  .mt-card.mc-adm { border-right-color: #f59e0b; }
+  .mt-card.mc-loss-ok { border-right-color: #22c55e; }
+  .mt-card.mc-loss-warn { border-right-color: #f59e0b; }
+  .mt-card.mc-loss-crit { border-right-color: #ef4444; background: linear-gradient(180deg, #27131a, #12090d); }
+  .mt-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px; }
+  .mt-title { font-size: 12px; font-weight: bold; color: #e2e8f0; }
+  .mt-sub { font-size: 11px; color: #94a3b8; margin-top: 3px; }
+  .pppoe-dots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+  .pp-dot {
+    display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 5px;
+    font-family: monospace; font-size: 10.5px; font-weight: bold;
+  }
+  .pp-up { background: rgba(20, 83, 45, 0.75); color: #86efac; border: 1px solid #22c55e; }
+  .pp-down { background: rgba(127, 29, 29, 0.9); color: #fecaca; border: 1px solid #ef4444; animation: pulseDown 1.4s infinite; }
+  @keyframes pulseDown { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+  .tag-vlan {
+    display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 9.8px;
+    background: #0c4a6e; color: #7dd3fc; border: 1px solid #0284c7; margin-right: 4px;
+  }
+
+  /* Dedicated Core MikroTik Hardware Cards (v5.6) */
+  .core-hw-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+    gap: 11px; margin-bottom: 13px;
+  }
+  .core-hw-card {
+    background: linear-gradient(180deg, #0e1c36 0%, #091224 100%);
+    border: 1px solid #1e3a5f; border-top: 3px solid #22d3ee;
+    border-radius: 12px; padding: 12px 14px; cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .core-hw-card:hover {
+    transform: translateY(-2px); border-color: #38bdf8;
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.6);
+  }
+  .core-hw-card.hw-dist { border-top-color: #a78bfa; }
+  .core-hw-card.hw-dist:hover { border-color: #c4b5fd; }
+  .core-hw-card.hw-down { border-color: #dc2626; border-top-color: #ef4444; background: linear-gradient(180deg, #271219, #12090e); }
+  .core-hw-top {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+    margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px dashed #1e2f4d;
+  }
+  .core-hw-body {
+    display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; align-items: stretch;
+  }
+  @media (max-width: 640px) {
+    .core-hw-grid { grid-template-columns: 1fr; }
+    .core-hw-body { grid-template-columns: 1fr; }
+  }
+  .hw-sensors {
+    display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px;
+  }
+  .hw-pill {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
+    border-radius: 6px; font-size: 10.8px; font-family: "DejaVu Sans Mono", Consolas, monospace;
+    background: #08101f; border: 1px solid #1e2f4d; color: #cbd5e1;
+  }
+  .hw-pill.ok { border-color: #065f46; color: #86efac; background: rgba(6, 78, 59, 0.25); }
+  .hw-pill.warn { border-color: #b45309; color: #fde68a; background: rgba(120, 53, 15, 0.3); }
+  .hw-pill.crit { border-color: #dc2626; color: #fecaca; background: rgba(127, 29, 29, 0.35); }
+  .hw-net-panel {
+    background: #08101f; border: 1px solid #162238; border-radius: 9px;
+    padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between; gap: 5px;
+  }
+
+  /* Fleet KPI Strip */
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; margin-bottom: 13px; }
+  .kpi {
+    background: linear-gradient(180deg, #101b33, #0b1324);
+    border: 1px solid var(--border); border-top: 3px solid var(--cyan);
+    border-radius: 11px; padding: 11px 13px;
+  }
+  .kpi.k-green { border-top-color: #22c55e; }
+  .kpi.k-purple { border-top-color: #a78bfa; }
+  .kpi.k-cyan { border-top-color: #22d3ee; }
+  .kpi.k-amber { border-top-color: #f59e0b; }
+  .kpi.k-red { border-top-color: #ef4444; }
+  .kpi .lbl { font-size: 11.5px; color: var(--muted); }
+  .kpi .val { font-size: 21px; font-weight: bold; margin-top: 4px; color: #f8fafc; }
+  .kpi .sub { font-size: 11px; color: #cbd5e1; margin-top: 3px; }
+  .kpi-btn {
+    position: relative; cursor: pointer; user-select: none;
+    transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  }
+  .kpi-btn:hover, .kpi-btn:focus-visible {
+    transform: translateY(-2px);
+    background: linear-gradient(180deg, #142442, #0d182e);
+    border-color: #38bdf8;
+    box-shadow: 0 8px 22px rgba(2, 6, 23, 0.55), 0 0 0 1px rgba(56, 189, 248, 0.25);
+    outline: none;
+  }
+  .kpi-btn.k-green:hover { border-color: #22c55e; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(34,197,94,0.28); }
+  .kpi-btn.k-purple:hover { border-color: #a78bfa; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(167,139,250,0.28); }
+  .kpi-btn.k-cyan:hover { border-color: #22d3ee; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(34,211,238,0.28); }
+  .kpi-btn.k-amber:hover { border-color: #f59e0b; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(245,158,11,0.3); }
+  .kpi-btn:active { transform: translateY(0); }
+  .kpi-hint {
+    position: absolute; top: 9px; left: 10px;
+    font-size: 10.5px; color: #64748b; background: rgba(15, 23, 42, 0.72);
+    border: 1px solid #1e2f4d; border-radius: 99px; padding: 1px 7px;
+    transition: color 0.16s, border-color 0.16s, background 0.16s;
+  }
+  .kpi-btn:hover .kpi-hint {
+    color: #e2e8f0; border-color: rgba(148, 163, 184, 0.5); background: rgba(30, 41, 59, 0.9);
+  }
+
+  /* KPI Interactive Breakdown Modal */
+  #apDetailModal { z-index: 105; }
+  .kpi-modal-box {
+    background: #0f172a; border: 1px solid #334155; border-radius: 14px;
+    max-width: 1120px; width: 100%; max-height: 90vh; padding: 16px 18px;
+    display: flex; flex-direction: column; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.7);
+  }
+  .kpi-stat-strip {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px; margin-bottom: 11px;
+  }
+  .kpi-stat-mini {
+    background: #121f38; border: 1px solid #1e2f4d; border-radius: 9px;
+    padding: 8px 11px;
+  }
+  .kpi-stat-mini .sk { font-size: 10.8px; color: var(--muted); }
+  .kpi-stat-mini .sv { font-size: 16px; font-weight: bold; color: #f8fafc; margin-top: 2px; }
+  .kpi-toolbar {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+  }
+  .kpi-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .kpi-pill {
+    background: #070d1a; border: 1px solid #334155; color: #cbd5e1;
+    padding: 4px 10px; border-radius: 99px; cursor: pointer; font-size: 11.5px;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .kpi-pill:hover { border-color: #64748b; }
+  .kpi-pill.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
+  .kpi-pill.active-red { background: #b91c1c; color: #fff; border-color: #ef4444; }
+  .kpi-pill.active-amber { background: #b45309; color: #fff; border-color: #f59e0b; }
+  .kpi-pill.active-green { background: #15803d; color: #fff; border-color: #22c55e; }
+  .share-bar-wrap { display: flex; align-items: center; gap: 7px; min-width: 120px; }
+  .share-bar-track { flex: 1; height: 7px; background: #162238; border-radius: 99px; overflow: hidden; min-width: 55px; }
+  .share-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #0284c7, #38bdf8); }
+  .share-bar-fill.purple { background: linear-gradient(90deg, #7c3aed, #c4b5fd); }
+  .alert-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .alert-tag {
+    display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px;
+    background: rgba(146, 64, 14, 0.35); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a;
+  }
+  .alert-tag.crit {
+    background: rgba(153, 27, 27, 0.45); border-color: rgba(239, 68, 68, 0.55); color: #fecaca;
+  }
+
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .chip {
+    background: #070d1a; border: 1px solid #334155; color: #cbd5e1;
+    padding: 5px 11px; border-radius: 99px; cursor: pointer; font-size: 12px;
+  }
+  .chip.active { background: #0d9488; color: #fff; border-color: #2dd4bf; }
+
+  /* Sticky Table Container */
+  .noc-table-wrap {
+    max-height: 70vh; overflow: auto;
+    border: 1px solid var(--border); border-radius: 10px; background: #08101f;
+  }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+  thead th {
+    position: sticky; top: 0; z-index: 8;
+    background: #0b162c; color: #93c5fd; padding: 10px 8px;
+    text-align: right; border-bottom: 2px solid #1e3a5f; white-space: nowrap;
+    font-size: 12px;
+  }
+  td {
+    padding: 8px 8px; border-bottom: 1px solid #162238; vertical-align: middle;
+  }
+  tbody tr { cursor: pointer; transition: background 0.12s; }
+  tbody tr:hover td { background: #14223d; }
+  tbody tr.row-down td { background: rgba(127, 29, 29, 0.28); }
+  tbody tr.row-crit td { background: rgba(153, 27, 27, 0.15); }
+  tbody tr.row-warn td { background: rgba(146, 64, 14, 0.14); }
+
+  .mono { font-family: "DejaVu Sans Mono", Consolas, monospace; direction: ltr; unicode-bidi: embed; }
+  .ltr { direction: ltr; unicode-bidi: embed; display: inline-block; }
+
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 99px;
+    font-size: 10.8px; font-weight: bold; white-space: nowrap;
+  }
+  .b-ok { background: #14532d; color: #86efac; }
+  .b-down { background: #7f1d1d; color: #fecaca; }
+  .b-warn { background: #78350f; color: #fde68a; }
+  .b-crit { background: #dc2626; color: #fff; }
+  .b-info { background: #0c4a6e; color: #7dd3fc; }
+  .b-sw { background: #78350f; color: #fde68a; border: 1px solid #f59e0b; }
+  .b-muted { background: #1e293b; color: #94a3b8; }
+
+  /* Resource Progress Bars (CPU / RAM / Flash / Busy) */
+  .res-stack { display: flex; flex-direction: column; gap: 4px; min-width: 155px; }
+  .res-line { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+  .res-tag { width: 34px; color: var(--muted); font-weight: bold; font-size: 10.5px; }
+  .bar-track {
+    flex: 1; height: 6px; background: #162238; border-radius: 99px; overflow: hidden; min-width: 52px;
+  }
+  .bar-fill { height: 100%; border-radius: 99px; transition: width 0.3s; }
+  .bf-ok { background: #22c55e; }
+  .bf-warn { background: #f59e0b; }
+  .bf-crit { background: #ef4444; }
+  .res-val { font-family: monospace; font-size: 10.8px; color: #e2e8f0; min-width: 68px; text-align: left; direction: ltr; }
+
+  /* Traffic & Clients Cells */
+  .net-box { display: flex; flex-direction: column; gap: 2px; min-width: 122px; }
+  .net-rx { color: #38bdf8; font-weight: bold; font-size: 11.8px; }
+  .net-tx { color: #34d399; font-weight: bold; font-size: 11.5px; }
+  .net-eth { color: var(--muted); font-size: 10.5px; }
+
+  .cli-box { text-align: center; min-width: 82px; }
+  .cli-total { font-size: 16px; font-weight: bold; color: #c4b5fd; line-height: 1.1; }
+  .cli-split { font-size: 10.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+
+  /* Structured 2-line Radio Mini-Card (ZERO wrapping mess!) */
+  .rf-box {
+    background: #0b1426; border: 1px solid #1e2f4d; border-radius: 8px;
+    padding: 5px 8px; min-width: 170px;
+  }
+  .rf-box.rf-ok { border-color: #065f46; }
+  .rf-box.rf-warn { border-color: #b45309; background: rgba(120, 53, 15, 0.18); }
+  .rf-box.rf-crit { border-color: #b91c1c; background: rgba(127, 29, 29, 0.22); }
+  .rf-top {
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    font-family: monospace; font-size: 11px; direction: ltr; color: #f1f5f9;
+  }
+  .rf-bot {
+    display: flex; align-items: center; gap: 6px; margin-top: 4px;
+    font-family: monospace; font-size: 10.5px; direction: ltr; color: var(--muted);
+  }
+
+  /* Grid Cards View */
+  .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(335px, 1fr)); gap: 11px; }
+  .ap-card {
+    background: #0b1426; border: 1px solid var(--border); border-radius: 11px;
+    padding: 12px; cursor: pointer; transition: border-color 0.15s, transform 0.15s;
+  }
+  .ap-card:hover { border-color: var(--cyan); transform: translateY(-1px); }
+  .ap-card.c-down { border-color: #991b1b; background: rgba(127,29,29,0.2); }
+  .ap-card.c-warn { border-color: #b45309; }
+  .ap-card.c-crit { border-color: #dc2626; }
+
+  .events-list { max-height: 250px; overflow-y: auto; }
+  .ev-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 7px 10px; border-bottom: 1px solid #162238; font-size: 12px;
+  }
+  .ev-item:last-child { border-bottom: 0; }
+  .hide { display: none !important; }
+
+  /* Modals */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.86);
+    display: none; align-items: center; justify-content: center; padding: 14px; z-index: 99;
+  }
+  .modal-box {
+    background: #0f172a; border: 1px solid #334155; border-radius: 12px;
+    max-width: 1020px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 16px;
+    display: flex; flex-direction: column;
+  }
+  .modal-xl {
+    background: #0f172a; border: 1px solid #334155; border-radius: 12px;
+    max-width: 1280px; width: 100%; height: 90vh; padding: 16px;
+    display: flex; flex-direction: column;
+  }
+  .preview-iframe { width: 100%; flex: 1; border: 1px solid #334155; border-radius: 8px; background: #fff; }
+  pre {
+    background: #020617; border: 1px solid #1e293b; padding: 10px; border-radius: 8px;
+    overflow-x: auto; font-size: 11.5px; color: #cbd5e1; direction: ltr; text-align: left; margin: 6px 0;
+  }
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .kv-card { background: #121f38; border: 1px solid #1e2f4d; border-radius: 8px; padding: 9px 11px; }
+  .kv-card .k { font-size: 11px; color: var(--muted); }
+  .kv-card .v { font-size: 13.5px; font-weight: bold; color: #38bdf8; margin-top: 3px; word-break: break-all; }
+
+  .custom-bg-layer {
+    position: fixed; inset: 0; z-index: -1; background-size: cover; background-position: center;
+    filter: brightness(0.42); pointer-events: none;
+  }
+  .noc-footer-fixed {
+    text-align: center; color: var(--muted); font-size: 12px; padding: 18px 0 8px;
+    border-top: 1px solid var(--border); margin-top: 18px;
+  }
+  [data-theme="light"] .topbar {
+    background: var(--surface); border-bottom-color: var(--border);
+  }
+  [data-theme="light"] .panel,
+  [data-theme="light"] .kpi-card,
+  [data-theme="light"] .mt-card,
+  [data-theme="light"] .core-hw-card,
+  [data-theme="light"] .ap-card,
+  [data-theme="light"] .kv-card,
+  [data-theme="light"] .modal {
+    background: var(--surface); border-color: var(--border); color: var(--text);
+  }
+  [data-theme="light"] body { background: var(--bg); color: var(--text); }
+</style>
+</head>
+<body>
+  {% if brand and brand.bg_url %}
+    <div class="custom-bg-layer" style="background-image:url('{{ brand.bg_url }}')"></div>
+  {% else %}
+    <div id="alqanasBg" class="alqanas-bg-dark"></div>
+  {% endif %}
+  <div class="topbar">
+    <div class="brand">
+      <span class="pulse" id="livePulse"></span>
+      {% if brand and brand.logo_url %}
+        <img src="{{ brand.logo_url }}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;border:1px solid var(--border);">
+      {% endif %}
+      <div>
+        مركز المراقبة الحية — {{ brand.network_name if brand and brand.network_name else 'نظام القناص' }} ({% if is_root %}SNMP NOC {% endif %}v{{ app_version }})
+        <small>{% if is_root %}مراقبة حية للمعالج CPU والرام RAM والفلاش واستخدام الإنترنت (Mbps) والعملاء وإشغال الترددات عبر SNMP{% else %}مراقبة حية لأداء الأجهزة واستخدام الإنترنت والعملاء وإشغال الترددات{% endif %}{% if brand and brand.support_phone %} • الدعم الفني: {{ brand.support_phone }}{% endif %}</small>
+      </div>
+    </div>
+    <div style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
+      <a class="btn btn-teal" href="/setup">🧭 معالج الإعداد</a>
+      <button class="btn btn-teal" onclick="openMtSettingsModal()">🖧 إعدادات المايكروتيك</button>
+      {% if is_root %}
+      <button class="btn btn-amber" onclick="openRootConsole()">⚙️ لوحة المهندس (root)</button>
+      <button class="btn btn-cyan" onclick="openSnmpSetupModal()">🔌 إعدادات اتصال SNMP</button>
+      {% endif %}
+      <a class="btn btn-blue" href="/">⚙ لوحة الإدارة والفحص والإصلاح</a>
+      <button class="btn btn-indigo" onclick="openPreviewModal('/manual/preview', '/manual/pdf', '📚 الدليل التعليمي الشامل')">📚 الدليل التعليمي</button>
+      <button type="button" class="aq-theme-btn" data-theme-toggle>
+        <span class="aq-theme-icon-slot" aria-hidden="true">
+          <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </span>
+        <span class="aq-theme-label"></span>
+      </button>
+      <a class="btn btn-gray" href="/logout">خروج</a>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- ==================== COLLECTOR CONTROL BAR ==================== -->
+    <div class="panel" style="padding:10px 14px;">
+      <div class="row" style="justify-content:space-between; align-items:center;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <span id="collectorStateBadge" class="badge b-ok">المراقبة الحية تعمل</span>
+          <span id="cycleMeta" style="font-size:12px; color:#94a3b8;">آخر دورة: —</span>
+          <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; color:#cbd5e1;">
+            فاصل القراءة:
+            <select id="pollIntervalSel" onchange="updateInterval(this.value)" style="padding:4px 8px;">
+              <option value="20">20 ثانية (فوري)</option>
+              <option value="30">30 ثانية</option>
+              <option value="60" selected>60 ثانية (مثالي)</option>
+              <option value="120">120 ثانية</option>
+              <option value="300">5 دقائق</option>
+            </select>
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; color:#cbd5e1; cursor:pointer;">
+            <input type="checkbox" id="autoRefreshChk" checked> تحديث الشاشة تلقائياً (15ث)
+          </label>
+        </div>
+        <div style="display:flex; gap:7px; flex-wrap:wrap;">
+          <button class="btn btn-teal btn-sm" onclick="pollNow()">🔄 قراءة فورية الآن</button>
+          <button class="btn btn-amber btn-sm" id="btnToggleCollector" onclick="toggleCollector()">⏸ إيقاف مؤقت</button>
+          <button class="btn btn-gray btn-sm" onclick="loadLive()">تحديث العرض</button>
+        </div>
+      </div>
+      <div id="collectorErrBanner" class="hide" style="margin-top:8px; padding:7px 11px; border-radius:8px; background:rgba(153,27,27,0.28); border:1px solid #dc2626; color:#fecaca; font-size:12px;"></div>
+    </div>
+
+    <!-- ==================== MIKROTIK CORE & YEMENNET STRIP ==================== -->
+    <div class="mt-grid" id="mtCoreStrip"></div>
+
+    <!-- ==================== FLEET KPI STRIP ==================== -->
+    <div class="kpi-grid" id="nocKpiGrid"></div>
+
+    <!-- ==================== LIVE DEVICES NOC MONITOR ==================== -->
+    <div class="panel">
+      <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h2 style="margin:0;">المراقبة الحية للأجهزة (اضغط على أي جهاز لفتح تفاصيله الحية وسجله)</h2>
+          <button class="btn btn-blue btn-sm" id="btnModeTable" onclick="setNocView('table')">📋 جدول NOC</button>
+          <button class="btn btn-gray btn-sm" id="btnModeCards" onclick="setNocView('cards')">🗂 بطاقات حية</button>
+        </div>
+        <div class="filters">
+          <span class="chip active" onclick="setNocFilter('all', this)">الكل</span>
+          <span class="chip" onclick="setNocFilter('online', this)">متصل</span>
+          <span class="chip" onclick="setNocFilter('offline', this)">طافي / منقطع</span>
+          <span class="chip" onclick="setNocFilter('alerts', this)">بها تنبيهات / خلل</span>
+          <select id="nocGroupFilter" onchange="renderNocDevices()" style="padding:5px 9px;">
+            <option value="">كل الموديلات والسوفتات</option>
+          </select>
+          <input type="text" id="nocSearch" placeholder="بحث IP / اسم / ملاحظة..." style="width:190px; padding:5px 9px;" oninput="renderNocDevices()">
+        </div>
+      </div>
+
+      <!-- Core Routers Full Hardware Cards (Load-Balancer & Distribution) -->
+      <div id="mtCoreHardwareCards" class="core-hw-grid hide"></div>
+
+      <!-- Sticky-Header Table View -->
+      <div id="nocTableWrap" class="noc-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الجهاز (IP / الاسم / الموديل)</th>
+              <th>الحالة / Ping / التشغيل</th>
+              <th>المعالج والذاكرة (CPU / RAM / Flash)</th>
+              <th>استخدام النت والكيبل</th>
+              <th style="text-align:center;">العملاء (Active)</th>
+              <th>راديو 2.4GHz</th>
+              <th>راديو 5GHz</th>
+              <th>الملاحظات الحية وآخر حدث</th>
+            </tr>
+          </thead>
+          <tbody id="nocBody">
+            <tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">جاري تحميل القراءة الحية...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Responsive Cards View -->
+      <div id="nocCardsWrap" class="cards-grid hide"></div>
+    </div>
+
+    <!-- ==================== LIVE REPORTS PANEL ==================== -->
+    <div class="panel">
+      <h2>{% if is_root %}تقارير المراقبة الحية SNMP{% else %}تقارير المراقبة الحية{% endif %} (معاينة فورية في نافذة منبثقة + تنزيل PDF)</h2>
+      <div class="row" style="justify-content:space-between; align-items:flex-end;">
+        <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+          <button class="btn btn-teal" onclick="openSnmpReport('daily')">👁 تقرير يومي (24س)</button>
+          <a class="btn btn-blue" href="/noc/report/pdf?period=daily">⬇ PDF يومي</a>
+          <button class="btn btn-teal" onclick="openSnmpReport('monthly')">👁 تقرير شهري (30ي)</button>
+          <a class="btn btn-blue" href="/noc/report/pdf?period=monthly">⬇ PDF شهري</a>
+        </div>
+        <div class="row" style="align-items:flex-end;">
+          <div class="field"><label>من تاريخ</label><input type="date" id="repStartDate"></div>
+          <div class="field"><label>إلى تاريخ</label><input type="date" id="repEndDate"></div>
+          <div class="field">
+            <label>جهاز محدد (اختياري)</label>
+            <select id="repIpFilter" style="min-width:155px;"><option value="">كل الأجهزة</option></select>
+          </div>
+          <button class="btn btn-green" onclick="openCustomSnmpReport(false)">👁 عرض للمدة</button>
+          <button class="btn btn-indigo" onclick="openCustomSnmpReport(true)">⬇ PDF للمدة</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== LIVE INCIDENTS & EVENTS FEED ==================== -->
+    <div class="panel">
+      <h2>سجل الأحداث الحية (انقطاع / عودة للعمل / إعادة تشغيل / أعطال الموارد والإشارة)</h2>
+      <div class="events-list" id="nocEventsList">
+        <div style="text-align:center; color:#64748b; padding:16px;">لا توجد أحداث مسجلة بعد — يتم تسجيل أي انقطاع أو خلل تلقائياً.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 0: INTERACTIVE TOP KPI BREAKDOWN ==================== -->
+  <div class="modal-bg" id="kpiDetailModal" onclick="if(event.target===this) closeKpiModal()">
+    <div class="kpi-modal-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap; border-bottom:1px solid #1e2f4d; padding-bottom:10px;">
+        <div>
+          <h3 id="kpiModalTitle" style="margin:0; color:#38bdf8; font-size:15.5px;">تفاصيل الأسطول</h3>
+          <div id="kpiModalSub" style="font-size:11.5px; color:#94a3b8; margin-top:2px;">اضغط على أي جهاز لفتح تفاصيله الحية الكاملة وسجله</div>
+        </div>
+        <div style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
+          <input type="text" id="kpiModalSearch" placeholder="بحث سريع (IP / اسم / موديل)..." style="width:205px; padding:5px 9px; font-size:12px;" oninput="kpiModalState.search=this.value; renderKpiModalBody(false);">
+          <button class="btn btn-teal btn-sm" onclick="loadLive()">🔄 تحديث فوري</button>
+          <button class="btn btn-gray btn-sm" onclick="closeKpiModal()">إغلاق</button>
+        </div>
+      </div>
+      <div id="kpiModalBody" style="overflow-y:auto; flex:1;"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1: AP LIVE TELEMETRY DETAIL ==================== -->
+  <div class="modal-bg" id="apDetailModal" onclick="if(event.target===this) closeApDetailModal()">
+    <div class="modal-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+        <h3 id="apDetailTitle" style="margin:0; color:#38bdf8;">تفاصيل الجهاز الحية</h3>
+        <button class="btn btn-gray btn-sm" onclick="closeApDetailModal()">إغلاق</button>
+      </div>
+      <div id="apDetailBody">جاري التحميل...</div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1B: MIKROTIK SETTINGS & ADMIN MACS ==================== -->
+  <div class="modal-bg" id="mtSettingsModal" onclick="if(event.target===this) closeMtSettingsModal()">
+    <div class="modal-box" style="max-width:780px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0; color:#2dd4bf;">🖧 إعدادات ربط راوترات المايكروتيك (الدمج والتوزيع) وأجهزة الإدارة</h3>
+          <div style="font-size:11.5px; color:#94a3b8; margin-top:2px;">{% if is_root %}مراقبة فائقة الخفة (SNMP للدمج والتوزيع + API قراءة فقط على 8728 لقائمة المتصلين){% else %}مراقبة فائقة الخفة لراوترات الدمج والتوزيع وقائمة المتصلين{% endif %}</div>
+        </div>
+        <button class="btn btn-gray btn-sm" onclick="closeMtSettingsModal()">إغلاق</button>
+      </div>
+      <div id="mtSettingsBody">جاري التحميل...</div>
+    </div>
+  </div>
+
+  {% if is_root %}
+  <!-- ==================== MODAL 2: MANUAL SNMP CONNECTION SETUP ==================== -->
+  <div class="modal-bg" id="snmpSetupModal" onclick="if(event.target===this) closeSnmpSetupModal()">
+    <div class="modal-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0; color:#22d3ee;">🔌 إعدادات اتصال SNMP (للضبط اليدوي على أي راوتر)</h3>
+          <div style="font-size:12px; color:#94a3b8; margin-top:2px;">بيانات الاتصال الكاملة وأوامر الإعداد الجاهزة للنسخ لربط أي راوتر بشاشة المراقبة الحية.</div>
+        </div>
+        <button class="btn btn-gray btn-sm" onclick="closeSnmpSetupModal()">إغلاق</button>
+      </div>
+      <div id="snmpSetupBody">جاري التحميل...</div>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- ==================== MODAL 3: POPUP REPORT PREVIEW ==================== -->
+  <div class="modal-bg" id="reportPreviewModal" onclick="if(event.target===this) closePreviewModal()">
+    <div class="modal-xl">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+        <h3 id="previewModalTitle" style="margin:0; color:#34d399; font-size:15px;">{% if is_root %}معاينة تقرير SNMP{% else %}معاينة تقرير المراقبة{% endif %}</h3>
+        <div style="display:flex; gap:7px; flex-wrap:wrap;">
+          <a id="previewPdfBtn" class="btn btn-blue btn-sm" href="#" target="_blank">⬇ تنزيل PDF</a>
+          <button class="btn btn-teal btn-sm" onclick="printPreviewFrame()">🖨 طباعة</button>
+          <button class="btn btn-gray btn-sm" onclick="closePreviewModal()">إغلاق</button>
+        </div>
+      </div>
+      <iframe id="reportPreviewFrame" class="preview-iframe" src="about:blank"></iframe>
+    </div>
+  </div>
+
+<script>
+const IS_ROOT = {{ 'true' if is_root else 'false' }};
+const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+(function(){
+  const _origFetch = window.fetch.bind(window);
+  window.fetch = function(url, opts){
+    const o = Object.assign({}, opts || {});
+    const method = (o.method || 'GET').toUpperCase();
+    if(method !== 'GET' && method !== 'HEAD'){
+      const h = new Headers(o.headers || {});
+      if(!h.has('X-CSRF-Token')) h.set('X-CSRF-Token', CSRF_TOKEN);
+      o.headers = h;
+    }
+    return _origFetch(url, o);
+  };
+})();
+let nocData = { meta: {}, kpi: {}, devices: [], events: [] };
+let nocFilter = 'all';
+let nocView = 'table';
+let collectorEnabled = true;
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function fmtUptimeSec(sec, fallback) {
+  if (sec != null && !isNaN(Number(sec)) && Number(sec) >= 0) {
+    const s = Math.floor(Number(sec));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+  return fallback || '—';
+}
+
+async function copyText(txt, btn) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    if (btn) {
+      const old = btn.innerText;
+      btn.innerText = 'تم النسخ ✓';
+      setTimeout(() => btn.innerText = old, 1400);
+    }
+  } catch (e) {
+    prompt('انسخ النص يدوياً:', txt);
+  }
+}
+
+function initDefaultDates() {
+  const today = new Date();
+  const weekAgo = new Date(Date.now() - 7 * 86400 * 1000);
+  const fmt = d => d.toISOString().slice(0, 10);
+  document.getElementById('repEndDate').value = fmt(today);
+  document.getElementById('repStartDate').value = fmt(weekAgo);
+}
+
+{% if is_root %}
+/* ==================== MANUAL SNMP SETUP MODAL ==================== */
+async function openSnmpSetupModal() {
+  document.getElementById('snmpSetupModal').style.display = 'flex';
+  const box = document.getElementById('snmpSetupBody');
+  box.innerHTML = '<div style="text-align:center; padding:20px; color:#94a3b8;">جاري جلب إعدادات SNMP...</div>';
+  try {
+    const r = await fetch('/api/snmp/setup_info');
+    const j = await r.json();
+    if (!j.ok) { box.innerHTML = 'تعذر جلب الإعدادات'; return; }
+    const inf = j.info;
+    const oidsHtml = (inf.standard_oids || []).map(o =>
+      `<tr><td>${escapeHtml(o.name)}</td><td class="mono" style="color:#5eead4;">${escapeHtml(o.oid)}</td></tr>`
+    ).join('');
+    window._snmpCopyCache = {
+      oid: inf.alqanas_oid,
+      uci: inf.uci_snmpd_snippet,
+      stats: inf.stats_install_cmd,
+      test: inf.test_cmd,
+    };
+    box.innerHTML = `
+      <div class="kv-grid">
+        <div class="kv-card"><div class="k">سيرفر المراقبة (Debian NOC IP)</div><div class="v mono">${escapeHtml(inf.server_ip)}</div></div>
+        <div class="kv-card"><div class="k">البروتوكول والمنفذ</div><div class="v mono">${escapeHtml(inf.snmp_port)}</div></div>
+        <div class="kv-card"><div class="k">الإصدار والصلاحية</div><div class="v">${escapeHtml(inf.snmp_version)}</div></div>
+        <div class="kv-card"><div class="k">كلمة المجتمع (Community)</div><div class="v mono">${escapeHtml(inf.community)}</div></div>
+      </div>
+      <div class="kv-card" style="margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div><div class="k">معرّف ALQANAS المخصص (Custom Extend OID)</div><div class="v mono" style="font-size:12.5px;">${escapeHtml(inf.alqanas_oid)}</div></div>
+          <button class="btn btn-teal btn-sm" onclick="copyText(window._snmpCopyCache.oid, this)">📋 نسخ OID</button>
+        </div>
+      </div>
+      <div style="margin-bottom:12px;">
+        <div style="font-weight:bold; color:#38bdf8; margin-bottom:6px;">القيم (OIDs) المقروءة تلقائياً من كل راوتر:</div>
+        <div class="noc-table-wrap" style="max-height:200px;">
+          <table><thead><tr><th>البيان المقروء</th><th>SNMP OID</th></tr></thead><tbody>${oidsHtml}</tbody></table>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
+        <strong style="color:#5eead4;">1) إعداد /etc/config/snmpd يدوياً على الراوتر:</strong>
+        <button class="btn btn-blue btn-sm" onclick="copyText(window._snmpCopyCache.uci, this)">📋 نسخ إعداد snmpd</button>
+      </div>
+      <pre>${escapeHtml(inf.uci_snmpd_snippet)}</pre>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
+        <strong style="color:#5eead4;">2) تثبيت سكربت القراءات الحية v5.3 (/usr/bin/alqanas_stats.sh):</strong>
+        <button class="btn btn-blue btn-sm" onclick="copyText(window._snmpCopyCache.stats, this)">📋 نسخ سكربت alqanas_stats.sh</button>
+      </div>
+      <pre style="max-height:210px;">${escapeHtml(inf.stats_install_cmd)}</pre>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
+        <strong style="color:#fbbf24;">3) أمر اختبار الاتصال من سيرفر Debian:</strong>
+        <button class="btn btn-gray btn-sm" onclick="copyText(window._snmpCopyCache.test, this)">📋 نسخ أمر الاختبار</button>
+      </div>
+      <pre>${escapeHtml(inf.test_cmd)}</pre>
+    `;
+  } catch (e) {
+    box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
+  }
+}
+function closeSnmpSetupModal() { const m = document.getElementById('snmpSetupModal'); if(m) m.style.display = 'none'; }
+{% endif %}
+
+/* ==================== INTERACTIVE TOP KPI POPUP MODALS ==================== */
+let activeKpiModal = null;
+const kpiModalState = {
+  fleetFilter: 'all',      // all | offline | snmp | ping_only
+  clientsOnlyActive: true, // true = only APs with >0 clients
+  bwOnlyActive: false,     // false = all online APs sorted by usage
+  resSort: 'cpu',          // cpu | ram | flash | ip
+  alertFilter: 'all',      // all | crit | warn
+  search: '',
+};
+
+function ipSortVal(ip) {
+  const parts = String(ip || '').split('.').map(x => parseInt(x, 10) || 0);
+  return ((parts[0] || 0) * 16777216) + ((parts[1] || 0) * 65536) + ((parts[2] || 0) * 256) + (parts[3] || 0);
+}
+
+function openKpiModal(type) {
+  activeKpiModal = type;
+  kpiModalState.search = '';
+  const si = document.getElementById('kpiModalSearch');
+  if (si) si.value = '';
+  document.getElementById('kpiDetailModal').style.display = 'flex';
+  renderKpiModalBody(false);
+}
+
+function closeKpiModal() {
+  activeKpiModal = null;
+  document.getElementById('kpiDetailModal').style.display = 'none';
+}
+
+function setKpiState(key, val) {
+  kpiModalState[key] = val;
+  renderKpiModalBody(false);
+}
+
+function kpiSearchMatch(d) {
+  const q = (kpiModalState.search || '').trim().toLowerCase();
+  if (!q) return true;
+  const hay = `${d.ip} ${d.hostname||''} ${d.model_group||''} ${d.fw_subgroup||''} ${d.note||''}`.toLowerCase();
+  return hay.includes(q);
+}
+
+function tplinkCompBadge(d) { return ""; }
+
+function kpiDevCell(d) {
+  const sw = d.is_switch ? ' <span class="badge b-sw">سويتش</span>' : '';
+  const tp = tplinkCompBadge(d);
+  return `<td>
+    <div><strong class="mono" style="color:#38bdf8; font-size:12.5px;">${escapeHtml(d.ip)}</strong>${sw}${tp}</div>
+    <div style="font-weight:bold; color:#f1f5f9; font-size:11.8px;">${escapeHtml(d.custom_name || d.hostname || '—')}</div>
+    <div style="font-size:10.5px; color:#5eead4;">${escapeHtml(d.model_group || '')}</div>
+  </td>`;
+}
+
+function renderMiniBar(pct, warnAt, critAt, labelTxt) {
+  const w = pct != null ? Math.max(0, Math.min(100, pct)) : 0;
+  return `<div class="res-line" style="min-width:128px;">
+    <div class="bar-track" style="height:7px;"><div class="bar-fill ${barClass(pct, warnAt, critAt)}" style="width:${w}%"></div></div>
+    <span class="res-val" style="min-width:74px;">${escapeHtml(labelTxt)}</span>
+  </div>`;
+}
+
+function renderKpiModalBody(preserveScroll) {
+  if (!activeKpiModal) return;
+  const titleEl = document.getElementById('kpiModalTitle');
+  const subEl = document.getElementById('kpiModalSub');
+  const bodyEl = document.getElementById('kpiModalBody');
+  const prevScroll = preserveScroll ? bodyEl.scrollTop : 0;
+
+  if (activeKpiModal && activeKpiModal.startsWith('mt_')) {
+    if (renderMikroTikSpecialModals(activeKpiModal, titleEl, subEl, bodyEl)) {
+      if (preserveScroll) bodyEl.scrollTop = prevScroll;
+      return;
+    }
+  }
+  const devs = nocData.devices || [];
+  const k = nocData.kpi || {};
+  const searchHtml = '';
+
+  if (activeKpiModal === 'fleet') {
+    titleEl.innerText = '{% if is_root %}📡 حالة الأسطول التفصيلية (متصل / طافي / SNMP){% else %}📡 حالة الأسطول التفصيلية (متصل / طافي){% endif %}';
+    titleEl.style.color = '#4ade80';
+    subEl.innerText = 'توزيع سريع لجميع أجهزة الشبكة — اضغط على أي جهاز لفتح تفاصيله الحية';
+
+    const offDevs = devs.filter(d => d.online === false);
+    const snmpDevs = devs.filter(d => d.online === true && d.snmp_ok);
+    const pingOnlyDevs = devs.filter(d => d.online === true && !d.snmp_ok);
+
+    let list = devs.filter(kpiSearchMatch);
+    if (kpiModalState.fleetFilter === 'offline') list = list.filter(d => d.online === false);
+    else if (kpiModalState.fleetFilter === 'snmp') list = list.filter(d => d.online === true && d.snmp_ok);
+    else if (kpiModalState.fleetFilter === 'ping_only') list = list.filter(d => d.online === true && !d.snmp_ok);
+
+    // Sort: offline first -> basic -> full monitoring, then by IP
+    list.sort((a, b) => {
+      const rank = x => (x.online === false ? 0 : (x.online === true && !x.snmp_ok ? 1 : (x.online === null ? 2 : 3)));
+      const dr = rank(a) - rank(b);
+      return dr !== 0 ? dr : ipSortVal(a.ip) - ipSortVal(b.ip);
+    });
+
+    const rowsHtml = list.map(d => {
+      const rCls = d.online === false ? 'row-down' : (!d.snmp_ok && d.online === true ? 'row-warn' : '');
+      const st = d.online === true
+        ? `<span class="badge b-ok">متصل (${d.ping_ms != null ? d.ping_ms + 'ms' : 'OK'})</span>`
+        : (d.online === false
+          ? `<span class="badge b-down">طافي / منقطع</span>${d.down_since ? `<div class="mono" style="font-size:10px; color:#fca5a5; margin-top:2px;">منذ ${escapeHtml(d.down_since.slice(5,16))}</div>` : ''}`
+          : '<span class="badge b-muted">بانتظار القراءة</span>');
+      const snmpPill = d.online === false
+        ? '<span class="badge b-muted">—</span>'
+        : (d.snmp_ok ? '<span class="badge b-ok">{% if is_root %}SNMP يعمل ✓{% else %}مراقبة نشطة ✓{% endif %}</span>' : '<span class="badge b-warn">{% if is_root %}Ping فقط{% else %}استجابة أساسية{% endif %}</span>');
+      return `<tr class="${rCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
+        ${kpiDevCell(d)}
+        <td>${st}</td>
+        <td>${snmpPill}</td>
+        <td class="mono" style="color:#cbd5e1;">${escapeHtml(d.uptime_str || '—')}</td>
+        <td style="font-size:11.5px; color:#cbd5e1; max-width:280px;">${escapeHtml(d.note || '')}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="5" style="text-align:center; color:#64748b; padding:22px;">لا توجد أجهزة مطابقة.</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">إجمالي الأسطول</div><div class="sv">${k.total || devs.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">متصل الآن</div><div class="sv" style="color:#4ade80;">${k.online || 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">طافي / منقطع</div><div class="sv" style="color:${offDevs.length ? '#f87171' : '#94a3b8'};">${offDevs.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">{% if is_root %}يقرأ SNMP بنجاح{% else %}مراقبة كاملة نشطة{% endif %}</div><div class="sv" style="color:#38bdf8;">${snmpDevs.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">{% if is_root %}Ping فقط (بدون SNMP){% else %}اتصال أساسي فقط{% endif %}</div><div class="sv" style="color:#fbbf24;">${pingOnlyDevs.length}</div></div>
+      </div>
+      <div class="kpi-toolbar">
+        <div class="kpi-pills">
+          <span class="kpi-pill ${kpiModalState.fleetFilter==='all'?'active':''}" onclick="setKpiState('fleetFilter','all')">الكل (${devs.length})</span>
+          <span class="kpi-pill ${kpiModalState.fleetFilter==='offline'?'active-red':''}" onclick="setKpiState('fleetFilter','offline')">طافي / منقطع (${offDevs.length})</span>
+          <span class="kpi-pill ${kpiModalState.fleetFilter==='snmp'?'active-green':''}" onclick="setKpiState('fleetFilter','snmp')">{% if is_root %}SNMP يعمل{% else %}مراقبة نشطة{% endif %} (${snmpDevs.length})</span>
+          <span class="kpi-pill ${kpiModalState.fleetFilter==='ping_only'?'active-amber':''}" onclick="setKpiState('fleetFilter','ping_only')">Ping فقط (${pingOnlyDevs.length})</span>
+        </div>
+        ${searchHtml}
+      </div>
+      <div class="noc-table-wrap" style="max-height:56vh;">
+        <table>
+          <thead><tr><th>الجهاز</th><th>الحالة / Ping</th><th>بروتوكول المراقبة</th><th>مدة التشغيل</th><th>الملاحظة الحية</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } else if (activeKpiModal === 'clients') {
+    titleEl.innerText = '👥 المتصلون النشطون على الأجهزة الآن';
+    titleEl.style.color = '#c4b5fd';
+    subEl.innerText = 'مرتبة من الأكثر عملاءً إلى الأقل — اضغط على أي جهاز لفتح تفاصيله الحية';
+
+    const apCliScore = d => Math.max((d.mt_active || 0) + (d.mt_unauth || 0), d.clients_total || 0);
+    const withClients = devs.filter(d => apCliScore(d) > 0);
+    let list = devs.filter(d => d.online === true && kpiSearchMatch(d));
+    if (kpiModalState.clientsOnlyActive) list = list.filter(d => apCliScore(d) > 0);
+
+    list.sort((a, b) => ((b.mt_active || 0) - (a.mt_active || 0)) || (apCliScore(b) - apCliScore(a)) || ipSortVal(a.ip) - ipSortVal(b.ip));
+    const totalCli = Math.max(1, list.reduce((s, x) => s + apCliScore(x), 0));
+
+    const rowsHtml = list.map((d, idx) => {
+      const tot = apCliScore(d);
+      const act = d.mt_active;
+      const un = d.mt_unauth;
+      const c2 = d.w2_clients ?? 0;
+      const c5 = d.w5_clients ?? 0;
+      const sharePct = Math.round((tot * 100) / totalCli);
+      const r2Info = d.w2_ch != null ? `Ch${d.w2_ch} · B:${d.w2_busy ?? '—'}%` : '—';
+      const r5Info = d.w5_ch != null ? `Ch${d.w5_ch} · B:${d.w5_busy ?? '—'}%` : '—';
+      const bwTxt = (d.rx_mbps != null || d.tx_mbps != null) ? `↓${d.rx_mbps ?? 0} / ↑${d.tx_mbps ?? 0} M` : '—';
+      return `<tr onclick="openApDetail('${escapeHtml(d.ip)}')">
+        <td class="mono" style="color:#94a3b8; width:34px;">#${idx + 1}</td>
+        ${kpiDevCell(d)}
+        <td>
+          ${act != null
+            ? `<div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+                 <span class="badge b-ok" style="font-size:11.5px;">بكرت: ${act}</span>
+                 <span class="badge ${un > 0 ? 'b-warn' : 'b-muted'}" style="font-size:11px;">بدون كرت: ${un ?? 0}</span>
+               </div>`
+            : `<div class="share-bar-wrap">
+                 <strong style="font-size:15px; color:#c4b5fd; min-width:24px;">${tot}</strong>
+                 <div class="share-bar-track"><div class="share-bar-fill purple" style="width:${Math.min(100, sharePct)}%"></div></div>
+               </div>`}
+        </td>
+        <td>
+          <span class="badge b-info" style="font-size:11px;">${c2} عميل</span>
+          <div class="mono" style="font-size:10px; color:#94a3b8; margin-top:2px;">${escapeHtml(r2Info)}</div>
+        </td>
+        <td>
+          <span class="badge b-ok" style="font-size:11px;">${c5} عميل</span>
+          <div class="mono" style="font-size:10px; color:#94a3b8; margin-top:2px;">${escapeHtml(r5Info)}</div>
+        </td>
+        <td class="mono" style="color:#38bdf8; font-size:11.5px;">${escapeHtml(bwTxt)}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" style="text-align:center; color:#64748b; padding:22px;">لا توجد أجهزة عليها متصلون حالياً.</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">إجمالي المتصلين الآن</div><div class="sv" style="color:#c4b5fd;">${k.clients_total || 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">متصلون على 2.4GHz</div><div class="sv" style="color:#38bdf8;">${k.clients_2g || 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">متصلون على 5GHz</div><div class="sv" style="color:#34d399;">${k.clients_5g || 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أجهزة عليها عملاء</div><div class="sv" style="color:#fbbf24;">${withClients.length} <span style="font-size:12px; color:#94a3b8;">/ ${k.online || 0}</span></div></div>
+      </div>
+      <div class="kpi-toolbar">
+        <div class="kpi-pills">
+          <span class="kpi-pill ${kpiModalState.clientsOnlyActive?'active':''}" onclick="setKpiState('clientsOnlyActive',true)">الأجهزة التي بها متصلون فقط (${withClients.length})</span>
+          <span class="kpi-pill ${!kpiModalState.clientsOnlyActive?'active':''}" onclick="setKpiState('clientsOnlyActive',false)">عرض كل الأجهزة المتصلة (${k.online || 0})</span>
+        </div>
+        ${searchHtml}
+      </div>
+      <div class="noc-table-wrap" style="max-height:56vh;">
+        <table>
+          <thead><tr><th>#</th><th>الجهاز</th><th>إجمالي المتصلين</th><th>تردد 2.4GHz</th><th>تردد 5GHz</th><th>سحب النت الحالي</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } else if (activeKpiModal === 'bandwidth') {
+    titleEl.innerText = '🌐 استخدام الإنترنت الحي لكل جهاز (Mbps)';
+    titleEl.style.color = '#38bdf8';
+    subEl.innerText = 'مرتبة من الأعلى استهلاكاً إلى الأقل — اضغط على أي جهاز لفتح تفاصيله الحية';
+
+    const onlineDevs = devs.filter(d => d.online === true);
+    const activeBwDevs = onlineDevs.filter(d => ((d.rx_mbps || 0) + (d.tx_mbps || 0)) > 0);
+    let list = onlineDevs.filter(kpiSearchMatch);
+    if (kpiModalState.bwOnlyActive) list = list.filter(d => ((d.rx_mbps || 0) + (d.tx_mbps || 0)) > 0);
+
+    list.sort((a, b) => (((b.rx_mbps || 0) + (b.tx_mbps || 0)) - ((a.rx_mbps || 0) + (a.tx_mbps || 0))) || ipSortVal(a.ip) - ipSortVal(b.ip));
+
+    const grandTot = Math.max(0.01, (k.total_rx_mbps || 0) + (k.total_tx_mbps || 0));
+    const topAp = onlineDevs.slice().sort((a, b) => ((b.rx_mbps || 0) + (b.tx_mbps || 0)) - ((a.rx_mbps || 0) + (a.tx_mbps || 0)))[0];
+    const topVal = topAp ? Number(((topAp.rx_mbps || 0) + (topAp.tx_mbps || 0)).toFixed(2)) : 0;
+
+    const rowsHtml = list.map((d, idx) => {
+      const rx = d.rx_mbps != null ? Number(d.rx_mbps) : null;
+      const tx = d.tx_mbps != null ? Number(d.tx_mbps) : null;
+      const tot = (rx != null || tx != null) ? Number(((rx || 0) + (tx || 0)).toFixed(2)) : null;
+      const pct = tot != null ? Math.min(100, Math.round((tot * 100) / grandTot)) : 0;
+      const ethStr = `${d.eth_iface || '—'} ${d.eth_speed_mbps ? d.eth_speed_mbps + 'M' : ''}`.trim();
+      const errHtml = (d.eth_errors != null && d.eth_errors > 0) ? ` <span class="badge b-crit">Err:${d.eth_errors}</span>` : '';
+      return `<tr onclick="openApDetail('${escapeHtml(d.ip)}')">
+        <td class="mono" style="color:#94a3b8; width:34px;">#${idx + 1}</td>
+        ${kpiDevCell(d)}
+        <td class="mono" style="color:#38bdf8; font-weight:bold;">${rx != null ? '↓ ' + rx + ' Mbps' : '—'}</td>
+        <td class="mono" style="color:#34d399; font-weight:bold;">${tx != null ? '↑ ' + tx + ' Mbps' : '—'}</td>
+        <td>
+          ${tot != null ? `<div class="share-bar-wrap">
+            <strong class="mono" style="color:#f8fafc; min-width:68px;">${tot} Mbps</strong>
+            <div class="share-bar-track"><div class="share-bar-fill" style="width:${pct}%"></div></div>
+            <span class="mono" style="font-size:10.5px; color:#94a3b8;">${pct}%</span>
+          </div>` : '<span style="color:#64748b;">بانتظار الدورة الثانية</span>'}
+        </td>
+        <td class="mono" style="font-size:11px; color:#cbd5e1;">${escapeHtml(ethStr)}${errHtml}</td>
+        <td class="mono" style="text-align:center; color:#c4b5fd; font-weight:bold;">${d.clients_total ?? 0}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" style="text-align:center; color:#64748b; padding:22px;">لا توجد بيانات استخدام حالياً.</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">إجمالي التحميل (↓ RX)</div><div class="sv mono" style="color:#38bdf8;">${k.total_rx_mbps ?? 0} Mbps</div></div>
+        <div class="kpi-stat-mini"><div class="sk">إجمالي الرفع (↑ TX)</div><div class="sv mono" style="color:#34d399;">${k.total_tx_mbps ?? 0} Mbps</div></div>
+        <div class="kpi-stat-mini"><div class="sk">الإجمالي الكلي للأسطول</div><div class="sv mono" style="color:#f8fafc;">${Number(((k.total_rx_mbps||0)+(k.total_tx_mbps||0)).toFixed(2))} Mbps</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أعلى جهاز استهلاكاً الآن</div><div class="sv mono" style="font-size:13.5px; color:#fbbf24;">${topAp && topVal > 0 ? escapeHtml(topAp.ip) + ' (' + topVal + 'M)' : '—'}</div></div>
+      </div>
+      <div class="kpi-toolbar">
+        <div class="kpi-pills">
+          <span class="kpi-pill ${!kpiModalState.bwOnlyActive?'active':''}" onclick="setKpiState('bwOnlyActive',false)">كل الأجهزة المتصلة (${onlineDevs.length})</span>
+          <span class="kpi-pill ${kpiModalState.bwOnlyActive?'active':''}" onclick="setKpiState('bwOnlyActive',true)">الأجهزة النشطة فقط &gt; 0 Mbps (${activeBwDevs.length})</span>
+        </div>
+        ${searchHtml}
+      </div>
+      <div class="noc-table-wrap" style="max-height:56vh;">
+        <table>
+          <thead><tr><th>#</th><th>الجهاز</th><th>التحميل (↓)</th><th>الرفع (↑)</th><th>الإجمالي وحصته</th><th>منفذ الكيبل</th><th style="text-align:center;">العملاء</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } else if (activeKpiModal === 'resources') {
+    titleEl.innerText = '⚙ ضغط المعالج والرام والفلاش لكل جهاز (CPU / RAM / Flash)';
+    titleEl.style.color = '#38bdf8';
+    subEl.innerText = 'قراءة فورية لموارد كل جهاز مع الترتيب حسب الأعلى ضغطاً — اضغط على أي جهاز لفتح تفاصيله';
+
+    const onlineDevs = devs.filter(d => d.online === true);
+    let list = onlineDevs.filter(kpiSearchMatch);
+
+    const numOrNeg = v => (v != null && !isNaN(Number(v)) ? Number(v) : -1);
+    if (kpiModalState.resSort === 'cpu') {
+      list.sort((a, b) => (numOrNeg(b.cpu_pct) - numOrNeg(a.cpu_pct)) || (numOrNeg(b.ram_used_pct) - numOrNeg(a.ram_used_pct)) || ipSortVal(a.ip) - ipSortVal(b.ip));
+    } else if (kpiModalState.resSort === 'ram') {
+      list.sort((a, b) => (numOrNeg(b.ram_used_pct) - numOrNeg(a.ram_used_pct)) || (numOrNeg(b.cpu_pct) - numOrNeg(a.cpu_pct)) || ipSortVal(a.ip) - ipSortVal(b.ip));
+    } else if (kpiModalState.resSort === 'flash') {
+      list.sort((a, b) => (numOrNeg(b.flash_pct) - numOrNeg(a.flash_pct)) || ipSortVal(a.ip) - ipSortVal(b.ip));
+    } else {
+      list.sort((a, b) => ipSortVal(a.ip) - ipSortVal(b.ip));
+    }
+
+    const maxCpuAp = onlineDevs.filter(d => d.cpu_pct != null).sort((a, b) => b.cpu_pct - a.cpu_pct)[0];
+    const maxRamAp = onlineDevs.filter(d => d.ram_used_pct != null).sort((a, b) => b.ram_used_pct - a.ram_used_pct)[0];
+    const maxFlAp = onlineDevs.filter(d => d.flash_pct != null).sort((a, b) => b.flash_pct - a.flash_pct)[0];
+
+    const rowsHtml = list.map(d => {
+      const cpuTxt = d.cpu_pct != null ? `${d.cpu_pct}% (L:${d.load1 ?? '—'})` : (d.load1 != null ? `L:${d.load1}` : '—');
+      let ramTxt = '—';
+      if (d.ram_used_pct != null && d.ram_total_mb) {
+        const usedMb = Math.max(0, Math.round(d.ram_total_mb - (d.ram_avail_mb || 0)));
+        ramTxt = `${d.ram_used_pct}% (${usedMb}/${Math.round(d.ram_total_mb)}M)`;
+      } else if (d.ram_used_pct != null) {
+        ramTxt = `${d.ram_used_pct}%`;
+      }
+      const flTxt = d.flash_pct != null ? `${d.flash_pct}%` : '—';
+      return `<tr onclick="openApDetail('${escapeHtml(d.ip)}')">
+        ${kpiDevCell(d)}
+        <td>${renderMiniBar(d.cpu_pct, 65, 85, cpuTxt)}</td>
+        <td>${renderMiniBar(d.ram_used_pct, 72, 88, ramTxt)}</td>
+        <td>${renderMiniBar(d.flash_pct, 75, 90, flTxt)}</td>
+        <td class="mono" style="font-size:11px; color:#cbd5e1;">${escapeHtml(d.uptime_str || '—')}</td>
+        <td class="mono" style="font-size:11px; color:#34d399;">${d.ping_ms != null ? d.ping_ms + 'ms' : '—'}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" style="text-align:center; color:#64748b; padding:22px;">لا توجد أجهزة مطابقة.</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">متوسط CPU / RAM</div><div class="sv mono">${k.avg_cpu_pct != null ? k.avg_cpu_pct + '%' : '—'} | ${k.avg_ram_pct != null ? k.avg_ram_pct + '%' : '—'}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أعلى معالج CPU الآن</div><div class="sv mono" style="font-size:13.5px; color:${maxCpuAp && maxCpuAp.cpu_pct >= 65 ? '#fbbf24' : '#4ade80'};">${maxCpuAp ? maxCpuAp.cpu_pct + '% (' + escapeHtml(maxCpuAp.ip) + ')' : '—'}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أعلى استهلاك RAM</div><div class="sv mono" style="font-size:13.5px; color:${maxRamAp && maxRamAp.ram_used_pct >= 72 ? '#fbbf24' : '#38bdf8'};">${maxRamAp ? maxRamAp.ram_used_pct + '% (' + escapeHtml(maxRamAp.ip) + ')' : '—'}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أعلى امتلاء فلاش</div><div class="sv mono" style="font-size:13.5px; color:${maxFlAp && maxFlAp.flash_pct >= 75 ? '#fbbf24' : '#cbd5e1'};">${maxFlAp ? maxFlAp.flash_pct + '% (' + escapeHtml(maxFlAp.ip) + ')' : '—'}</div></div>
+      </div>
+      <div class="kpi-toolbar">
+        <div class="kpi-pills">
+          <span style="font-size:11.5px; color:#94a3b8; margin-left:4px;">ترتيب حسب:</span>
+          <span class="kpi-pill ${kpiModalState.resSort==='cpu'?'active':''}" onclick="setKpiState('resSort','cpu')">الأعلى CPU</span>
+          <span class="kpi-pill ${kpiModalState.resSort==='ram'?'active':''}" onclick="setKpiState('resSort','ram')">الأعلى RAM</span>
+          <span class="kpi-pill ${kpiModalState.resSort==='flash'?'active':''}" onclick="setKpiState('resSort','flash')">الأعلى Flash</span>
+          <span class="kpi-pill ${kpiModalState.resSort==='ip'?'active':''}" onclick="setKpiState('resSort','ip')">رقم IP</span>
+        </div>
+        ${searchHtml}
+      </div>
+      <div class="noc-table-wrap" style="max-height:56vh;">
+        <table>
+          <thead><tr><th>الجهاز</th><th>المعالج (CPU / Load)</th><th>الرام (RAM)</th><th>الفلاش (Flash)</th><th>التشغيل</th><th>Ping</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } else if (activeKpiModal === 'alerts') {
+    titleEl.innerText = '⚠️ التنبيهات والأعطال النشطة حالياً وتبع أي جهاز';
+    titleEl.style.color = '#fbbf24';
+    subEl.innerText = 'تفصيل مباشر لكل خطأ أو تنبيه نشط مع الجهاز التابع له — اضغط على أي صف لفتح تفاصيل الجهاز';
+
+    const allAlertDevs = devs.filter(d => d.severity === 'crit' || d.severity === 'warn' || d.online === false);
+    const critDevs = allAlertDevs.filter(d => d.severity === 'crit' || d.online === false);
+    const warnDevs = allAlertDevs.filter(d => d.severity === 'warn' && d.online !== false);
+
+    let list = allAlertDevs.filter(kpiSearchMatch);
+    if (kpiModalState.alertFilter === 'crit') list = list.filter(d => d.severity === 'crit' || d.online === false);
+    else if (kpiModalState.alertFilter === 'warn') list = list.filter(d => d.severity === 'warn' && d.online !== false);
+
+    // Sort: offline first -> crit -> warn, then IP
+    list.sort((a, b) => {
+      const rank = x => (x.online === false ? 0 : (x.severity === 'crit' ? 1 : 2));
+      const dr = rank(a) - rank(b);
+      return dr !== 0 ? dr : ipSortVal(a.ip) - ipSortVal(b.ip);
+    });
+
+    const rowsHtml = list.map(d => {
+      const isCrit = (d.severity === 'crit' || d.online === false);
+      const sevBadge = d.online === false
+        ? '<span class="badge b-down">طافي / منقطع</span>'
+        : (isCrit ? '<span class="badge b-crit">عطل حرج</span>' : '<span class="badge b-warn">تنبيه</span>');
+      let items = Array.isArray(d.alerts) && d.alerts.length ? d.alerts : String(d.note || '').split('|').map(s => s.trim()).filter(Boolean);
+      if (!items.length) items = [d.note || 'تنبيه غير محدد'];
+      const tagsHtml = `<div class="alert-tags">${items.map(t => `<span class="alert-tag ${isCrit ? 'crit' : ''}">${escapeHtml(t)}</span>`).join('')}</div>`;
+      const liveBrief = d.online === false
+        ? (d.down_since ? `منقطع منذ ${escapeHtml(d.down_since.slice(5,16))}` : 'لا يستجيب للـ Ping')
+        : `Ping ${d.ping_ms ?? '—'}ms · عملاء: ${d.clients_total ?? 0}`;
+      return `<tr class="${isCrit ? 'row-crit' : 'row-warn'}" onclick="openApDetail('${escapeHtml(d.ip)}')">
+        <td style="white-space:nowrap;">${sevBadge}</td>
+        ${kpiDevCell(d)}
+        <td style="max-width:380px;">${tagsHtml}</td>
+        <td class="mono" style="font-size:11px; color:#cbd5e1; white-space:nowrap;">${liveBrief}</td>
+        <td style="font-size:11px; color:#94a3b8; max-width:220px;">${escapeHtml(d.last_event || '—')}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="5" style="text-align:center; color:#4ade80; padding:24px;">لا توجد أي أعطال أو تنبيهات نشطة حالياً — الأسطول سليم بالكامل ✓</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">إجمالي الأجهزة المتأثرة</div><div class="sv" style="color:${allAlertDevs.length ? '#fbbf24' : '#4ade80'};">${allAlertDevs.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أعطال حرجة / انقطاع</div><div class="sv" style="color:${critDevs.length ? '#f87171' : '#94a3b8'};">${critDevs.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">تنبيهات تحذيرية</div><div class="sv" style="color:${warnDevs.length ? '#fbbf24' : '#94a3b8'};">${warnDevs.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أجهزة سليمة 100%</div><div class="sv" style="color:#4ade80;">${Math.max(0, devs.length - allAlertDevs.length)}</div></div>
+      </div>
+      <div class="kpi-toolbar">
+        <div class="kpi-pills">
+          <span class="kpi-pill ${kpiModalState.alertFilter==='all'?'active':''}" onclick="setKpiState('alertFilter','all')">الكل (${allAlertDevs.length})</span>
+          <span class="kpi-pill ${kpiModalState.alertFilter==='crit'?'active-red':''}" onclick="setKpiState('alertFilter','crit')">أعطال حرجة / انقطاع (${critDevs.length})</span>
+          <span class="kpi-pill ${kpiModalState.alertFilter==='warn'?'active-amber':''}" onclick="setKpiState('alertFilter','warn')">تنبيهات فقط (${warnDevs.length})</span>
+        </div>
+        ${searchHtml}
+      </div>
+      <div class="noc-table-wrap" style="max-height:56vh;">
+        <table>
+          <thead><tr><th>الدرجة</th><th>الجهاز التابع له</th><th>تفاصيل الخطأ / التنبيه</th><th>الحالة الحية</th><th>آخر حدث مسجل</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  }
+
+  if (preserveScroll) bodyEl.scrollTop = prevScroll;
+}
+
+/* ==================== MIKROTIK CORE STRIP & MODALS (v5.5) ==================== */
+let mtReconcileCache = null;
+let mtReconcilePeriod = 'today';
+
+function renderMikroTikCoreStrip() {
+  const box = document.getElementById('mtCoreStrip');
+  if (!box) return;
+  const mt = nocData.mikrotik;
+  if (!mt || mt.enabled === false) {
+    box.innerHTML = '';
+    return;
+  }
+  if (mt.waiting && !mt.lb && !mt.dist) {
+    box.innerHTML = '<div class="mt-card" style="grid-column:1/-1; text-align:center; color:#94a3b8;">جاري قراءة راوترات المايكروتيك (الدمج والتوزيع) لأول مرة...</div>';
+    return;
+  }
+
+  const lb = mt.lb || {};
+  const dist = mt.dist || {};
+  const rec = mt.live_reconcile || {};
+  const tsum = mt.today_summary || {};
+
+  // 1) Load-Balancer Card
+  const wans = lb.wan_lines || [];
+  const dotsHtml = wans.map(w => {
+    const shortN = String(w.iface_name || '').replace(/pppoe-out/i, 'P');
+    return `<span class="pp-dot ${w.running ? 'pp-up' : 'pp-down'}" title="${escapeHtml(w.iface_name)}: ${w.running ? 'يعمل (R)' : 'فصل!'} ↓${w.dl_mbps}M">${escapeHtml(shortN)} ${w.running ? 'R' : '✕'}</span>`;
+  }).join('') || '<span style="font-size:11px; color:#64748b;">بانتظار قراءة PPPoE...</span>';
+
+  const lbBadge = lb.online
+    ? `<span class="badge ${(lb.wan_up < lb.wan_total) ? 'b-crit' : 'b-ok'}">${lb.wan_up || 0}/${lb.wan_total || 0} R</span>`
+    : '<span class="badge b-down">غير متصل</span>';
+
+  // 2) Distribution RB1100 Card
+  const p172 = dist.pool172 || {};
+  const distBadge = dist.online
+    ? (dist.api_ok ? '<span class="badge b-ok">{% if is_root %}SNMP+API ✓{% else %}متصل ✓{% endif %}</span>' : '<span class="badge b-warn">{% if is_root %}SNMP فقط{% else %}اتصال أساسي{% endif %}</span>')
+    : '<span class="badge b-down">غير متصل</span>';
+
+  // 3) Admin 6 Bypassed Devices Card
+  const admOn = dist.admin_online || 0;
+  const admTot = dist.admin_total || 6;
+
+  // 4) Loss / YemenNet Reconciliation Card
+  const lossPct = tsum.lb_total_gb > 0.02 ? (tsum.loss_pct || 0) : (rec.loss_pct || 0);
+  const lossCls = lossPct >= 20 ? 'mc-loss-crit' : (lossPct >= 12 ? 'mc-loss-warn' : 'mc-loss-ok');
+  const lossColor = lossPct >= 20 ? '#f87171' : (lossPct >= 12 ? '#fbbf24' : '#4ade80');
+
+  box.innerHTML = `
+    <div class="mt-card mc-lb" onclick="openKpiModal('mt_lb')" title="اضغط لعرض استهلاك وانقطاعات خطوط الإنترنت (WAN / PPPoE)">
+      <div class="mt-head">
+        <span class="mt-title">🌐 ${(Array.isArray(mt.lbs) && mt.lbs.length > 1) ? `راوترات الدمج (${mt.lbs.length})` : 'راوتر الدمج (WAN)'} <span class="mono" style="color:#22d3ee;">${escapeHtml((Array.isArray(mt.lbs) && mt.lbs.length > 1) ? mt.lbs.map(x=>x.ip).join(' + ') : (lb.ip || ''))}</span></span>
+        ${lbBadge}
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
+        <div class="mono" style="font-size:16.5px; font-weight:bold; color:#38bdf8;">↓ ${lb.dl_mbps ?? 0} <span style="font-size:12px; color:#34d399;">↑ ${lb.ul_mbps ?? 0} Mbps</span></div>
+        <div class="mono" style="font-size:11px; color:#cbd5e1;">اليوم: <strong>${tsum.lb_total_gb ?? 0} GB</strong></div>
+      </div>
+      <div class="pppoe-dots">${dotsHtml}</div>
+      <div class="mt-sub mono">CPU: ${lb.cpu_pct ?? '—'}% · RAM: ${lb.ram_used_pct ?? '—'}% · ⏱ ${escapeHtml(lb.uptime_str || '—')} ${(tsum.total_wan_drops||0) ? `· <span style="color:#f87171;">انقطاعات اليوم: ${tsum.total_wan_drops}</span>` : ''}</div>
+    </div>
+
+    <div class="mt-card mc-dist" onclick="openKpiModal('mt_dist')" title="اضغط لعرض المتصلين بكرت وبدون كرت والفيلانات و 172.16">
+      <div class="mt-head">
+        <span class="mt-title">📡 راوتر التوزيع <span class="mono" style="color:#c4b5fd;">${escapeHtml(dist.ip || '')}</span></span>
+        ${distBadge}
+      </div>
+      <div style="display:flex; gap:12px; align-items:baseline; flex-wrap:wrap;">
+        <div><strong style="font-size:18px; color:#4ade80;">${dist.active_users ?? 0}</strong> <span style="font-size:11px; color:#cbd5e1;">بكرت فعّال</span></div>
+        <div><strong style="font-size:18px; color:#fbbf24;">${dist.unauth_hosts ?? 0}</strong> <span style="font-size:11px; color:#cbd5e1;">بدون كرت</span></div>
+      </div>
+      <div class="mt-sub">سحب الفيلانات: <strong class="mono" style="color:#38bdf8;">↓${dist.vlan_dl_mbps ?? 0} / ↑${dist.vlan_ul_mbps ?? 0} Mbps</strong> · بدون VLAN (172.16): <strong>${p172.active || 0}</strong></div>
+      <div class="mt-sub mono">CPU: ${dist.cpu_pct ?? '—'}% · RAM: ${dist.ram_used_pct ?? '—'}% · ⏱ ${escapeHtml(dist.uptime_str || '—')}</div>
+    </div>
+
+    <div class="mt-card mc-adm" onclick="openKpiModal('mt_admin')" title="اضغط لعرض استهلاك أجهزة الإدارة الـ 6 (بدون حساب)">
+      <div class="mt-head">
+        <span class="mt-title">🛡 أجهزة الإدارة (بدون حساب)</span>
+        <span class="badge b-warn">${admOn} / ${admTot} متصل</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
+        <div class="mono" style="font-size:16.5px; font-weight:bold; color:#fbbf24;">↓ ${dist.admin_dl_mbps ?? 0} <span style="font-size:12px; color:#fde68a;">↑ ${dist.admin_ul_mbps ?? 0} Mbps</span></div>
+        <div class="mono" style="font-size:11.5px; color:#fde68a;">اليوم: <strong>${tsum.admin_total_gb ?? 0} GB</strong></div>
+      </div>
+      <div class="mt-sub">محسوبة كأجهزة إدارة منفصلة (ليست ضمن المشتركين)</div>
+      <div class="mt-sub" style="color:#94a3b8;">Inverter · ThinkPad · Note 20 · LUNIX · Switches</div>
+    </div>
+
+    <div class="mt-card ${lossCls}" onclick="openKpiModal('mt_reconcile')" title="اضغط لفتح تقرير المطابقة الكامل مع مزوّد الإنترنت والفاقد">
+      <div class="mt-head">
+        <span class="mt-title">⚖ مطابقة النت والفاقد (الدمج ↔ التوزيع)</span>
+        <span class="badge ${lossPct >= 20 ? 'b-crit' : (lossPct >= 12 ? 'b-warn' : 'b-ok')}">فاقد: ${lossPct}%</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
+        <div class="mono" style="font-size:16.5px; font-weight:bold; color:${lossColor};">${tsum.loss_gb ?? 0} GB <span style="font-size:11px; color:#94a3b8;">(اليوم)</span></div>
+        <div class="mono" style="font-size:11.5px; color:#cbd5e1;">حي: ${rec.loss_mbps ?? 0} Mbps</div>
+      </div>
+      <div class="mt-sub mono">الدمج: ${tsum.lb_total_gb ?? 0} GB | الموزّع+الإدارة: ${tsum.accounted_total_gb ?? 0} GB</div>
+      <div class="mt-sub" style="color:#5eead4;">اضغط لمقارنة اليوم / 7 أيام / 30 يوماً مع تقارير مزوّد الإنترنت ↗</div>
+    </div>
+  `;
+}
+
+function _hwBarLine(tag, pct, txt, warnAt, critAt) {
+  const w = pct != null ? Math.max(0, Math.min(100, pct)) : 0;
+  return `<div class="res-line">
+    <span class="res-tag" style="width:40px;">${escapeHtml(tag)}</span>
+    <div class="bar-track" style="height:7px;"><div class="bar-fill ${barClass(pct, warnAt, critAt)}" style="width:${w}%"></div></div>
+    <span class="res-val" style="min-width:96px;">${escapeHtml(txt)}</span>
+  </div>`;
+}
+
+function _renderCoreHwBars(r) {
+  const cpuTxt = r.cpu_pct != null
+    ? `${r.cpu_pct}%${r.cpu_cores ? ' (' + r.cpu_cores + 'C)' : ''}`
+    : '—';
+  const ramTxt = r.ram_used_pct != null
+    ? (r.ram_total_mb ? `${r.ram_used_pct}% (${Math.round(r.ram_used_mb||0)}/${Math.round(r.ram_total_mb)}M)` : `${r.ram_used_pct}%`)
+    : '—';
+  const diskTxt = r.disk_used_pct != null
+    ? (r.disk_total_mb ? `${r.disk_used_pct}% (${Math.round(r.disk_used_mb||0)}/${Math.round(r.disk_total_mb)}M)` : `${r.disk_used_pct}%`)
+    : '—';
+  let html = '<div class="res-stack" style="gap:5px;">'
+    + _hwBarLine('CPU', r.cpu_pct, cpuTxt, 65, 85)
+    + _hwBarLine('RAM', r.ram_used_pct, ramTxt, 72, 88)
+    + _hwBarLine('DISK', r.disk_used_pct, diskTxt, 75, 90);
+  const extras = Array.isArray(r.extra_disks) ? r.extra_disks : [];
+  extras.slice(0, 2).forEach(dk => {
+    const lbl = /m\.?2|ssd/i.test(dk.name || '') ? 'M.2' : 'SSD';
+    const dTxt = `${dk.used_pct}% (${dk.used_gb}/${dk.total_gb}G)`;
+    html += _hwBarLine(lbl, dk.used_pct, dTxt, 78, 92);
+  });
+  html += '</div>';
+
+  // Sensor pills (Temperature, Voltage, Ping, Extra disk full name)
+  let pills = '';
+  if (r.temp_c != null) {
+    const tCls = r.temp_c >= 70 ? 'crit' : (r.temp_c >= 55 ? 'warn' : 'ok');
+    pills += `<span class="hw-pill ${tCls}" title="درجة حرارة اللوحة/المعالج">🌡 ${r.temp_c}°C</span>`;
+  } else {
+    pills += `<span class="hw-pill" style="color:#64748b;" title="اللوحة لا تدعم حساس حرارة">🌡 —</span>`;
+  }
+  if (r.voltage != null) {
+    const vCls = (r.voltage < 11 || r.voltage > 30) ? 'warn' : 'ok';
+    pills += `<span class="hw-pill ${vCls}" title="جهد التغذية الكهربائي">⚡ ${r.voltage}V</span>`;
+  }
+  if (r.ping_ms != null) {
+    pills += `<span class="hw-pill ok" title="زمن استجابة Ping من سيرفر Debian">📶 ${r.ping_ms}ms</span>`;
+  }
+  if (extras.length && extras[0].name) {
+    pills += `<span class="hw-pill" style="color:#7dd3fc;" title="${escapeHtml(extras[0].name)}">💾 ${escapeHtml(extras[0].name.replace(/^disk:\s*/i, '').slice(0, 22))}</span>`;
+  }
+  return html + `<div class="hw-sensors">${pills}</div>`;
+}
+
+function renderMikroTikHardwareCards() {
+  const box = document.getElementById('mtCoreHardwareCards');
+  if (!box) return;
+  const mt = nocData.mikrotik;
+  if (!mt || mt.enabled === false || (!mt.lb && !mt.dist && !(mt.lbs && mt.lbs.length))) {
+    box.classList.add('hide');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hide');
+  const lbList = (Array.isArray(mt.lbs) && mt.lbs.length) ? mt.lbs : (mt.lb ? [mt.lb] : []);
+  const dist = mt.dist || {};
+  const tsum = mt.today_summary || {};
+  const p172 = dist.pool172 || {};
+
+  // Card(s) 1..N: One hardware card per configured Load-Balancer!
+  const lbCardsHtml = lbList.map((lbItem, idx) => {
+    const lbWans = lbItem.wan_lines || [];
+    const lbDots = lbWans.map(w => {
+      const sn = String(w.iface_name || '').replace(/pppoe-out/i, 'P');
+      return `<span class="pp-dot ${w.running ? 'pp-up' : 'pp-down'}">${escapeHtml(sn)} ${w.running ? 'R' : '✕'}</span>`;
+    }).join('') || '<span style="font-size:10.5px; color:#64748b;">بانتظار خطوط PPPoE...</span>';
+    const lbOnlinePill = lbItem.online
+      ? `<span class="badge ${(lbItem.wan_up < lbItem.wan_total) ? 'b-crit' : 'b-ok'}">متصل · ${lbItem.wan_up || 0}/${lbItem.wan_total || 0} R</span>`
+      : '<span class="badge b-down">{% if is_root %}منقطع (SNMP){% else %}منقطع{% endif %}</span>';
+    const lbLanOut = lbItem.lan_out
+      ? `<div class="mono" style="font-size:10.5px; color:#94a3b8;">مخرج ${escapeHtml(lbItem.lan_out.name)}: ↓${lbItem.lan_out.dl_mbps} / ↑${lbItem.lan_out.ul_mbps}M</div>`
+      : '';
+    const lbModel = [lbItem.sys_descr, lbItem.sys_name].filter(Boolean).join(' · ') || 'RouterOS Load-Balancer';
+    const lbBadgeLabel = lbList.length > 1 ? escapeHtml(lbItem.name || ('راوتر الدمج ' + (idx + 1))) : 'راوتر الدمج';
+
+    return `
+    <div class="core-hw-card ${lbItem.online === false ? 'hw-down' : ''}" onclick="openKpiModal('mt_lb')" title="اضغط لفتح تفاصيل خطوط الإنترنت والانقطاعات">
+      <div class="core-hw-top">
+        <div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="badge b-info">${lbBadgeLabel}</span>
+            <strong class="mono" style="color:#22d3ee; font-size:13.5px;">${escapeHtml(lbItem.ip || '—')}</strong>
+          </div>
+          <div style="font-size:11.2px; color:#5eead4; margin-top:3px;">${escapeHtml(lbModel)}</div>
+        </div>
+        <div style="text-align:left;">
+          ${lbOnlinePill}
+          <div class="mono" style="font-size:11px; color:#cbd5e1; margin-top:4px;">⏱ ${escapeHtml(lbItem.uptime_str || '—')}</div>
+        </div>
+      </div>
+      <div class="core-hw-body">
+        <div>${_renderCoreHwBars(lbItem)}</div>
+        <div class="hw-net-panel">
+          <div>
+            <div style="font-size:10.5px; color:#94a3b8;">سحب خطوط الإنترنت الحي:</div>
+            <div class="mono" style="font-size:14.5px; font-weight:bold; color:#38bdf8; margin-top:2px;">↓ ${lbItem.dl_mbps ?? 0} <span style="font-size:11.5px; color:#34d399;">↑ ${lbItem.ul_mbps ?? 0} Mbps</span></div>
+            ${idx === 0 ? `<div class="mono" style="font-size:11px; color:#f8fafc; margin-top:2px;">تراكمي اليوم: <strong>${tsum.lb_total_gb ?? 0} GB</strong></div>` : ''}
+            ${lbLanOut}
+          </div>
+          <div>
+            <div class="pppoe-dots" style="margin-top:2px;">${lbDots}</div>
+            ${(idx === 0 && (tsum.total_wan_drops || 0) > 0) ? `<div style="font-size:10.5px; color:#fca5a5; margin-top:3px;">⚠️ انقطاعات اليوم: <strong>${tsum.total_wan_drops}</strong></div>` : ''}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  // Distribution Router Card
+  const distOnlinePill = dist.online
+    ? (dist.api_ok ? '<span class="badge b-ok">{% if is_root %}متصل · SNMP+API ✓{% else %}متصل ✓{% endif %}</span>' : '<span class="badge b-warn">{% if is_root %}متصل · SNMP فقط{% else %}اتصال أساسي{% endif %}</span>')
+    : '<span class="badge b-down">{% if is_root %}منقطع (SNMP){% else %}منقطع{% endif %}</span>';
+  const distModel = [dist.sys_descr, dist.sys_name].filter(Boolean).join(' · ') || 'RouterOS Distribution';
+
+  box.innerHTML = `${lbCardsHtml}
+
+    <div class="core-hw-card hw-dist ${dist.online === false ? 'hw-down' : ''}" onclick="openKpiModal('mt_dist')" title="اضغط لفتح تفاصيل الفيلانات والمتصلين و 172.16">
+      <div class="core-hw-top">
+        <div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="badge" style="background:#3b0764; color:#d8b4fe; border:1px solid #7e22ce;">راوتر التوزيع</span>
+            <strong class="mono" style="color:#c4b5fd; font-size:13.5px;">${escapeHtml(dist.ip || '—')}</strong>
+          </div>
+          <div style="font-size:11.2px; color:#5eead4; margin-top:3px;">${escapeHtml(distModel)}</div>
+        </div>
+        <div style="text-align:left;">
+          ${distOnlinePill}
+          <div class="mono" style="font-size:11px; color:#cbd5e1; margin-top:4px;">⏱ ${escapeHtml(dist.uptime_str || '—')}</div>
+        </div>
+      </div>
+      <div class="core-hw-body">
+        <div>${_renderCoreHwBars(dist)}</div>
+        <div class="hw-net-panel">
+          <div>
+            <div style="font-size:10.5px; color:#94a3b8;">سحب الفيلانات النشطة (VLANs):</div>
+            <div class="mono" style="font-size:14.5px; font-weight:bold; color:#38bdf8; margin-top:2px;">↓ ${dist.vlan_dl_mbps ?? 0} <span style="font-size:11.5px; color:#34d399;">↑ ${dist.vlan_ul_mbps ?? 0} Mbps</span></div>
+            <div class="mono" style="font-size:11px; color:#f8fafc; margin-top:2px;">تراكمي التوزيع اليوم: <strong>${tsum.dist_total_gb ?? 0} GB</strong></div>
+          </div>
+          <div style="border-top:1px dashed #1e2f4d; padding-top:5px; font-size:11px; display:flex; flex-wrap:wrap; gap:6px;">
+            <span style="color:#4ade80;">✓ بكرت: <strong>${dist.active_users ?? 0}</strong></span>
+            <span style="color:#fbbf24;">بدون: <strong>${dist.unauth_hosts ?? 0}</strong></span>
+            <span style="color:#38bdf8;">172.16: <strong>${p172.active || 0}</strong></span>
+            <span style="color:#f59e0b;">إدارة: <strong>${dist.admin_online ?? 0}/${dist.admin_total ?? 6}</strong></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function loadMtReconciliation(period, customStart, customEnd) {
+  mtReconcilePeriod = period || 'today';
+  let qs = `period=${encodeURIComponent(mtReconcilePeriod)}`;
+  if (mtReconcilePeriod === 'custom' && customStart && customEnd) {
+    qs += `&start=${encodeURIComponent(customStart)}&end=${encodeURIComponent(customEnd)}`;
+  }
+  try {
+    const r = await fetch('/api/mikrotik/reconciliation?' + qs);
+    const j = await r.json();
+    if (j.ok) {
+      mtReconcileCache = j.report;
+      if (activeKpiModal === 'mt_reconcile' || activeKpiModal === 'mt_lb') renderKpiModalBody(false);
+    }
+  } catch (e) {}
+}
+
+function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
+  const mt = nocData.mikrotik || {};
+  const lb = mt.lb || {};
+  const dist = mt.dist || {};
+  const rec = mt.live_reconcile || {};
+  const tsum = mt.today_summary || {};
+  const q = (kpiModalState.search || '').trim().toLowerCase();
+
+  if (type === 'mt_lb') {
+    titleEl.innerText = '🌐 راوتر الدمج — خطوط الإنترنت (WAN / PPPoE) ومراقبة الاتصال';
+    titleEl.style.color = '#22d3ee';
+    subEl.innerText = '{% if is_root %}مراقبة حية عبر SNMP (بدون حمل على المعالج) + تسجيل كل انقطاع عند اختفاء حرف R + تراكمي GB لا يتصفر عند إعادة التشغيل{% else %}مراقبة حية خفيفة بدون حمل على المعالج + تسجيل كل انقطاع + تراكمي GB محمي من التصفير{% endif %}';
+
+    const tLinesMap = {};
+    (tsum.wan_lines || []).forEach(x => { tLinesMap[x.iface_name] = x; });
+    const wans = (lb.wan_lines || []).filter(w => !q || String(w.iface_name).toLowerCase().includes(q));
+
+    const wRows = wans.map(w => {
+      const td = tLinesMap[w.iface_name] || {};
+      const stBadge = w.running
+        ? '<span class="badge b-ok">R — يعمل ✓</span>'
+        : `<span class="badge b-down">فصل (اختفى R)</span>${w.down_since ? `<div class="mono" style="font-size:10px; color:#fca5a5;">منذ ${escapeHtml(w.down_since.slice(5,16))}</div>` : ''}`;
+      return `<tr class="${w.running ? '' : 'row-down'}">
+        <td><strong class="mono" style="color:#38bdf8; font-size:13px;">${escapeHtml(w.iface_name)}</strong></td>
+        <td>${stBadge}</td>
+        <td class="mono" style="color:#38bdf8; font-weight:bold;">↓ ${w.dl_mbps ?? 0} Mbps</td>
+        <td class="mono" style="color:#34d399; font-weight:bold;">↑ ${w.ul_mbps ?? 0} Mbps</td>
+        <td class="mono" style="color:#f8fafc; font-weight:bold;">${td.total_gb ?? 0} GB <span style="font-size:10.5px; color:#94a3b8;">(↓${td.dl_gb ?? 0} / ↑${td.ul_gb ?? 0})</span></td>
+        <td style="text-align:center;"><span class="badge ${(td.drops||0) ? 'b-crit' : 'b-ok'}">${td.drops ?? 0}</span></td>
+        <td class="mono">${td.uptime_pct != null ? td.uptime_pct + '%' : '100%'}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" style="text-align:center; color:#64748b; padding:18px;">بانتظار قراءة خطوط PPPoE...</td></tr>';
+
+    const evs = (tsum.events || []).slice(0, 25).map(e => `<div class="ev-item">
+      <div><span class="badge ${e.severity==='crit'?'b-crit':(e.severity==='warn'?'b-warn':'b-ok')}">${escapeHtml(e.iface_name || e.router_role)}</span> <span style="margin-right:6px;">${escapeHtml(e.message)}</span></div>
+      <span class="mono" style="font-size:11px; color:#64748b;">${escapeHtml(e.ts)}</span>
+    </div>`).join('') || '<div style="color:#4ade80; padding:10px; text-align:center;">لا توجد انقطاعات مسجلة اليوم — كل الخطوط مستقرة ✓</div>';
+
+    const lanOut = lb.lan_out ? `${lb.lan_out.name}: ↓${lb.lan_out.dl_mbps} / ↑${lb.lan_out.ul_mbps} Mbps` : '—';
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">حالة الخطوط (R)</div><div class="sv" style="color:${(lb.wan_up < lb.wan_total)?'#f87171':'#4ade80'};">${lb.wan_up || 0} / ${lb.wan_total || 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">إجمالي سحب خطوط الإنترنت الحي</div><div class="sv mono" style="color:#38bdf8;">↓ ${lb.dl_mbps ?? 0} / ↑ ${lb.ul_mbps ?? 0} M</div></div>
+        <div class="kpi-stat-mini"><div class="sk">تراكمي اليوم (خطوط الإنترنت)</div><div class="sv mono" style="color:#f8fafc;">${tsum.lb_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">مخرج الدمج للتوزيع</div><div class="sv mono" style="font-size:12.5px; color:#34d399;">${escapeHtml(lanOut)}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">المعالج / الرام / التشغيل</div><div class="sv mono" style="font-size:13px;">${lb.cpu_pct ?? '—'}% | ${lb.ram_used_pct ?? '—'}% | ${escapeHtml(lb.uptime_str || '—')}</div></div>
+      </div>
+      <div class="noc-table-wrap" style="max-height:36vh; margin-bottom:12px;">
+        <table>
+          <thead><tr><th>خط PPPoE</th><th>حالة الاتصال (R)</th><th>تحميل حي (↓)</th><th>رفع حي (↑)</th><th>تراكمي اليوم (GB)</th><th style="text-align:center;">انقطاعات اليوم</th><th>ثبات اليوم</th></tr></thead>
+          <tbody>${wRows}</tbody>
+        </table>
+      </div>
+      <h4 style="margin:6px 0; color:#fbbf24;">سجل انقطاعات الخطوط وإعادة التشغيل اليوم:</h4>
+      <div class="events-list" style="max-height:170px;">${evs}</div>`;
+    return true;
+  }
+
+  if (type === 'mt_dist') {
+    titleEl.innerText = `📡 ${dist.name || 'راوتر التوزيع الرئيسي'} — الفيلانات النشطة وشبكة 172.16 (بدون VLAN)`;
+    titleEl.style.color = '#c4b5fd';
+    subEl.innerText = `تتم فلترة ضوضاء الفيلانات الفارغة (< ${mt.noise_floor_mbps ?? 0.05} Mbps) تلقائياً — الفيلانات الخاملة المستبعدة: ${dist.filtered_idle_vlans ?? 0}`;
+
+    const vlans = (dist.active_vlans || []).filter(v => !q || `${v.vlan} ${v.ap_ip}`.toLowerCase().includes(q));
+    const vRows = vlans.map(v => `<tr class="${v.anomaly ? 'row-warn' : ''}" onclick="openApDetail('${escapeHtml(v.ap_ip)}')">
+      <td><strong class="mono" style="color:#22d3ee;">${escapeHtml(v.vlan)}</strong></td>
+      <td class="mono" style="color:#38bdf8; font-weight:bold;">${escapeHtml(v.ap_ip)}</td>
+      <td><span class="badge b-ok">${v.active} بكرت</span></td>
+      <td><span class="badge ${v.unauth > 0 ? 'b-warn' : 'b-muted'}">${v.unauth} بدون كرت</span></td>
+      <td>${v.admin > 0 ? `<span class="badge b-info">${v.admin} إدارة</span>` : '—'}</td>
+      <td class="mono" style="color:#38bdf8; font-weight:bold;">↓ ${v.dl_mbps} Mbps</td>
+      <td class="mono" style="color:#34d399; font-weight:bold;">↑ ${v.ul_mbps} Mbps</td>
+    </tr>`).join('') || '<tr><td colspan="7" style="text-align:center; color:#64748b; padding:18px;">لا توجد فيلانات نشطة عليها متصلون حالياً.</td></tr>';
+
+    const p172 = dist.pool172 || {};
+    const pUsers = (p172.users || []).slice(0, 30).map(u => `<span class="badge b-info mono" style="margin:2px;">${escapeHtml(u.user)} (${escapeHtml(u.ip)})</span>`).join('') || '<span style="color:#64748b;">لا يوجد متصلون حالياً على 172.16.x.x</span>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">المتصلون بكرت فعّال</div><div class="sv" style="color:#4ade80;">${dist.active_users ?? 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">متصلون بدون كرت (Hosts)</div><div class="sv" style="color:#fbbf24;">${dist.unauth_hosts ?? 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">فيلانات نشطة / مُفلترة خاملة</div><div class="sv mono">${(dist.active_vlans || []).length} / ${dist.filtered_idle_vlans ?? 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">شبكة بدون VLAN (172.16)</div><div class="sv" style="color:#38bdf8;">${p172.active || 0} بكرت <span style="font-size:11px; color:#fbbf24;">+${p172.unauth || 0}</span></div></div>
+        <div class="kpi-stat-mini"><div class="sk">الهاردوير (CPU / RAM / حرارة / جهد)</div><div class="sv mono" style="font-size:12.5px;">${dist.cpu_pct ?? '—'}% | ${dist.ram_used_pct ?? '—'}%${dist.temp_c != null ? ' | ' + dist.temp_c + '°C' : ''}${dist.voltage != null ? ' | ' + dist.voltage + 'V' : ''}</div></div>
+      </div>
+      ${dist.api_error ? `<div style="background:rgba(153,27,27,0.3); border:1px solid #dc2626; padding:8px 10px; border-radius:8px; color:#fecaca; margin-bottom:10px; font-size:12px;">⚠️ تنبيه API (${escapeHtml(dist.ip)}): ${escapeHtml(dist.api_error)}</div>` : ''}
+      <div class="noc-table-wrap" style="max-height:42vh; margin-bottom:12px;">
+        <table>
+          <thead><tr><th>الفيلان</th><th>الأكسس المقابل</th><th>بكرت فعّال</th><th>بدون كرت</th><th>إدارة</th><th>تحميل (↓)</th><th>رفع (↑)</th></tr></thead>
+          <tbody>${vRows}</tbody>
+        </table>
+      </div>
+      <div style="background:#0b1426; border:1px solid #1e2f4d; border-radius:9px; padding:10px;">
+        <strong style="color:#38bdf8;">الأجهزة المتصلة بدون VLAN (نطاق 172.16.0.1/16 — سحب حي: ↓${p172.dl_mbps || 0} / ↑${p172.ul_mbps || 0} Mbps | اليوم: ${tsum.pool172_total_gb ?? 0} GB):</strong>
+        <div style="margin-top:6px;">${pUsers}</div>
+      </div>`;
+    return true;
+  }
+
+  if (type === 'mt_admin') {
+    titleEl.innerText = '🛡 أجهزة الإدارة (Bypassed — بدون حساب)';
+    titleEl.style.color = '#fbbf24';
+    subEl.innerText = 'تُحسب هذه الأجهزة كأجهزة إدارة فعلية منفصلة عن المشتركين لضمان دقة مطابقة سحب الإنترنت والفاقد';
+
+    const tAdmMap = {};
+    (tsum.admin_devices || []).forEach(a => { tAdmMap[a.mac] = a; });
+    const adms = (dist.admin_devices || []).filter(a => !q || `${a.label} ${a.mac} ${a.ip} ${a.ap_ip}`.toLowerCase().includes(q));
+
+    const aRows = adms.map(a => {
+      const td = tAdmMap[a.mac] || {};
+      return `<tr>
+        <td><strong style="color:#f8fafc;">${escapeHtml(a.label)}</strong></td>
+        <td class="mono" style="color:#94a3b8;">${escapeHtml(a.mac)}</td>
+        <td>${a.online ? '<span class="badge b-ok">متصل الآن</span>' : '<span class="badge b-muted">غير نشط</span>'}</td>
+        <td class="mono" style="color:#38bdf8;">${escapeHtml(a.ip || '—')}</td>
+        <td class="mono" style="color:#5eead4;">${escapeHtml(a.ap_ip || '—')}</td>
+        <td class="mono" style="color:#fbbf24; font-weight:bold;">↓${a.dl_mbps ?? 0} / ↑${a.ul_mbps ?? 0} M</td>
+        <td class="mono" style="color:#f8fafc; font-weight:bold;">${td.total_gb ?? 0} GB <span style="font-size:10px; color:#94a3b8;">(↓${td.dl_gb ?? 0} / ↑${td.ul_gb ?? 0})</span></td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" style="text-align:center; color:#64748b; padding:18px;">لا توجد أجهزة إدارة مضافة.</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">المتصلة الآن</div><div class="sv" style="color:#4ade80;">${dist.admin_online ?? 0} / ${dist.admin_total ?? 0}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">الاستهلاك الحي للإدارة</div><div class="sv mono" style="color:#fbbf24;">↓ ${dist.admin_dl_mbps ?? 0} / ↑ ${dist.admin_ul_mbps ?? 0} M</div></div>
+        <div class="kpi-stat-mini"><div class="sk">تراكمي الإدارة اليوم</div><div class="sv mono" style="color:#f8fafc;">${tsum.admin_total_gb ?? 0} GB</div></div>
+      </div>
+      <div style="margin-bottom:9px; text-align:left;">
+        <button class="btn btn-teal btn-sm" onclick="closeKpiModal(); openMtSettingsModal();">✏ تعديل أو إضافة جهاز إدارة (MAC)</button>
+      </div>
+      <div class="noc-table-wrap" style="max-height:52vh;">
+        <table>
+          <thead><tr><th>الجهاز</th><th>MAC Address</th><th>الحالة</th><th>IP الحالي</th><th>الأكسس / المسار</th><th>الاستهلاك الحي</th><th>تراكمي اليوم (GB)</th></tr></thead>
+          <tbody>${aRows}</tbody>
+        </table>
+      </div>`;
+    return true;
+  }
+
+  if (type === 'mt_reconcile') {
+    titleEl.innerText = '⚖ تقرير مطابقة الاستهلاك وكشف الفاقد (راوتر الدمج ↔ راوتر التوزيع)';
+    titleEl.style.color = '#34d399';
+    subEl.innerText = 'جميع الأرقام التراكمية (GB) محمية ضد تصفير إعادة التشغيل — قارن عمود خطوط الإنترنت مباشرة مع تقارير المزوّد';
+
+    if (!mtReconcileCache) {
+      mtReconcileCache = Object.assign({ period: 'today', label: 'اليوم' }, tsum);
+      loadMtReconciliation('today');
+    }
+    const rpt = mtReconcileCache || tsum;
+    const lp = rpt.loss_pct || 0;
+    const lpColor = lp >= 20 ? '#f87171' : (lp >= 12 ? '#fbbf24' : '#4ade80');
+
+    const wRows = (rpt.wan_lines || []).map(w => `<tr>
+      <td class="mono" style="color:#38bdf8; font-weight:bold;">${escapeHtml(w.iface_name)}</td>
+      <td class="mono" style="color:#38bdf8;">${w.dl_gb} GB</td>
+      <td class="mono" style="color:#34d399;">${w.ul_gb} GB</td>
+      <td class="mono" style="color:#f8fafc; font-weight:bold;">${w.total_gb} GB</td>
+      <td class="mono">${w.avg_dl_mbps} / ${w.max_dl_mbps} Mbps</td>
+      <td style="text-align:center;"><span class="badge ${w.drops ? 'b-crit' : 'b-ok'}">${w.drops}</span></td>
+      <td class="mono">${w.uptime_pct}%</td>
+    </tr>`).join('') || '<tr><td colspan="7" style="text-align:center; color:#64748b; padding:16px;">لا توجد بيانات متراكمة في هذه الفترة بعد.</td></tr>';
+
+    const admRows = (rpt.admin_devices || []).map(a => `<tr>
+      <td><strong>${escapeHtml(a.label)}</strong></td>
+      <td class="mono" style="color:#94a3b8;">${escapeHtml(a.mac)}</td>
+      <td class="mono" style="color:#38bdf8;">${a.dl_gb} GB</td>
+      <td class="mono" style="color:#34d399;">${a.ul_gb} GB</td>
+      <td class="mono" style="color:#fbbf24; font-weight:bold;">${a.total_gb} GB</td>
+    </tr>`).join('') || '<tr><td colspan="5" style="text-align:center; color:#64748b;">لا يوجد استهلاك مسجل للإدارة بعد</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-toolbar">
+        <div class="kpi-pills">
+          <span class="kpi-pill ${mtReconcilePeriod==='today'?'active':''}" onclick="loadMtReconciliation('today')">اليوم</span>
+          <span class="kpi-pill ${mtReconcilePeriod==='7d'?'active':''}" onclick="loadMtReconciliation('7d')">آخر 7 أيام</span>
+          <span class="kpi-pill ${mtReconcilePeriod==='30d'?'active':''}" onclick="loadMtReconciliation('30d')">آخر 30 يوماً (شهري)</span>
+        </div>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <input type="date" id="mtRecStart" value="${escapeHtml((rpt.start_ts||'').slice(0,10))}" style="padding:4px 7px; font-size:11.5px;">
+          <input type="date" id="mtRecEnd" value="${escapeHtml((rpt.end_ts||'').slice(0,10))}" style="padding:4px 7px; font-size:11.5px;">
+          <button class="btn btn-teal btn-sm" onclick="loadMtReconciliation('custom', document.getElementById('mtRecStart').value, document.getElementById('mtRecEnd').value)">عرض المدة</button>
+        </div>
+      </div>
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">إجمالي خطوط الدمج (WAN)</div><div class="sv mono" style="color:#38bdf8;">${rpt.lb_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">إجمالي الفيلانات (عام)</div><div class="sv mono" style="color:#94a3b8;">${rpt.vlan_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">الاستراحة المجانية (HAM-VLN)</div><div class="sv mono" style="color:#f472b6;">-${rpt.estiraha_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">صافي إنترنت المشتركين</div><div class="sv mono" style="color:#4ade80;">${rpt.vlan_net_internet_gb ?? rpt.vlan_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">شبكة بدون VLAN (172.16)</div><div class="sv mono" style="color:#c4b5fd;">${rpt.pool172_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">أجهزة الإدارة (بدون حساب)</div><div class="sv mono" style="color:#fbbf24;">${rpt.admin_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini"><div class="sk">الفاقد الحقيقي</div><div class="sv mono" style="color:${lpColor};">${rpt.loss_gb ?? 0} GB (${lp}%)</div></div>
+      </div>
+      <h4 style="margin:6px 0; color:#22d3ee;">تفصيل خطوط الدمج (WAN / PPPoE):</h4>
+      <div class="noc-table-wrap" style="max-height:28vh; margin-bottom:12px;">
+        <table>
+          <thead><tr><th>الخط</th><th>تحميل (GB)</th><th>رفع (GB)</th><th>الإجمالي (GB)</th><th>متوسط / ذروة التحميل</th><th style="text-align:center;">عدد الانقطاعات</th><th>نسبة الثبات</th></tr></thead>
+          <tbody>${wRows}</tbody>
+        </table>
+      </div>
+      <h4 style="margin:6px 0; color:#fbbf24;">تراكمي استهلاك أجهزة الإدارة (بدون حساب) خلال الفترة:</h4>
+      <div class="noc-table-wrap" style="max-height:24vh;">
+        <table>
+          <thead><tr><th>الجهاز</th><th>MAC</th><th>تحميل (GB)</th><th>رفع (GB)</th><th>الإجمالي (GB)</th></tr></thead>
+          <tbody>${admRows}</tbody>
+        </table>
+      </div>`;
+    return true;
+  }
+  return false;
+}
+
+async function openMtSettingsModal() {
+  document.getElementById('mtSettingsModal').style.display = 'flex';
+  const box = document.getElementById('mtSettingsBody');
+  box.innerHTML = '<div style="text-align:center; padding:20px; color:#94a3b8;">جاري تحميل إعدادات المايكروتيك...</div>';
+  try {
+    const r = await fetch('/api/mikrotik/settings');
+    const j = await r.json();
+    if (!j.ok) { box.innerHTML = 'تعذر الجلب'; return; }
+    const s = j.settings;
+    const admTxt = (s.admin_bypass_devices || []).map(a => `${a.mac} | ${a.label}`).join('\n');
+    box.innerHTML = `
+      <div class="kv-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+        <div class="field"><label>IP راوتر التوزيع (v6)</label><input type="text" id="mtsDistIp" value="${escapeHtml(s.dist_ip)}"></div>
+        <div class="field"><label>IP راوتر الدمج (v7)</label><input type="text" id="mtsLbIp" value="${escapeHtml(s.lb_ip)}"></div>
+        <div class="field"><label>{% if is_root %}كلمة SNMP (Community){% else %}مفتاح المراقبة{% endif %}</label><input type="text" id="mtsComm" value="${escapeHtml(s.snmp_community)}"></div>
+        <div class="field"><label>منفذ API (الأخف: 8728)</label><input type="text" id="mtsPort" value="${escapeHtml(s.api_port)}"></div>
+        <div class="field"><label>مستخدم API (قراءة فقط)</label><input type="text" id="mtsUser" value="${escapeHtml(s.api_user)}"></div>
+        <div class="field"><label>كلمة مرور API (اتركه فارغاً للإبقاء على الحالية)</label><input type="text" id="mtsPass" placeholder="${s.has_api_pass ? 'محفوظة ✓' : 'أدخل كلمة المرور'}"></div>
+        <div class="field"><label>عتبة فلترة ضوضاء الفيلان الفارغ (Mbps)</label><input type="text" id="mtsNoise" value="${escapeHtml(s.vlan_noise_floor_mbps)}"></div>
+        <div class="field" style="justify-content:center;"><label style="display:flex; align-items:center; gap:6px; margin-top:14px; cursor:pointer;"><input type="checkbox" id="mtsEnabled" ${s.enabled ? 'checked' : ''}> تفعيل مراقبة المايكروتيك والدمج</label></div>
+      </div>
+      <div class="field" style="margin-top:10px;">
+        <label>أجهزة الإدارة (بدون حساب — سطر لكل جهاز بصيغة: MAC | الاسم):</label>
+        <textarea id="mtsAdmins" rows="7" style="background:#070d1a; border:1px solid #334155; color:#f8fafc; border-radius:8px; padding:8px; font-family:monospace; font-size:12px; direction:ltr;">${escapeHtml(admTxt)}</textarea>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
+        <button class="btn btn-gray" onclick="closeMtSettingsModal()">إلغاء</button>
+        <button class="btn btn-green" onclick="saveMtSettingsForm()">💾 حفظ وتحديث القراءة الآن</button>
+      </div>`;
+  } catch (e) {
+    box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
+  }
+}
+function closeMtSettingsModal() { document.getElementById('mtSettingsModal').style.display = 'none'; }
+
+async function saveMtSettingsForm() {
+  const lines = (document.getElementById('mtsAdmins').value || '').split(/\r?\n/);
+  const adms = [];
+  for (const ln of lines) {
+    const t = ln.trim();
+    if (!t) continue;
+    const parts = t.split('|');
+    const mac = (parts[0] || '').trim();
+    const label = (parts[1] || mac).trim();
+    if (mac) adms.push({ mac, label });
+  }
+  const payload = {
+    enabled: document.getElementById('mtsEnabled').checked,
+    dist_ip: document.getElementById('mtsDistIp').value.trim(),
+    lb_ip: document.getElementById('mtsLbIp').value.trim(),
+    snmp_community: document.getElementById('mtsComm').value.trim(),
+    api_port: Number(document.getElementById('mtsPort').value) || 8728,
+    api_user: document.getElementById('mtsUser').value.trim(),
+    api_pass: document.getElementById('mtsPass').value,
+    vlan_noise_floor_mbps: Number(document.getElementById('mtsNoise').value) || 0.05,
+    admin_bypass_devices: adms,
+  };
+  const r = await fetch('/api/mikrotik/settings', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const j = await r.json();
+  if (j.ok) {
+    closeMtSettingsModal();
+    setTimeout(loadLive, 1200);
+  } else {
+    alert('تعذر الحفظ');
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (document.getElementById('apDetailModal').style.display === 'flex') { closeApDetailModal(); return; }
+  if (document.getElementById('kpiDetailModal').style.display === 'flex') { closeKpiModal(); return; }
+  if (document.getElementById('mtSettingsModal').style.display === 'flex') { closeMtSettingsModal(); return; }
+  if (document.getElementById('snmpSetupModal') && document.getElementById('snmpSetupModal').style.display === 'flex') { closeSnmpSetupModal(); return; }
+  if (document.getElementById('reportPreviewModal').style.display === 'flex') { closePreviewModal(); return; }
+});
+
+/* ==================== AP LIVE DETAIL DRAWER MODAL ==================== */
+async function openApDetail(ip) {
+  document.getElementById('apDetailModal').style.display = 'flex';
+  document.getElementById('apDetailTitle').innerText = `📡 التفاصيل الحية وسجل المراقبة — ${ip}`;
+  const box = document.getElementById('apDetailBody');
+  box.innerHTML = '<div style="text-align:center; padding:24px; color:#94a3b8;">جاري تحميل بيانات الجهاز...</div>';
+  try {
+    const r = await fetch('/api/noc/device/' + encodeURIComponent(ip));
+    const j = await r.json();
+    if (!j.ok) { box.innerHTML = 'تعذر جلب البيانات'; return; }
+    const st = j.state || {};
+    const smp = st.last_sample || {};
+    const ramStr = smp.ram_total_mb ? `${Math.round(smp.ram_total_mb - (smp.ram_avail_mb || 0))}/${Math.round(smp.ram_total_mb)} MB (${smp.ram_used_pct ?? '—'}%)` : (smp.ram_used_pct != null ? `${smp.ram_used_pct}%` : '—');
+    const bwStr = (smp.rx_mbps != null || smp.tx_mbps != null) ? `↓ ${smp.rx_mbps ?? 0} / ↑ ${smp.tx_mbps ?? 0} Mbps` : 'بانتظار الدورة الثانية';
+    const smpsHtml = (j.samples || []).slice(0, 20).map(s => `<tr>
+      <td class="mono">${escapeHtml(s.ts)}</td>
+      <td>${s.online ? '<span class="badge b-ok">متصل</span>' : '<span class="badge b-down">منقطع</span>'}</td>
+      <td class="mono">${s.ping_ms != null ? s.ping_ms + 'ms' : '—'}</td>
+      <td class="mono">${s.cpu_pct != null ? s.cpu_pct + '%' : '—'}</td>
+      <td class="mono">${s.ram_used_pct != null ? s.ram_used_pct + '%' : '—'}</td>
+      <td class="mono">${s.rx_mbps != null ? '↓' + s.rx_mbps + ' / ↑' + (s.tx_mbps ?? 0) : '—'}</td>
+      <td class="mono">${(s.w2_clients ?? 0) + (s.w5_clients ?? 0)} (${s.w2_clients ?? 0}+${s.w5_clients ?? 0})</td>
+      <td class="mono">${s.w2_busy != null ? s.w2_busy + '%' : '—'} / ${s.w5_busy != null ? s.w5_busy + '%' : '—'}</td>
+    </tr>`).join('') || '<tr><td colspan="8" style="text-align:center; color:#64748b;">لا توجد عينات سابقة بعد</td></tr>';
+
+    const evsHtml = (j.events || []).slice(0, 12).map(e => `<div class="ev-item">
+      <div><span class="badge ${e.severity === 'crit' ? 'b-crit' : (e.severity === 'warn' ? 'b-warn' : 'b-ok')}">${escapeHtml(e.event_type)}</span> <span style="margin-right:6px;">${escapeHtml(e.message)}</span></div>
+      <span class="mono" style="font-size:11px; color:#64748b;">${escapeHtml(e.ts)}</span>
+    </div>`).join('') || '<div style="color:#64748b; padding:10px;">لا توجد أعطال أو انقطاعات مسجلة لهذا الجهاز ✓</div>';
+
+    box.innerHTML = `
+      <div style="margin-bottom:10px; color:#5eead4; font-size:12.5px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+        <strong style="color:#f8fafc; font-size:13.5px;">${escapeHtml(j.custom_name || j.hostname || ip)}</strong>
+        ${j.custom_name && j.hostname && j.custom_name !== j.hostname ? `<span class="mono" style="font-size:11px; color:#94a3b8;">(${escapeHtml(j.hostname)})</span>` : ''}
+        <button class="btn btn-sm" style="padding:2px 8px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" data-ip="${escapeHtml(ip)}" data-custom="${escapeHtml(j.custom_name || '')}" data-host="${escapeHtml(j.hostname || '')}" onclick="renameNocDevice(this.dataset.ip, this.dataset.custom, this.dataset.host)">✏️ تسمية</button>
+        <span style="color:#64748b;">— ${escapeHtml(j.model_group || '')} / ${escapeHtml(j.fw_subgroup || '')}</span>
+        <a class="btn btn-teal btn-sm" href="/noc/report/pdf?period=daily&ip=${encodeURIComponent(ip)}">⬇ تقرير PDF (24س)</a>
+        <button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="toggleNocFixPanel('${escapeHtml(ip)}')">🔧 فحص وإصلاح</button>
+      </div>
+      <div id="nocFixPanel" style="display:none; background:#0b1426; border:1px solid #f59e0b; border-radius:10px; padding:12px; margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <strong style="color:#fbbf24;">🔧 الإصلاح الذكي السريع لهذا الجهاز (${escapeHtml(ip)})</strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn btn-teal btn-sm" onclick="runNocFixPreview('${escapeHtml(ip)}', false)">🔍 معاينة آمنة (بدون انقطاع)</button>
+            <button class="btn btn-amber btn-sm" onclick="runNocFixPreview('${escapeHtml(ip)}', true)">📡 مسح القنوات وإصلاح الضوضاء/الإشغال (1–3ث)</button>
+          </div>
+        </div>
+        <div id="nocFixBody" style="font-size:12px; color:#cbd5e1;">اختر <strong>معاينة آمنة</strong> لفحص الإعدادات والرام والخدمات بدون فصل الواي فاي، أو <strong>مسح القنوات</strong> لحساب أنظف قناة وإصلاح الضوضاء والإشغال.</div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-card"><div class="k">المعالج (CPU / Load)</div><div class="v mono">${smp.cpu_pct != null ? smp.cpu_pct + '%' : '—'} (L: ${smp.load1 ?? '—'})</div></div>
+        <div class="kv-card"><div class="k">الذاكرة العشوائية (RAM)</div><div class="v mono">${escapeHtml(ramStr)}</div></div>
+        <div class="kv-card"><div class="k">الفلاش (/overlay)</div><div class="v mono">${smp.flash_pct != null ? smp.flash_pct + '%' : '—'}</div></div>
+        <div class="kv-card"><div class="k">الإنترنت الحي (Bandwidth)</div><div class="v mono">${escapeHtml(bwStr)}</div></div>
+        <div class="kv-card"><div class="k">منفذ الكيبل والأخطاء</div><div class="v mono">${escapeHtml(smp.eth_iface || '—')} ${smp.eth_speed_mbps ? smp.eth_speed_mbps + 'M' : ''} (Err:${smp.eth_errors ?? 0})</div></div>
+        <div class="kv-card"><div class="k">مدة التشغيل (Uptime)</div><div class="v mono">${escapeHtml(fmtUptimeSec(smp.uptime_sec, smp.uptime_str))}</div></div>
+      </div>
+      ${(() => {
+        const ma = j.mikrotik_ap || {};
+        const users = ma.mt_users || [];
+        const admLbls = ma.mt_admin_labels || [];
+        if (!ma.mt_vlan_name && !users.length && !(ma.mt_unauth > 0) && !admLbls.length) return '';
+        const uRows = users.map(u => `<tr>
+          <td class="mono" style="color:#4ade80; font-weight:bold;">${escapeHtml(u.user)}</td>
+          <td class="mono">${escapeHtml(u.ip)}</td>
+          <td class="mono" style="color:#94a3b8;">${escapeHtml(u.mac || '—')}</td>
+          <td class="mono">${escapeHtml(u.uptime || '—')}</td>
+          <td class="mono" style="color:#38bdf8;">↓${u.dl_mbps ?? 0} / ↑${u.ul_mbps ?? 0} M</td>
+        </tr>`).join('') || '<tr><td colspan="5" style="text-align:center; color:#64748b;">لا يوجد متصلون بكرت فعّال حالياً على هذا الأكسس</td></tr>';
+        return `<div style="background:#0b1426; border:1px solid #1e3a5f; border-radius:9px; padding:10px; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:7px;">
+            <strong style="color:#c4b5fd;">🖧 قراءة المايكروتيك الحية لهذا الأكسس ${ma.mt_vlan_name ? '(' + escapeHtml(ma.mt_vlan_name) + ')' : ''}:</strong>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <span class="badge b-ok">بكرت فعّال: ${ma.mt_active ?? 0}</span>
+              <span class="badge b-warn">بدون كرت: ${ma.mt_unauth ?? 0}</span>
+              ${admLbls.length ? `<span class="badge b-info">إدارة: ${escapeHtml(admLbls.join(', '))}</span>` : ''}
+              ${ma.mt_dl_mbps != null ? `<span class="badge b-info mono">VLAN: ↓${ma.mt_dl_mbps} / ↑${ma.mt_ul_mbps ?? 0} Mbps</span>` : ''}
+            </div>
+          </div>
+          <div class="noc-table-wrap" style="max-height:175px;">
+            <table><thead><tr><th>الكرت / المستخدم</th><th>IP</th><th>MAC</th><th>المدة</th><th>الاستهلاك الحي</th></tr></thead><tbody>${uRows}</tbody></table>
+          </div>
+        </div>`;
+      })()}
+      <h4 style="margin:6px 0; color:#38bdf8;">{% if is_root %}آخر 20 قراءة حية (SNMP History):{% else %}آخر 20 قراءة حية:{% endif %}</h4>
+      <div class="noc-table-wrap" style="max-height:240px; margin-bottom:12px;">
+        <table>
+          <thead><tr><th>الوقت</th><th>الحالة</th><th>Ping</th><th>CPU%</th><th>RAM%</th><th>النت (Mbps)</th><th>العملاء</th><th>Busy 2.4/5</th></tr></thead>
+          <tbody>${smpsHtml}</tbody>
+        </table>
+      </div>
+      <h4 style="margin:6px 0; color:#fbbf24;">أحداث وأعطال هذا الجهاز:</h4>
+      <div class="events-list" style="max-height:160px;">${evsHtml}</div>
+    `;
+  } catch (e) {
+    box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
+  }
+}
+function closeApDetailModal() { document.getElementById('apDetailModal').style.display = 'none'; }
+
+/* ==================== NOC SINGLE-AP SMART FIX ==================== */
+let _nocFixState = { ip: '', plan: null, lastBackup: '' };
+
+async function renameNocDevice(ip, curCustom, origHost) {
+  const val = prompt(`تسمية البطاقة محلياً للجهاز ${ip}\n(اتركه فارغاً للعودة للاسم الافتراضي: ${origHost || ip})`, curCustom || origHost || '');
+  if (val === null) return;
+  try {
+    const r = await fetch('/api/noc/device/' + encodeURIComponent(ip) + '/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom_name: val.trim() }),
+    });
+    const j = await r.json();
+    if (j.ok) {
+      openApDetail(ip);
+      if (typeof loadLive === 'function') loadLive();
+    } else {
+      alert(j.error || 'تعذر حفظ الاسم');
+    }
+  } catch (e) {
+    alert('خطأ: ' + e);
+  }
+}
+
+function toggleNocFixPanel(ip) {
+  const p = document.getElementById('nocFixPanel');
+  if (!p) return;
+  p.style.display = (p.style.display === 'none' || !p.style.display) ? 'block' : 'none';
+}
+
+function toggleBandChecks(band, checked) {
+  document.querySelectorAll(`#nocFixBody .noc-band-${band} input[type="checkbox"]`).forEach(c => {
+    if (!c.hasAttribute('data-no-bulk')) c.checked = checked;
+  });
+}
+
+async function runNocFixPreview(ip, doRfScan) {
+  if (doRfScan && !confirm('سيقوم النظام بمسح القنوات والشبكات المجاورة لتحديد أنظف قناة (قد يرمش الواي فاي 1–3 ثوانٍ على هذا الأكسس فقط). هل تواصل؟')) return;
+  const body = document.getElementById('nocFixBody');
+  if (!body) return;
+  body.innerHTML = `<div style="padding:10px; color:#38bdf8;">⏳ جاري ${doRfScan ? 'مسح القنوات وفحص قوة البث والإعدادات' : 'المعاينة الآمنة لقوة البث والإعدادات'}...</div>`;
+  try {
+    const r = await fetch('/api/noc/device/' + encodeURIComponent(ip) + '/fix_preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ do_rf_scan: !!doRfScan }),
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      body.innerHTML = `<div style="color:#fca5a5;">❌ ${escapeHtml(j.error || 'فشلت المعاينة')}</div>`;
+      return;
+    }
+    _nocFixState = { ip, plan: j.plan, lastBackup: '' };
+    const advHtml = (j.advisories || []).map(a => `<div style="background:#1e1b0f; border:1px solid #b45309; color:#fde68a; border-radius:6px; padding:6px 8px; margin-bottom:6px;">⚠️ ${escapeHtml(a)}</div>`).join('');
+
+    const rf = j.rf_rec || {};
+    const items = (j.plan && j.plan.items) ? j.plan.items : [];
+    const rsum = (j.plan && j.plan.radios_summary) ? j.plan.radios_summary : {};
+
+    const renderItemRow = (it) => {
+      const isReboot = it.rule_id === 'optional_reboot_ap' || it.needs_reboot;
+      const checked = isReboot ? '' : 'checked';
+      return `<label style="display:flex; align-items:flex-start; gap:8px; background:#0f172a; border:1px solid #1e293b; border-radius:7px; padding:6px 8px; margin-bottom:5px; cursor:pointer;">
+        <input type="checkbox" class="noc-fix-chk" data-item-id="${escapeHtml(it.item_id)}" data-rule-id="${escapeHtml(it.rule_id)}" ${checked} ${isReboot ? 'data-no-bulk="1"' : ''} style="margin-top:3px;">
+        <div style="flex:1;">
+          <div style="font-weight:bold; color:#f1f5f9; font-size:12px;">${escapeHtml(it.title || it.rule_id)} ${isReboot ? '<span class="badge b-warn">⚠️ يستدعي إعادة تشغيل</span>' : ''}</div>
+          <div style="font-size:11.5px; color:#94a3b8; margin-top:2px;">الحالي: <span class="mono" style="color:#fca5a5;">${escapeHtml(it.current || '—')}</span> ← المقترح: <span class="mono" style="color:#4ade80;">${escapeHtml(it.proposed || '—')}</span></div>
+          ${it.warning ? `<div style="font-size:11px; color:#fbbf24; margin-top:2px;">⚠️ ${escapeHtml(it.warning)}</div>` : ''}
+        </div>
+      </label>`;
+    };
+
+    const renderBandCard = (bandKey, title, accent, allowedChs, scores) => {
+      const info = rsum[bandKey];
+      const bItems = items.filter(it => it.band === bandKey && !['move_2g_clean_ch', 'move_5g_clean_non_dfs', 'move_5g_unii3_kt_malaki'].includes(it.rule_id));
+      if (!info && !bItems.length) return '';
+      const curCh = info ? String(info.cur_channel || '') : '';
+      const recCh = info && info.rec_channel ? String(info.rec_channel) : '';
+      const chChanged = recCh && curCh && recCh !== curCh;
+
+      const scoreBadges = (scores || []).slice(0, 4).map((x, idx) => {
+        const qStr = (x.quality_pct != null) ? `جودة:${x.quality_pct}% | ` : '';
+        const meta = bandKey === '2g'
+          ? `${qStr}إشغال:${x.busy_pct ?? '—'}% | ضوضاء:${x.noise ?? '—'} | شبكات:${x.ap_count ?? 0}`
+          : `${x.pair || ''} | ${qStr}إشغال:${x.busy_pct ?? '—'}%`;
+        return `<span class="badge ${idx === 0 ? 'b-ok' : 'b-info'}" style="margin-left:4px; margin-bottom:3px;">Ch${x.channel} (${meta})${idx === 0 ? ' ★ الأنظف' : ''}</span>`;
+      }).join('');
+
+      const chOpts = [`<option value="">إبقاء الحالية (Ch ${escapeHtml(curCh || 'auto')})</option>`].concat(
+        allowedChs.map(c => {
+          const sel = (chChanged && String(c) === recCh) ? 'selected' : '';
+          const tag = (String(c) === recCh) ? ' ★ الأنظف مقترح' : (String(c) === curCh ? ' (الحالية)' : '');
+          return `<option value="${c}" ${sel}>Ch ${c}${tag}</option>`;
+        })
+      ).join('');
+
+      const curTx = info && info.cur_txpower != null ? info.cur_txpower : '—';
+      const maxTx = info && info.max_txpower ? info.max_txpower : 36;
+      const prefTx = info && info.pref_txpower ? info.pref_txpower : `20–${maxTx} dBm`;
+      const txStatus = info && info.tx_status ? info.tx_status : 'optimal';
+      const recTx = info && info.rec_txpower != null ? info.rec_txpower : '';
+      const txSuggest = (txStatus === 'too_low' || txStatus === 'too_high') && recTx !== '';
+      const txVerdict = info && info.tx_verdict_ar ? info.tx_verdict_ar : '';
+      const txVerdictColor = txStatus === 'optimal' ? '#4ade80' : '#fbbf24';
+
+      return `<div class="noc-band-${bandKey}" style="background:#081224; border:1px solid ${accent}; border-radius:9px; padding:10px; margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+          <strong style="color:${accent}; font-size:13px;">${title}</strong>
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="btn btn-sm" style="padding:3px 9px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" onclick="toggleBandChecks('${bandKey}', true)">تحديد الكل</button>
+            <button type="button" class="btn btn-sm" style="padding:3px 9px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" onclick="toggleBandChecks('${bandKey}', false)">إلغاء الكل</button>
+          </div>
+        </div>
+        ${scoreBadges ? `<div style="margin-bottom:7px; line-height:1.9;">${scoreBadges}</div>` : ''}
+        ${info ? `
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:8px; margin-bottom:7px;">
+          <div style="background:#0f172a; border:1px solid #1e293b; border-radius:7px; padding:7px 9px;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:11.5px; color:#cbd5e1; margin-bottom:4px; cursor:pointer;">
+              <input type="checkbox" id="nocChChk_${bandKey}" ${chChanged ? 'checked' : ''}>
+              <strong>تغيير القناة</strong> (الحالي: <span class="mono" style="color:#fca5a5;">Ch ${escapeHtml(curCh || 'auto')}</span>)
+            </label>
+            <select id="nocChSel_${bandKey}" onchange="if(this.value) document.getElementById('nocChChk_${bandKey}').checked=true;" style="width:100%; background:#020617; color:#f1f5f9; border:1px solid #334155; border-radius:6px; padding:5px 7px; font-size:12px;">
+              ${chOpts}
+            </select>
+          </div>
+          <div style="background:#0f172a; border:1px solid #1e293b; border-radius:7px; padding:7px 9px;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:11.5px; color:#cbd5e1; margin-bottom:4px; cursor:pointer;">
+              <input type="checkbox" id="nocTxChk_${bandKey}" ${txSuggest ? 'checked' : ''} data-no-bulk="1">
+              <strong>قوة البث (TX Power)</strong>
+            </label>
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:3px;">
+              الحالي: <span class="mono" style="color:#5eead4; font-weight:bold;">${escapeHtml(curTx)} dBm</span> · الأقصى: <span class="mono" style="color:#fbbf24;">${maxTx} dBm</span> · المتوازن: <span class="mono" style="color:#4ade80;">${escapeHtml(prefTx)}</span>
+            </div>
+            ${txVerdict ? `<div style="font-size:11px; color:${txVerdictColor}; margin-bottom:4px;">${txStatus === 'optimal' ? '✅' : '⚡'} ${escapeHtml(txVerdict)}</div>` : ''}
+            <div style="display:flex; align-items:center; gap:6px;">
+              <input type="number" id="nocTxVal_${bandKey}" min="1" max="${maxTx}" value="${txSuggest ? escapeHtml(recTx) : ''}" placeholder="تعديل يدوي (1-${maxTx})" oninput="document.getElementById('nocTxChk_${bandKey}').checked = !!this.value;" style="flex:1; background:#020617; color:#f1f5f9; border:1px solid #334155; border-radius:6px; padding:4px 7px; font-size:12px;">
+              <span class="mono" style="font-size:11px; color:#94a3b8;">dBm</span>
+            </div>
+          </div>
+        </div>` : ''}
+        ${bItems.map(renderItemRow).join('')}
+      </div>`;
+    };
+
+    const card2g = renderBandCard('2g', '📶 إعدادات إشارة 2.4GHz (مستقلة)', '#38bdf8', [1, 6, 11], rf.scores_2g || []);
+    const card5g = renderBandCard('5g', '⚡ إعدادات إشارة 5GHz (مستقلة)', '#a78bfa', [36, 44, 149, 157], rf.scores_5g || []);
+    const sysItems = items.filter(it => it.band === 'system');
+    const cardSys = sysItems.length ? `<div class="noc-band-system" style="background:#081224; border:1px solid #334155; border-radius:9px; padding:10px; margin-bottom:10px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <strong style="color:#94a3b8; font-size:12.5px;">⚙️ إعدادات النظام والخدمات (عامة)</strong>
+        <div style="display:flex; gap:5px;">
+          <button type="button" class="btn btn-sm" style="padding:3px 9px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" onclick="toggleBandChecks('system', true)">تحديد الكل</button>
+          <button type="button" class="btn btn-sm" style="padding:3px 9px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" onclick="toggleBandChecks('system', false)">إلغاء الكل</button>
+        </div>
+      </div>
+      ${sysItems.map(renderItemRow).join('')}
+    </div>` : '';
+
+    const ar = (j.plan && j.plan.auto_reboot) ? j.plan.auto_reboot : { enabled: false, schedule_ar: 'معطّل (لا توجد قاعدة إعادة تشغيل تلقائي)', preset: 'off', hour: 4, minute: 0, raw_rules: [] };
+    const arHours = Array.from({length: 24}, (_, h) => {
+      const hh = String(h).padStart(2, '0');
+      const sel = (Number(ar.hour ?? 4) === h) ? 'selected' : '';
+      return `<option value="${h}" ${sel}>${hh}:00</option>`;
+    }).join('');
+    const arRawHtml = (ar.raw_rules && ar.raw_rules.length)
+      ? `<div class="mono" style="font-size:10.5px; color:#94a3b8; margin-top:4px; direction:ltr; text-align:left; background:#020617; padding:4px 6px; border-radius:5px; overflow-x:auto;">${ar.raw_rules.map(escapeHtml).join('<br>')}</div>`
+      : '';
+    const cardAutoReboot = `
+      <div class="noc-band-autoreboot" style="background:#081224; border:1px solid #f59e0b; border-radius:9px; padding:10px; margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+          <strong style="color:#fbbf24; font-size:12.5px;">⏰ إعادة التشغيل التلقائي المجدول (Auto-Reboot)</strong>
+          <span class="badge ${ar.enabled ? 'b-warn' : 'b-info'}">${ar.enabled ? 'مفعّل' : 'معطّل'}</span>
+        </div>
+        <div style="font-size:12px; color:#e2e8f0; margin-bottom:6px;">
+          الحالة الحالية: <strong style="color:${ar.enabled ? '#fde68a' : '#94a3b8'};">${escapeHtml(ar.schedule_ar || 'معطّل')}</strong>
+          ${ar.verdict_ar ? `<div style="font-size:11.5px; margin-top:3px; color:${ar.verdict_level==='warn' ? '#fca5a5' : (ar.verdict_level==='ok' ? '#4ade80' : '#93c5fd')};">${ar.verdict_level==='warn' ? '⚠️' : (ar.verdict_level==='ok' ? '✅' : 'ℹ️')} ${escapeHtml(ar.verdict_ar)}</div>` : ''}
+          ${arRawHtml}
+        </div>
+        <div style="background:#0f172a; border:1px solid #1e293b; border-radius:7px; padding:7px 9px;">
+          <label style="display:flex; align-items:center; gap:6px; font-size:11.5px; color:#cbd5e1; margin-bottom:6px; cursor:pointer;">
+            <input type="checkbox" id="nocAutoRebootChk" data-no-bulk="1">
+            <strong>تغيير أو إلغاء ميزة إعادة التشغيل التلقائي</strong>
+          </label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="nocAutoRebootAction" onchange="document.getElementById('nocAutoRebootChk').checked=true; document.getElementById('nocAutoRebootHourWrap').style.display=(this.value==='off'?'none':'flex');" style="flex:1; min-width:200px; background:#020617; color:#f1f5f9; border:1px solid #334155; border-radius:6px; padding:5px 7px; font-size:12px;">
+              <option value="off" ${ar.preset==='off'?'selected':''}>🚫 إلغاء / تعطيل إعادة التشغيل التلقائي</option>
+              <option value="daily" ${ar.preset==='daily'?'selected':''}>🔄 يومياً (كل 24 ساعة)</option>
+              <option value="every_2d" ${ar.preset==='every_2d'?'selected':''}>🔄 كل يومين (48 ساعة)</option>
+              <option value="every_3d" ${ar.preset==='every_3d'?'selected':''}>🔄 كل 3 أيام</option>
+              <option value="weekly" ${ar.preset==='weekly'?'selected':''}>🔄 أسبوعياً (كل يوم جمعة)</option>
+            </select>
+            <div id="nocAutoRebootHourWrap" style="display:${(ar.preset==='off' || ar.preset==='custom')?'none':'flex'}; align-items:center; gap:5px;">
+              <span style="font-size:11.5px; color:#94a3b8;">الساعة:</span>
+              <select id="nocAutoRebootHour" onchange="document.getElementById('nocAutoRebootChk').checked=true;" style="background:#020617; color:#f1f5f9; border:1px solid #334155; border-radius:6px; padding:5px 7px; font-size:12px;">
+                ${arHours}
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>`;
+
+    const hasRebootItem = items.some(it => it.rule_id === 'optional_reboot_ap' || it.needs_reboot);
+    const extraRebootOpt = hasRebootItem ? '' : `
+      <label style="display:flex; align-items:flex-start; gap:8px; background:#1c1408; border:1px solid #92400e; border-radius:7px; padding:7px 9px; margin-bottom:8px; cursor:pointer;">
+        <input type="checkbox" class="noc-fix-chk" data-item-id="extra_reboot" data-rule-id="optional_reboot_ap" data-no-bulk="1" style="margin-top:3px;">
+        <div style="flex:1;">
+          <div style="font-weight:bold; color:#fde68a;">🔄 إعادة تشغيل الراوتر بالكامل بعد تطبيق الإعدادات (Reboot — اختياري بحرية قرارك)</div>
+          <div style="font-size:11px; color:#fcd34d; margin-top:2px;">${j.is_switch ? '⚠️ تنبيه مهم: هذا الجهاز مصنّف كسويتش — إعادة التشغيل ستفصل الأجهزة خلفه ~60 ثانية.' : 'اتركه غير مؤشّر لتطبيق التعديلات عبر wifi reload فقط بدون إعادة تشغيل.'}</div>
+        </div>
+      </label>`;
+
+    body.innerHTML = `
+      ${card2g}${card5g}${cardSys}${cardAutoReboot}
+      ${extraRebootOpt}
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span></span>
+        <button class="btn btn-green btn-sm" onclick="applyNocFix('${escapeHtml(ip)}')">✅ موافق — تنفيذ التعديلات المحددة</button>
+      </div>
+    `;
+  } catch (e) {
+    body.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
+  }
+}
+
+async function applyNocFix(ip) {
+  const chks = Array.from(document.querySelectorAll('#nocFixBody .noc-fix-chk'));
+  const enabledRules = [];
+  const disabledItems = [];
+  chks.forEach(c => {
+    if (c.checked) {
+      const r = c.getAttribute('data-rule-id');
+      if (r && !enabledRules.includes(r)) enabledRules.push(r);
+    } else {
+      const id = c.getAttribute('data-item-id');
+      if (id) disabledItems.push(id);
+    }
+  });
+
+  const customOverrides = {};
+  ['2g', '5g'].forEach(b => {
+    const chChk = document.getElementById('nocChChk_' + b);
+    const chSel = document.getElementById('nocChSel_' + b);
+    const txChk = document.getElementById('nocTxChk_' + b);
+    const txVal = document.getElementById('nocTxVal_' + b);
+    const entry = {};
+    if (chChk && chChk.checked && chSel && chSel.value) entry.channel = chSel.value;
+    if (txChk && txChk.checked && txVal && txVal.value) entry.txpower = txVal.value;
+    if (Object.keys(entry).length) customOverrides[b] = entry;
+  });
+
+  const arChk = document.getElementById('nocAutoRebootChk');
+  const arAct = document.getElementById('nocAutoRebootAction');
+  const arHr = document.getElementById('nocAutoRebootHour');
+  if (arChk && arChk.checked && arAct && arAct.value) {
+    customOverrides.auto_reboot = { action: arAct.value, hour: arHr ? parseInt(arHr.value, 10) : 4, minute: 0 };
+  }
+
+  const totalActions = enabledRules.length + Object.keys(customOverrides).length;
+  if (!totalActions) { alert('يرجى تحديد تعديل واحد على الأقل (قناة أو قوة بث أو بند إصلاح) للتنفيذ.'); return; }
+  if (!confirm(`تأكيد تنفيذ التعديلات المحددة على الجهاز ${ip}؟\nسيتم حفظ نسخة احتياطية والتحقق تلقائياً خلال 15 ثانية.`)) return;
+
+  const body = document.getElementById('nocFixBody');
+  body.innerHTML = '<div style="padding:10px; color:#38bdf8;">⏳ جاري حفظ النسخة الاحتياطية وتطبيق التعديلات والتحقق الحي (حوالي 15–20 ثانية)...</div>';
+  try {
+    const r = await fetch('/api/noc/device/' + encodeURIComponent(ip) + '/fix_apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled_rules: enabledRules, disabled_items: disabledItems, custom_overrides: customOverrides }),
+    });
+    const j = await r.json();
+    const res = j.result || {};
+    const bkp = res.backup_file || '';
+    _nocFixState.lastBackup = bkp;
+    const ns = j.new_sample || {};
+    const liveSummary = ns.online ? `2.4G: Ch${ns.w2_ch ?? '—'} (${ns.w2_tx ?? '—'}dBm | إشغال ${ns.w2_busy ?? '—'}% | ضوضاء ${ns.w2_noise ?? '—'}) · 5G: Ch${ns.w5_ch ?? '—'} (${ns.w5_tx ?? '—'}dBm | إشغال ${ns.w5_busy ?? '—'}%)` : 'تمت العملية — بانتظار القراءة التالية';
+
+    body.innerHTML = `
+      <div style="background:${j.ok ? '#052e16' : '#450a0a'}; border:1px solid ${j.ok ? '#16a34a' : '#dc2626'}; border-radius:8px; padding:10px;">
+        <div style="font-weight:bold; color:${j.ok ? '#4ade80' : '#fca5a5'}; margin-bottom:4px;">
+          ${j.ok ? '✅ تم تنفيذ التعديلات والتحقق بنجاح!' : '❌ تعذر إكمال التعديل (تم الحفاظ على الأمان)'}
+        </div>
+        <div style="font-size:12px; color:#e2e8f0; margin-bottom:6px;">${escapeHtml(res.summary || res.error || j.error || 'تعذر تنفيذ الطلب')}</div>
+        <div class="mono" style="font-size:11.5px; color:#5eead4; margin-bottom:8px;">القراءة الحية بعد التعديل: ${escapeHtml(liveSummary)}</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          ${bkp ? `<button class="btn btn-amber btn-sm" onclick="rollbackNocFix('${escapeHtml(ip)}', '${escapeHtml(bkp)}')">↩️ تراجع فوري (Rollback)</button>` : ''}
+          <button class="btn btn-teal btn-sm" onclick="openApDetail('${escapeHtml(ip)}'); if(typeof loadLive==='function') loadLive();">🔄 تحديث البطاقة</button>
+          ${j.ssh_closed ? '<span class="badge b-ok">{% if is_root %}تم إغلاق SSH المؤقت تلقائياً ✓{% else %}تم إغلاق الجلسة المؤقتة تلقائياً ✓{% endif %}</span>' : ''}
+        </div>
+      </div>
+    `;
+    if (typeof loadLive === 'function') loadLive();
+  } catch (e) {
+    body.innerHTML = `<div style="color:#fca5a5;">خطأ أثناء التنفيذ: ${escapeHtml(e)}</div>`;
+  }
+}
+
+async function rollbackNocFix(ip, backupFile) {
+  if (!confirm(`هل تريد استعادة إعدادات الواي فاي السابقة للجهاز ${ip} من النسخة الاحتياطية؟`)) return;
+  const body = document.getElementById('nocFixBody');
+  body.innerHTML = '<div style="padding:10px; color:#fbbf24;">⏳ جاري استعادة النسخة الاحتياطية وإعادة تحميل الواي فاي...</div>';
+  try {
+    const r = await fetch('/api/noc/device/' + encodeURIComponent(ip) + '/fix_rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup_file: backupFile }),
+    });
+    const j = await r.json();
+    body.innerHTML = `<div style="color:${j.ok ? '#4ade80' : '#fca5a5'}; padding:8px;">${j.ok ? '✅ تم التراجع بنجاح: ' : '❌ '}${escapeHtml(j.message || '')}</div>`;
+    if (typeof loadLive === 'function') loadLive();
+  } catch (e) {
+    body.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
+  }
+}
+
+/* ==================== POPUP REPORT PREVIEW ==================== */
+function openPreviewModal(previewUrl, pdfUrl, title) {
+  document.getElementById('previewModalTitle').innerText = title || 'معاينة التقرير';
+  document.getElementById('previewPdfBtn').href = pdfUrl;
+  document.getElementById('reportPreviewFrame').src = previewUrl;
+  document.getElementById('reportPreviewModal').style.display = 'flex';
+}
+function closePreviewModal() {
+  document.getElementById('reportPreviewModal').style.display = 'none';
+  document.getElementById('reportPreviewFrame').src = 'about:blank';
+}
+function printPreviewFrame() {
+  const f = document.getElementById('reportPreviewFrame');
+  if (f && f.contentWindow) f.contentWindow.print();
+}
+
+function openSnmpReport(period) {
+  const ip = document.getElementById('repIpFilter').value || '';
+  const qs = `period=${encodeURIComponent(period)}${ip ? '&ip=' + encodeURIComponent(ip) : ''}`;
+  const lbl = period === 'daily' ? '{% if is_root %}تقرير المراقبة الحية SNMP — يومي (24س){% else %}تقرير المراقبة الحية — يومي (24س){% endif %}' : '{% if is_root %}تقرير المراقبة الحية SNMP — شهري (30ي){% else %}تقرير المراقبة الحية — شهري (30ي){% endif %}';
+  openPreviewModal(`/noc/report/preview?${qs}`, `/noc/report/pdf?${qs}`, lbl);
+}
+
+function openCustomSnmpReport(downloadOnly) {
+  const s = document.getElementById('repStartDate').value;
+  const e = document.getElementById('repEndDate').value;
+  const ip = document.getElementById('repIpFilter').value || '';
+  if (!s || !e) { alert('يرجى تحديد تاريخ البداية والنهاية.'); return; }
+  const qs = `period=custom&start=${encodeURIComponent(s)}&end=${encodeURIComponent(e)}${ip ? '&ip=' + encodeURIComponent(ip) : ''}`;
+  if (downloadOnly) window.location.href = `/noc/report/pdf?${qs}`;
+  else openPreviewModal(`/noc/report/preview?${qs}`, `/noc/report/pdf?${qs}`, `{% if is_root %}تقرير SNMP مخصص{% else %}تقرير مراقبة مخصص{% endif %} (${s} ← ${e})`);
+}
+
+function setNocFilter(f, el) {
+  nocFilter = f;
+  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+  el.classList.add('active');
+  renderNocDevices();
+}
+
+function setNocView(mode) {
+  nocView = mode;
+  document.getElementById('nocTableWrap').classList.toggle('hide', mode !== 'table');
+  document.getElementById('nocCardsWrap').classList.toggle('hide', mode !== 'cards');
+  document.getElementById('btnModeTable').className = mode === 'table' ? 'btn btn-blue btn-sm' : 'btn btn-gray btn-sm';
+  document.getElementById('btnModeCards').className = mode === 'cards' ? 'btn btn-blue btn-sm' : 'btn btn-gray btn-sm';
+  renderNocDevices();
+}
+
+function barClass(pct, warnAt = 65, critAt = 85) {
+  if (pct == null) return 'bf-ok';
+  if (pct >= critAt) return 'bf-crit';
+  if (pct >= warnAt) return 'bf-warn';
+  return 'bf-ok';
+}
+
+function renderResourceStack(d) {
+  const cpu = d.cpu_pct;
+  const ram = d.ram_used_pct;
+  const fl = d.flash_pct;
+  const cpuTxt = cpu != null ? `${cpu}% (L:${d.load1 ?? '—'})` : (d.load1 != null ? `L:${d.load1}` : '—');
+  let ramTxt = '—';
+  if (ram != null && d.ram_total_mb) {
+    const usedMb = Math.max(0, Math.round(d.ram_total_mb - (d.ram_avail_mb || 0)));
+    ramTxt = `${ram}% (${usedMb}/${Math.round(d.ram_total_mb)}M)`;
+  } else if (ram != null) {
+    ramTxt = `${ram}%`;
+  }
+  const flTxt = fl != null ? `${fl}%` : '—';
+  return `<div class="res-stack">
+    <div class="res-line">
+      <span class="res-tag">CPU</span>
+      <div class="bar-track"><div class="bar-fill ${barClass(cpu, 65, 85)}" style="width:${Math.min(100, cpu || 0)}%"></div></div>
+      <span class="res-val">${escapeHtml(cpuTxt)}</span>
+    </div>
+    <div class="res-line">
+      <span class="res-tag">RAM</span>
+      <div class="bar-track"><div class="bar-fill ${barClass(ram, 72, 88)}" style="width:${Math.min(100, ram || 0)}%"></div></div>
+      <span class="res-val">${escapeHtml(ramTxt)}</span>
+    </div>
+    <div class="res-line">
+      <span class="res-tag">FLSH</span>
+      <div class="bar-track"><div class="bar-fill ${barClass(fl, 75, 90)}" style="width:${Math.min(100, fl || 0)}%"></div></div>
+      <span class="res-val">${escapeHtml(flTxt)}</span>
+    </div>
+  </div>`;
+}
+
+function renderNetCell(d) {
+  const rx = d.rx_mbps != null ? `↓ ${d.rx_mbps} Mbps` : '↓ —';
+  const tx = d.tx_mbps != null ? `↑ ${d.tx_mbps} Mbps` : '↑ —';
+  const spd = d.eth_speed_mbps ? `${d.eth_speed_mbps}M` : '';
+  const ifc = d.eth_iface || '';
+  const errTag = (d.eth_errors != null && d.eth_errors > 0) ? ` <span style="color:#f87171;">E:${d.eth_errors}</span>` : '';
+  const vlanTag = (d.bw_source === 'mikrotik_vlan' && d.mt_vlan_name)
+    ? `<span class="tag-vlan">${escapeHtml(d.mt_vlan_name)}</span>` : '';
+  return `<div class="net-box mono">
+    <div class="net-rx">${rx} ${vlanTag}</div>
+    <div class="net-tx">${tx}</div>
+    <div class="net-eth">${escapeHtml(ifc)} ${escapeHtml(spd)}${errTag}</div>
+  </div>`;
+}
+
+function renderRadioCard(ch, tx, noise, busy, cli) {
+  if (ch == null && tx == null && noise == null && busy == null && cli == null) {
+    return '<span style="color:#475569;">—</span>';
+  }
+  let cls = 'rf-ok';
+  if ((tx != null && tx <= 0) || (busy != null && busy >= 60) || (noise != null && noise >= -75)) cls = 'rf-crit';
+  else if ((busy != null && busy >= 45) || (noise != null && noise >= -80)) cls = 'rf-warn';
+  const bPct = Math.max(0, Math.min(100, busy || 0));
+  return `<div class="rf-box ${cls}">
+    <div class="rf-top">
+      <strong>Ch${ch ?? '?'}</strong>
+      <span>${tx != null ? tx + 'dBm' : '—'}</span>
+      <span style="color:#94a3b8;">N:${noise != null ? noise : '—'}</span>
+    </div>
+    <div class="rf-bot">
+      <span>B:${busy != null ? busy + '%' : '—'}</span>
+      <div class="bar-track" style="height:5px;"><div class="bar-fill ${barClass(busy, 45, 60)}" style="width:${bPct}%"></div></div>
+      <strong style="color:#c4b5fd;">${cli ?? 0}c</strong>
+    </div>
+  </div>`;
+}
+
+function renderNocMetaAndKpi() {
+  const m = nocData.meta || {};
+  const k = nocData.kpi || {};
+  collectorEnabled = (m.enabled !== false);
+  document.getElementById('livePulse').classList.toggle('paused', !collectorEnabled);
+
+  const stBadge = document.getElementById('collectorStateBadge');
+  if (m.polling) {
+    stBadge.className = 'badge b-info';
+    const prog = (m.poll_total > 0) ? ` (${m.poll_done || 0}/${m.poll_total})` : '';
+    stBadge.innerText = '{% if is_root %}جاري قراءة الأجهزة عبر SNMP الآن{% else %}جاري تحديث قراءات الأجهزة الآن{% endif %}' + prog + '...';
+  } else if (collectorEnabled) {
+    stBadge.className = 'badge b-ok';
+    stBadge.innerText = 'المراقبة الحية تعمل ✓';
+  } else {
+    stBadge.className = 'badge b-warn';
+    stBadge.innerText = 'المراقبة متوقفة مؤقتاً';
+  }
+
+  document.getElementById('btnToggleCollector').innerText = collectorEnabled ? '⏸ إيقاف مؤقت' : '▶ تشغيل المراقبة';
+  document.getElementById('cycleMeta').innerText = m.last_cycle_at
+    ? `آخر دورة: ${m.last_cycle_at} (${m.last_cycle_dur || 0}ث — القادمة خلال ${m.next_in_sec || 0}ث)`
+    : 'بانتظار أول دورة قراءة...';
+
+  const errEl = document.getElementById('collectorErrBanner');
+  if (errEl) {
+    if (m.last_error) {
+      errEl.innerText = '{% if is_root %}⚠️ تنبيه جامع SNMP: {% else %}⚠️ تنبيه المراقبة: {% endif %}' + m.last_error;
+      errEl.classList.remove('hide');
+    } else {
+      errEl.classList.add('hide');
+      errEl.innerText = '';
+    }
+  }
+
+  const ivSel = document.getElementById('pollIntervalSel');
+  if (m.interval && ivSel && Array.from(ivSel.options).some(o => Number(o.value) === Number(m.interval))) {
+    ivSel.value = String(m.interval);
+  }
+
+  document.getElementById('nocKpiGrid').innerHTML = `
+    <div class="kpi k-green kpi-btn" role="button" tabindex="0" title="اضغط لعرض حالة كل جهاز بالتفصيل" onclick="openKpiModal('fleet')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('fleet');}">
+      <span class="kpi-hint">تفاصيل ↗</span>
+      <div class="lbl">حالة الأسطول (Online / Total)</div>
+      <div class="val" style="color:#4ade80;">${k.online || 0} <span style="font-size:14px; color:#94a3b8;">/ ${k.total || 0}</span></div>
+      <div class="sub">طافي / منقطع: <strong style="color:${(k.offline||0)?'#f87171':'#94a3b8'};">${k.offline || 0}</strong></div>
+    </div>
+    <div class="kpi k-purple kpi-btn" role="button" tabindex="0" title="اضغط لعرض الأجهزة التي بها متصلون الآن" onclick="openKpiModal('clients')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('clients');}">
+      <span class="kpi-hint">تفاصيل ↗</span>
+      <div class="lbl">العملاء النشطون الآن (Active)</div>
+      <div class="val" style="color:#c4b5fd;">${k.clients_total || 0}</div>
+      <div class="sub mono">2.4G: ${k.clients_2g || 0} &nbsp;|&nbsp; 5G: ${k.clients_5g || 0}</div>
+    </div>
+    <div class="kpi k-cyan kpi-btn" role="button" tabindex="0" title="اضغط لعرض استهلاك الإنترنت لكل جهاز" onclick="openKpiModal('bandwidth')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('bandwidth');}">
+      <span class="kpi-hint">تفاصيل ↗</span>
+      <div class="lbl">استخدام الإنترنت الحي للأسطول</div>
+      <div class="val mono" style="font-size:18px; color:#38bdf8;">↓ ${k.total_rx_mbps ?? 0} Mbps</div>
+      <div class="sub mono" style="color:#34d399;">↑ ${k.total_tx_mbps ?? 0} Mbps (رفع)</div>
+    </div>
+    <div class="kpi kpi-btn" role="button" tabindex="0" title="اضغط لعرض المعالج والرام والفلاش لكل جهاز" onclick="openKpiModal('resources')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('resources');}">
+      <span class="kpi-hint">تفاصيل ↗</span>
+      <div class="lbl">متوسط المعالج والرام (CPU / RAM)</div>
+      <div class="val mono" style="font-size:18px;">${k.avg_cpu_pct != null ? k.avg_cpu_pct + '%' : '—'} <span style="color:#64748b;">|</span> ${k.avg_ram_pct != null ? k.avg_ram_pct + '%' : '—'}</div>
+      <div class="sub">متوسط ضغط الأجهزة المتصلة</div>
+    </div>
+    <div class="kpi ${(k.alerts||0) ? 'k-amber' : 'k-green'} kpi-btn" role="button" tabindex="0" title="اضغط لعرض الأخطاء والتنبيهات وتبع أي جهاز" onclick="openKpiModal('alerts')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('alerts');}">
+      <span class="kpi-hint">تفاصيل ↗</span>
+      <div class="lbl">التنبيهات والأعطال النشطة</div>
+      <div class="val" style="color:${(k.alerts||0) ? '#fbbf24' : '#4ade80'};">${k.alerts || 0}</div>
+      <div class="sub">دورات الرصد المنفذة: ${m.cycle_count || 0}</div>
+    </div>
+  `;
+}
+
+function populateDropdowns() {
+  const devs = nocData.devices || [];
+  const ipSel = document.getElementById('repIpFilter');
+  const prevIp = ipSel.value;
+  ipSel.innerHTML = '<option value="">كل الأجهزة</option>' + devs.map(d =>
+    `<option value="${escapeHtml(d.ip)}">${escapeHtml(d.ip)} — ${escapeHtml(d.hostname || d.model_group || '')}</option>`
+  ).join('');
+  ipSel.value = prevIp;
+
+  const grpSel = document.getElementById('nocGroupFilter');
+  const prevGrp = grpSel.value;
+  const grps = Array.from(new Set(devs.map(d => `${d.model_group || ''} | ${d.fw_subgroup || ''}`))).sort();
+  grpSel.innerHTML = '<option value="">كل الموديلات والسوفتات</option>' + grps.map(g =>
+    `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`
+  ).join('');
+  grpSel.value = prevGrp;
+}
+
+function getFilteredDevices() {
+  const q = (document.getElementById('nocSearch').value || '').trim().toLowerCase();
+  const gf = document.getElementById('nocGroupFilter').value || '';
+  return (nocData.devices || []).filter(d => {
+    if (nocFilter === 'online' && d.online !== true) return false;
+    if (nocFilter === 'offline' && d.online !== false) return false;
+    if (nocFilter === 'alerts' && d.severity !== 'crit' && d.severity !== 'warn') return false;
+    if (gf && `${d.model_group || ''} | ${d.fw_subgroup || ''}` !== gf) return false;
+    if (q) {
+      const hay = `${d.ip} ${d.hostname||''} ${d.model_group||''} ${d.fw_subgroup||''} ${d.note||''} ${d.last_event||''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderNocDevices() {
+  const rows = getFilteredDevices();
+  const tbody = document.getElementById('nocBody');
+  const cardsBox = document.getElementById('nocCardsWrap');
+
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#64748b; padding:22px;">لا توجد أجهزة مطابقة للفلتر الحالي.</td></tr>';
+    cardsBox.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:22px;">لا توجد أجهزة مطابقة للفلتر الحالي.</div>';
+    return;
+  }
+
+  // 1) Table View
+  tbody.innerHTML = rows.map(d => {
+    let rowCls = '';
+    if (d.online === false) rowCls = 'row-down';
+    else if (d.severity === 'crit') rowCls = 'row-crit';
+    else if (d.severity === 'warn') rowCls = 'row-warn';
+
+    const sw = d.is_switch ? ' <span class="badge b-sw">سويتش</span>' : '';
+    const tp = tplinkCompBadge(d);
+    let stHtml = '<span class="badge b-muted">بانتظار القراءة</span>';
+    if (d.online === true) {
+      const pingTxt = d.ping_ms != null ? `${d.ping_ms}ms` : 'OK';
+      stHtml = `<div><span class="badge b-ok">متصل (${pingTxt})</span></div>
+        <div class="mono" style="font-size:11px; color:#cbd5e1; margin-top:3px;">⏱ ${escapeHtml(d.uptime_str || '—')} <span style="color:${d.snmp_ok ? '#34d399' : '#fbbf24'};">${d.snmp_ok ? '{% if is_root %}SNMP✓{% else %}نشط✓{% endif %}' : '{% if is_root %}Ping{% else %}أساسي{% endif %}'}</span></div>`;
+    } else if (d.online === false) {
+      stHtml = `<span class="badge b-down">طافي / منقطع</span>${d.down_since ? `<div class="mono" style="font-size:10.5px; color:#fca5a5; margin-top:3px;">منذ ${escapeHtml(d.down_since.slice(5,16))}</div>` : ''}`;
+    }
+
+    let noteBadge = '';
+    if (d.severity === 'crit') noteBadge = '<span class="badge b-crit">خلل</span> ';
+    else if (d.severity === 'warn') noteBadge = '<span class="badge b-warn">تنبيه</span> ';
+    else if (d.online === true) noteBadge = '<span class="badge b-ok">سليم</span> ';
+
+    return `<tr class="${rowCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
+      <td>
+        <div><strong class="mono" style="color:#38bdf8; font-size:12.5px;">${escapeHtml(d.ip)}</strong>${sw}${tp}</div>
+        <div style="font-weight:bold; color:#f1f5f9; font-size:12px;">${escapeHtml(d.custom_name || d.hostname || '—')}</div>
+        <div style="font-size:10.8px; color:#5eead4;">${escapeHtml(d.model_group || '')} · ${escapeHtml(d.fw_subgroup || '')}</div>
+      </td>
+      <td>${stHtml}</td>
+      <td>${renderResourceStack(d)}</td>
+      <td>${renderNetCell(d)}</td>
+      <td class="cli-box">
+        ${d.mt_active != null
+          ? `<div class="cli-total" style="color:#4ade80;" title="متصلون بكرت فعّال من المايكروتيك">${d.mt_active} <span style="font-size:10.5px; color:#fbbf24;">+${d.mt_unauth ?? 0}</span></div>
+             <div class="cli-split">بكرت · بدون كرت</div>
+             <div class="cli-split mono" style="color:#64748b;">WiFi: ${d.w2_clients ?? 0}+${d.w5_clients ?? 0}</div>`
+          : `<div class="cli-total">${d.clients_total ?? 0}</div>
+             <div class="cli-split mono">2G:${d.w2_clients ?? 0} · 5G:${d.w5_clients ?? 0}</div>`}
+      </td>
+      <td>${renderRadioCard(d.w2_ch, d.w2_tx, d.w2_noise, d.w2_busy, d.w2_clients)}</td>
+      <td>${renderRadioCard(d.w5_ch, d.w5_tx, d.w5_noise, d.w5_busy, d.w5_clients)}</td>
+      <td style="max-width:255px;">
+        <div>${noteBadge}<span style="font-size:11.5px;">${escapeHtml(d.note || '')}</span></div>
+        ${d.last_event ? `<div style="font-size:10.5px; color:#94a3b8; margin-top:2px;">آخر حدث: ${escapeHtml(d.last_event)}</div>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+
+  // 2) Cards View
+  cardsBox.innerHTML = rows.map(d => {
+    let cCls = '';
+    if (d.online === false) cCls = 'c-down';
+    else if (d.severity === 'crit') cCls = 'c-crit';
+    else if (d.severity === 'warn') cCls = 'c-warn';
+    const sw = d.is_switch ? ' <span class="badge b-sw">سويتش</span>' : '';
+    const tp = tplinkCompBadge(d);
+    const stPill = d.online === true
+      ? `<span class="badge b-ok">متصل ${d.ping_ms != null ? d.ping_ms + 'ms' : ''}</span>`
+      : (d.online === false ? '<span class="badge b-down">منقطع</span>' : '<span class="badge b-muted">بانتظار</span>');
+    return `<div class="ap-card ${cCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px; margin-bottom:8px;">
+        <div>
+          <strong class="mono" style="color:#38bdf8; font-size:13.5px;">${escapeHtml(d.ip)}</strong>${sw}${tp}
+          <div style="font-weight:bold; font-size:12.5px; color:#f8fafc;">${escapeHtml(d.custom_name || d.hostname || '—')}</div>
+          <div style="font-size:10.8px; color:#5eead4;">${escapeHtml(d.model_group || '')} · ${escapeHtml(d.fw_subgroup || '')}</div>
+        </div>
+        <div style="text-align:left;">
+          ${stPill}
+          <div class="mono" style="font-size:11px; color:#cbd5e1; margin-top:4px;">⏱ ${escapeHtml(d.uptime_str || '—')}</div>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1.3fr 1fr; gap:8px; margin-bottom:8px;">
+        <div>${renderResourceStack(d)}</div>
+        <div style="background:#08101f; border-radius:8px; padding:6px 8px; border:1px solid #162238;">
+          ${renderNetCell(d)}
+          ${d.mt_active != null
+            ? `<div style="margin-top:4px; font-size:11px;"><span style="color:#4ade80;">✓ بكرت: <strong>${d.mt_active}</strong></span> · <span style="color:#fbbf24;">بدون: <strong>${d.mt_unauth ?? 0}</strong></span> <span class="mono" style="color:#64748b; font-size:10px;">(W:${d.w2_clients ?? 0}+${d.w5_clients ?? 0})</span></div>`
+            : `<div style="margin-top:4px; font-size:11px; color:#c4b5fd;">👥 العملاء: <strong>${d.clients_total ?? 0}</strong> <span class="mono" style="color:#94a3b8;">(${d.w2_clients ?? 0}+${d.w5_clients ?? 0})</span></div>`}
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:7px;">
+        <div><div style="font-size:10px; color:#94a3b8; margin-bottom:2px;">2.4GHz</div>${renderRadioCard(d.w2_ch, d.w2_tx, d.w2_noise, d.w2_busy, d.w2_clients)}</div>
+        <div><div style="font-size:10px; color:#94a3b8; margin-bottom:2px;">5GHz</div>${renderRadioCard(d.w5_ch, d.w5_tx, d.w5_noise, d.w5_busy, d.w5_clients)}</div>
+      </div>
+      <div style="font-size:11.5px; color:#cbd5e1; border-top:1px dashed #1e2f4d; padding-top:5px;">${escapeHtml(d.note || '')}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderNocEvents() {
+  const evs = nocData.events || [];
+  const box = document.getElementById('nocEventsList');
+  if (!evs.length) {
+    box.innerHTML = '<div style="text-align:center; color:#64748b; padding:16px;">لا توجد أحداث انقطاع أو أعطال مسجلة حتى الآن ✓</div>';
+    return;
+  }
+  box.innerHTML = evs.map(ev => {
+    const cls = ev.severity === 'crit' ? 'b-crit' : (ev.severity === 'warn' ? 'b-warn' : 'b-ok');
+    const lbl = {
+      device_down: 'انقطاع / طفى', device_up: 'عاد للعمل',
+      device_rebooted: 'إعادة تشغيل', health_alert: 'تنبيه خلل',
+    }[ev.event_type] || ev.event_type;
+    return `<div class="ev-item">
+      <div>
+        <span class="badge ${cls}">${lbl}</span>
+        <strong class="mono" style="margin:0 6px; color:#38bdf8;">${escapeHtml(ev.ip)}</strong>
+        <span style="color:#94a3b8;">(${escapeHtml(ev.hostname || '')})</span>
+        <span style="margin-right:6px;">${escapeHtml(ev.message)}</span>
+      </div>
+      <span class="mono" style="color:#64748b; font-size:11px; white-space:nowrap;">${escapeHtml(ev.ts)}</span>
+    </div>`;
+  }).join('');
+}
+
+let _liveLoading = false;
+let _fastPollTimer = null;
+
+async function loadLive() {
+  if (_liveLoading) return;
+  _liveLoading = true;
+  try {
+    const r = await fetch('/api/noc/live');
+    const j = await r.json();
+    if (!j.ok) return;
+    nocData = j;
+    renderMikroTikCoreStrip();
+    renderMikroTikHardwareCards();
+    renderNocMetaAndKpi();
+    populateDropdowns();
+    renderNocDevices();
+    renderNocEvents();
+    if (activeKpiModal) renderKpiModalBody(true);
+    if (j.meta && j.meta.polling) {
+      if (!_fastPollTimer) {
+        _fastPollTimer = setTimeout(() => { _fastPollTimer = null; loadLive(); }, 3000);
+      }
+    }
+  } catch (e) {
+  } finally {
+    _liveLoading = false;
+  }
+}
+
+async function pollNow() {
+  await fetch('/api/noc/poll_now', { method: 'POST' });
+  setTimeout(loadLive, 900);
+}
+async function toggleCollector() {
+  await fetch('/api/noc/control', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ enabled: !collectorEnabled }),
+  });
+  loadLive();
+}
+async function updateInterval(sec) {
+  await fetch('/api/noc/control', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ interval: Number(sec) }),
+  });
+  loadLive();
+}
+
+initDefaultDates();
+loadLive();
+if (new URLSearchParams(window.location.search).get('open') === 'mt') {
+  openMtSettingsModal();
+}
+setInterval(() => {
+  if (document.getElementById('autoRefreshChk').checked) loadLive();
+}, 15000);
+</script>
+<div class="noc-footer-fixed">{{ report_footer }}</div>
+{% if is_root %}{% include '_wizard_modal.html' %}{% endif %}
+</body>
+</html>

@@ -1,0 +1,54 @@
+name: Build ALQANAS OS (ARMv7 musl)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-armv7:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Zig 0.14.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Install Rust stable + ARMv7 musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: armv7-musl
+
+      - name: Make Zig wrapper scripts executable
+        run: chmod +x scripts/zig-cc-arm.sh scripts/zig-ar-arm.sh
+
+      - name: Build static ARMv7 binary (kt,kt9200ti / IPQ4019)
+        env:
+          CC_armv7_unknown_linux_musleabihf: ${{ github.workspace }}/scripts/zig-cc-arm.sh
+          AR_armv7_unknown_linux_musleabihf: ${{ github.workspace }}/scripts/zig-ar-arm.sh
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: ${{ github.workspace }}/scripts/zig-cc-arm.sh
+        run: |
+          cargo build --release --target armv7-unknown-linux-musleabihf
+          file target/armv7-unknown-linux-musleabihf/release/alqanas-rs
+          ls -lh target/armv7-unknown-linux-musleabihf/release/alqanas-rs
+
+      - name: Package release tarball
+        run: |
+          mkdir -p dist
+          cp target/armv7-unknown-linux-musleabihf/release/alqanas-rs dist/alqanas-rs
+          chmod +x dist/alqanas-rs
+          sha256sum dist/alqanas-rs > dist/alqanas-rs.sha256
+
+      - name: Upload ARMv7 binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alqanas-rs-armv7-musl
+          path: dist/

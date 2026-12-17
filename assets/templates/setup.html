@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="{{ brand.default_theme if brand and brand.default_theme else 'dark' }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>معالج التثبيت والإعداد — {{ brand.network_name if brand and brand.network_name else 'منظومة القناص للشبكات' }} v{{ app_version }}</title>
+<link rel="stylesheet" href="/static/alqanas-theme.css">
+<script src="/static/alqanas-theme.js"></script>
+<style>
+.custom-bg-layer{
+  position:fixed;inset:0;z-index:-1;background-size:cover;background-position:center;
+  filter:brightness(.42);pointer-events:none;
+}
+body{
+  min-height:100vh;display:flex;flex-direction:column;align-items:center;
+  padding:20px 14px 36px;margin:0;
+}
+.shell{width:100%;max-width:980px;position:relative;z-index:1}
+.topbar{
+  display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+  background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-xl);
+  padding:14px 20px;box-shadow:var(--shadow-card);margin-bottom:18px;
+}
+.brand-wrap{display:flex;align-items:center;gap:12px}
+.brand-logo-top{
+  width:42px;height:42px;border-radius:10px;object-fit:cover;
+  border:1px solid var(--border-strong);background:var(--surface-inset);
+}
+.brand-title{font-size:1.12rem;font-weight:800;display:flex;align-items:center;gap:8px;color:var(--text)}
+.brand-sub{font-size:.82rem;color:var(--muted);margin-top:2px}
+.top-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+
+/* Stepper */
+.stepper{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:18px}
+@media(max-width:740px){.stepper{grid-template-columns:repeat(3,1fr)}}
+.step-pill{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);
+  padding:10px 8px;text-align:center;cursor:pointer;transition:.15s;
+}
+.step-pill .num{
+  width:26px;height:26px;border-radius:50%;margin:0 auto 5px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:.82rem;font-weight:700;background:var(--surface-inset);border:1px solid var(--border);color:var(--text);
+}
+.step-pill .lbl{font-size:.76rem;color:var(--muted);font-weight:600}
+.step-pill.active{border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-bg)}
+.step-pill.active .num{background:var(--brand);border-color:var(--brand);color:#fff}
+.step-pill.active .lbl{color:var(--text)}
+.step-pill.done{border-color:var(--ok-border)}
+.step-pill.done .num{background:var(--ok);border-color:var(--ok);color:#fff}
+
+/* Card & Panels */
+.panel{
+  background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-xl);
+  padding:24px;box-shadow:var(--shadow-card);display:none;
+}
+.panel.active{display:block}
+.panel h2{font-size:1.18rem;margin:0 0 6px;display:flex;align-items:center;gap:8px;color:var(--text)}
+.panel .desc{color:var(--muted);font-size:.88rem;margin:0 0 18px;line-height:1.6}
+.sub-box{
+  background:var(--surface-inset);border:1px solid var(--border);border-radius:var(--radius-md);
+  padding:16px;margin-bottom:14px;
+}
+.sub-box h3{font-size:.95rem;margin:0 0 10px;color:var(--brand-fg)}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+@media(max-width:680px){.grid-2,.grid-3{grid-template-columns:1fr}}
+label.fld{display:block;font-size:.82rem;color:var(--text-2);margin-bottom:5px;font-weight:600}
+input[type="text"],input[type="password"],input[type="number"],select{
+  width:100%;padding:10px 12px;border-radius:var(--radius-sm);
+  border:1px solid var(--border);background:var(--surface);color:var(--text);
+  font-size:.9rem;outline:none;
+}
+input:focus,select:focus{border-color:var(--brand)}
+.choice-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:16px}
+@media(max-width:640px){.choice-grid{grid-template-columns:1fr}}
+.choice-card{
+  background:var(--surface-inset);border:2px solid var(--border);border-radius:var(--radius-md);
+  padding:15px;cursor:pointer;transition:.15s;text-align:right;
+}
+.choice-card:hover{border-color:var(--brand)}
+.choice-card.selected{border-color:var(--brand);background:var(--brand-bg)}
+.choice-card .ctitle{font-weight:700;font-size:.95rem;margin-bottom:4px;color:var(--text)}
+.choice-card .cdesc{font-size:.8rem;color:var(--muted);line-height:1.5}
+
+.code-box{
+  position:relative;background:#050810;color:#e2e8f0;border:1px solid var(--border);
+  border-radius:var(--radius-sm);padding:12px 14px;font-family:"Consolas","Courier New",monospace;
+  font-size:.8rem;direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all;
+  margin-top:8px;min-height:44px;
+}
+.copy-btn{position:absolute;top:8px;right:8px;padding:4px 10px;font-size:.75rem}
+
+.dyn-row{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+.dyn-row input{flex:1;min-width:140px}
+.cred-card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:10px 12px;margin-bottom:10px;
+}
+.cred-pw-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-right:10px;border-right:2px solid var(--border)}
+.preview-thumb{
+  margin-top:8px;max-height:64px;max-width:180px;border-radius:8px;
+  border:1px solid var(--border);display:none;object-fit:cover;
+}
+
+.chk-list{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));
+  gap:8px;max-height:220px;overflow-y:auto;padding:4px;
+}
+.chk-item{
+  display:flex;align-items:center;gap:8px;background:var(--surface);
+  border:1px solid var(--border);border-radius:8px;padding:8px 10px;
+  font-size:.83rem;cursor:pointer;color:var(--text);
+}
+.chk-item input{width:16px;height:16px;accent-color:var(--brand)}
+
+.msg{padding:10px 14px;border-radius:var(--radius-sm);font-size:.85rem;margin-top:12px;display:none}
+.msg.ok{display:block;background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-fg)}
+.msg.err{display:block;background:var(--crit-bg);border:1px solid var(--crit-border);color:var(--crit-fg)}
+.msg.info{display:block;background:var(--info-bg);border:1px solid var(--info-border);color:var(--info-fg)}
+
+.pw-bar{height:7px;border-radius:999px;background:var(--border);overflow:hidden;margin-top:6px}
+.pw-fill{height:100%;width:0;transition:.2s}
+
+.nav-foot{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
+  margin-top:20px;padding-top:16px;border-top:1px solid var(--border);
+}
+.summary-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:16px}
+@media(max-width:640px){.summary-grid{grid-template-columns:1fr}}
+.sum-card{
+  background:var(--surface-inset);border:1px solid var(--border);border-right:4px solid var(--ok);
+  border-radius:var(--radius-sm);padding:12px 14px;
+}
+.sum-card .sk{font-size:.78rem;color:var(--muted)}
+.sum-card .sv{font-size:.94rem;font-weight:700;margin-top:3px;color:var(--text)}
+
+.prog-wrap{background:var(--border);border-radius:999px;height:10px;overflow:hidden;margin:10px 0}
+.prog-fill{height:100%;background:var(--ok);width:0;transition:.25s}
+.ap-tbl{width:100%;border-collapse:collapse;font-size:.82rem;margin-top:10px}
+.ap-tbl th,.ap-tbl td{padding:7px 8px;border-bottom:1px solid var(--border);text-align:right}
+.ap-tbl th{color:var(--muted);font-weight:600}
+
+.footer-fixed{margin-top:24px;text-align:center;font-size:.82rem;color:var(--muted)}
+</style>
+</head>
+<body>
+{% if brand and brand.bg_url %}
+  <div class="custom-bg-layer" style="background-image:url('{{ brand.bg_url }}')"></div>
+{% else %}
+  <div id="alqanasBg" class="alqanas-bg-dark"></div>
+{% endif %}
+
+<div class="shell">
+  <div class="topbar">
+    <div class="brand-wrap">
+      {% if brand and brand.logo_url %}
+        <img src="{{ brand.logo_url }}" alt="" class="brand-logo-top" id="topLogoImg">
+      {% else %}
+        <div class="aq-brand-mark lg" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+          </svg>
+        </div>
+      {% endif %}
+      <div>
+        <div class="brand-title">معالج التثبيت والإعداد الأولي — <span id="topBrandName">{{ brand.network_name if brand and brand.network_name else 'نظام القناص لإدارة الشبكات' }}</span></div>
+        <div class="brand-sub">إعداد سريع ومبسّط لتشغيل مركز إدارة ومراقبة شبكتك في دقائق • v{{ app_version }}</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="aq-theme-btn" data-theme-toggle>
+        <span class="aq-theme-icon-slot" aria-hidden="true">
+          <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </span>
+        <span class="aq-theme-label"></span>
+      </button>
+      {% if setup_completed %}
+        <a class="btn btn-sm" href="/" style="text-decoration:none">لوحة الإدارة والإصلاح</a>
+        <a class="btn btn-sm btn-emerald" href="/noc" style="text-decoration:none">المراقبة الحية</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="stepper" id="stepper">
+    <div class="step-pill active" onclick="goStep(1)"><div class="num">1</div><div class="lbl">هوية الشبكة</div></div>
+    <div class="step-pill" onclick="goStep(2)"><div class="num">2</div><div class="lbl">حساب المدير</div></div>
+    <div class="step-pill" onclick="goStep(3)"><div class="num">3</div><div class="lbl">ربط المايكروتك</div></div>
+    <div class="step-pill" onclick="goStep(4)"><div class="num">4</div><div class="lbl">اكتشاف الأكسسات</div></div>
+    <div class="step-pill" onclick="goStep(5)"><div class="num">5</div><div class="lbl">التخزين والتنبيهات</div></div>
+    <div class="step-pill" onclick="goStep(6)"><div class="num">6</div><div class="lbl">المراجعة والتشغيل</div></div>
+  </div>
+
+  <!-- ================= STAGE 1: WELCOME & BRANDING ================= -->
+  <section class="panel active" id="step-1">
+    <h2>1. الترحيب وهوية شبكتك</h2>
+    <p class="desc">ابدأ بإعداد شبكة جديدة بهويتك الخاصة، أو استعد نسخة احتياطية سابقة للانطلاق فوراً.</p>
+
+    <div class="choice-grid">
+      <div class="choice-card selected" id="modeNew" onclick="selectStartMode('new')">
+        <div class="ctitle">إعداد شبكة جديدة</div>
+        <div class="cdesc">تخصيص اسم الشبكة، الشعار، رقم الدعم الفني، وربط الراوترات والأكسسات خطوة بخطوة.</div>
+      </div>
+      <div class="choice-card" id="modeRestore" onclick="selectStartMode('restore')">
+        <div class="ctitle">استعادة نسخة احتياطية سابقة</div>
+        <div class="cdesc">رفع ملف نسخة احتياطية (.tar.gz أو .zip أو .db) لاسترجاع كل الإعدادات والأجهزة فوراً.</div>
+      </div>
+    </div>
+
+    <div id="restoreBox" class="sub-box" style="display:none">
+      <h3>رفع ملف النسخة الاحتياطية</h3>
+      <input type="file" id="restoreFile" accept=".gz,.tgz,.zip,.db" style="margin-bottom:10px">
+      <div id="restorePwWrap" style="display:none;margin-bottom:10px">
+        <label class="fld">كلمة مرور مدير الشبكة الحالية (للتأكيد قبل الاستعادة)</label>
+        <input type="password" id="restoreCurPw" placeholder="أدخل كلمة المرور الحالية">
+      </div>
+      <div><button class="btn btn-emerald" type="button" onclick="doRestoreBackup()">استعادة النسخة الآن</button></div>
+      <div id="restoreMsg" class="msg"></div>
+    </div>
+
+    <div id="newBrandBox" class="sub-box">
+      <h3>بيانات هوية الشبكة</h3>
+      <div class="grid-2" style="margin-bottom:12px">
+        <div>
+          <label class="fld">اسم الشبكة (يظهر في ترويسة اللوحة والتقارير) *</label>
+          <input type="text" id="brandName" placeholder="مثال: شبكة النجم للإنترنت">
+        </div>
+        <div>
+          <label class="fld">رقم الدعم الفني للشبكة (يظهر في الترويسة)</label>
+          <input type="text" id="brandPhone" placeholder="مثال: 777000000">
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px">
+        <div>
+          <label class="fld">شعار الشبكة — Logo (PNG / JPG / WEBP)</label>
+          <input type="file" id="brandLogo" accept=".png,.jpg,.jpeg,.webp" onchange="previewAsset(this,'logoPrev')">
+          <img id="logoPrev" class="preview-thumb" alt="معاينة الشعار">
+        </div>
+        <div>
+          <label class="fld">خلفية مخصّصة للوحة (اختياري — PNG / JPG / WEBP)</label>
+          <input type="file" id="brandBg" accept=".png,.jpg,.jpeg,.webp" onchange="previewAsset(this,'bgPrev')">
+          <img id="bgPrev" class="preview-thumb" alt="معاينة الخلفية">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="fld">المظهر الافتراضي</label>
+          <select id="brandTheme" onchange="if(window.alqanasTheme)window.alqanasTheme.set(this.value)">
+            <option value="dark">ليلي (داكن عالي التباين)</option>
+            <option value="light">نهاري (فاتح)</option>
+          </select>
+        </div>
+        <div>
+          <label class="fld">المنطقة الزمنية</label>
+          <input type="text" id="brandTz" value="Asia/Aden" dir="ltr">
+        </div>
+      </div>
+      <div id="step1Msg" class="msg"></div>
+    </div>
+
+    <div class="nav-foot">
+      <span></span>
+      <button class="btn btn-primary" type="button" onclick="saveStep1()">حفظ والمتابعة ←</button>
+    </div>
+  </section>
+
+  <!-- ================= STAGE 2: SINGLE ADMIN ACCOUNT ================= -->
+  <section class="panel" id="step-2">
+    <h2>2. إنشاء حساب مدير الشبكة</h2>
+    <p class="desc">أنشئ حساب الدخول الرئيسي لإدارة شبكتك وحماية لوحة المراقبة بكلمة مرور قوية (6 أحرف على الأقل).</p>
+
+    <div class="sub-box">
+      <div style="margin-bottom:12px">
+        <label class="fld">اسم المستخدم لمدير الشبكة *</label>
+        <input type="text" id="admUser" value="admin" placeholder="admin" dir="ltr">
+      </div>
+      <div id="admCurPwWrap" style="display:none;margin-bottom:12px">
+        <label class="fld">كلمة المرور الحالية (مطلوبة عند تغيير الحساب بعد إتمام التثبيت)</label>
+        <input type="password" id="admCurPass" placeholder="••••••••">
+      </div>
+      <div class="grid-2">
+        <div>
+          <label class="fld">كلمة المرور الجديدة (6 أحرف على الأقل) *</label>
+          <input type="password" id="admPass" oninput="checkPwStrength()" placeholder="••••••••">
+          <div class="pw-bar"><div class="pw-fill" id="pwFill"></div></div>
+          <div id="pwHint" style="font-size:.76rem;color:var(--muted);margin-top:4px"></div>
+        </div>
+        <div>
+          <label class="fld">تأكيد كلمة المرور *</label>
+          <input type="password" id="admPass2" placeholder="••••••••">
+        </div>
+      </div>
+      <div id="step2Msg" class="msg"></div>
+    </div>
+
+    <div class="nav-foot">
+      <button class="btn" type="button" onclick="goStep(1)">→ السابق</button>
+      <button class="btn btn-primary" type="button" onclick="saveStep2()">حفظ الحساب والمتابعة ←</button>
+    </div>
+  </section>
+
+  <!-- ================= STAGE 3: MIKROTIK + STATIC IP + MULTI-LB + AUTO DISCOVERY ================= -->
+  <section class="panel" id="step-3">
+    <h2>3. ربط راوترات المايكروتك والاكتشاف التلقائي</h2>
+    <p class="desc">اختر بنية شبكتك، ثم الصق أوامر التجهيز في المايكروتك ليثبّت النظام عنوانه تلقائياً ويجلب خطوط الإنترنت والفيلانات بضغطة زر.</p>
+
+    <div class="choice-grid">
+      <div class="choice-card selected" data-topo="lb_dist" onclick="selectTopo('lb_dist')">
+        <div class="ctitle">راوتر دمج + راوتر توزيع منفصل</div>
+        <div class="cdesc">الأكثر شيوعاً: راوتر لخطوط الإنترنت وراوتر مستقل للتوزيع والهوتسبوت.</div>
+      </div>
+      <div class="choice-card" data-topo="single" onclick="selectTopo('single')">
+        <div class="ctitle">راوتر واحد (دمج وتوزيع معاً)</div>
+        <div class="cdesc">راوتر مايكروتك واحد يتولى خطوط الإنترنت وتوزيع المشتركين.</div>
+      </div>
+      <div class="choice-card" data-topo="multi_lb" onclick="selectTopo('multi_lb')">
+        <div class="ctitle">أكثر من راوتر دمج + راوتر توزيع</div>
+        <div class="cdesc">دعم ربط عدة راوترات دمج مع راوتر التوزيع الرئيسي ومطابقة استهلاكها.</div>
+      </div>
+      <div class="choice-card" data-topo="none" onclick="selectTopo('none')">
+        <div class="ctitle">تخطي المايكروتك حالياً</div>
+        <div class="cdesc">مراقبة الأكسسات فقط، ويمكن ربط المايكروتك في أي وقت لاحقاً.</div>
+      </div>
+    </div>
+
+    <div id="mtSetupArea">
+      <!-- 3A: Prep commands -->
+      <div class="sub-box">
+        <h3>أولاً: أوامر التجهيز السريع (انسخها والصقها في Terminal المايكروتك)</h3>
+        <div style="font-size:.82rem;color:var(--muted);margin-bottom:10px">
+          عنوان MAC هذا الجهاز المكتشف تلقائياً: <strong id="srvMacLbl" style="color:var(--brand-fg);direction:ltr;display:inline-block">—</strong>
+          | عنوان IP الحالي: <strong id="srvIpLbl" style="color:var(--brand-fg);direction:ltr;display:inline-block">—</strong>
+        </div>
+        <div class="grid-3" style="margin-bottom:8px">
+          <div>
+            <label class="fld">اسم مستخدم القراءة فقط</label>
+            <input type="text" id="prepUser" value="monitor_ro" dir="ltr" oninput="refreshPrepScripts()">
+          </div>
+          <div>
+            <label class="fld">كلمة مرور الحساب</label>
+            <input type="text" id="prepPass" value="Mon@2026!" dir="ltr" oninput="refreshPrepScripts()">
+          </div>
+          <div>
+            <label class="fld">منفذ الربط (API)</label>
+            <input type="number" id="prepPort" value="8728" dir="ltr" oninput="refreshPrepScripts()">
+          </div>
+        </div>
+        <div class="code-box">
+          <button class="btn btn-sm copy-btn" type="button" onclick="copyText('prepScriptOut', this)">نسخ الأوامر</button>
+          <span id="prepScriptOut">جاري تجهيز الأوامر...</span>
+        </div>
+      </div>
+
+      <!-- 3B: Connect & Verify + Multi-LB -->
+      <div class="sub-box">
+        <h3>ثانياً: التحقق من الاتصال وتثبيت IP ثابت للجهاز تلقائياً</h3>
+        <div class="grid-2" style="margin-bottom:10px">
+          <div>
+            <label class="fld" id="distIpLbl">عنوان IP راوتر التوزيع (الهوتسبوت)</label>
+            <input type="text" id="mtDistIp" placeholder="مثال: 192.168.88.1" dir="ltr">
+          </div>
+          <div id="lbIpWrap">
+            <label class="fld">عنوان IP راوتر الدمج الرئيسي</label>
+            <input type="text" id="mtLbIp" placeholder="مثال: 192.168.88.2" dir="ltr">
+          </div>
+        </div>
+
+        <div id="multiLbWrap" style="display:none;margin-bottom:12px">
+          <label class="fld">راوترات الدمج الإضافية (Multi-LB)</label>
+          <div id="multiLbRows"></div>
+          <button class="btn btn-sm" type="button" onclick="addLbRow('','')">+ إضافة راوتر دمج</button>
+        </div>
+
+        <div class="grid-3" style="margin-bottom:10px">
+          <div>
+            <label class="fld">اسم المستخدم (الذي أنشأته أعلاه)</label>
+            <input type="text" id="mtApiUser" value="monitor_ro" dir="ltr">
+          </div>
+          <div>
+            <label class="fld">كلمة المرور</label>
+            <input type="password" id="mtApiPass" placeholder="أدخل كلمة مرور الربط" dir="ltr">
+          </div>
+          <div>
+            <label class="fld">المنفذ</label>
+            <input type="number" id="mtApiPort" value="8728" dir="ltr">
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-emerald" type="button" onclick="verifyAndLocateMikrotik('distribution')">تحقق من راوتر التوزيع واكتشاف الواجهات</button>
+          <button class="btn" type="button" id="btnVerifyLb" onclick="verifyAndLocateMikrotik('lb')">تحقق من راوتر الدمج وجلب خطوط الإنترنت</button>
+        </div>
+        <div id="mtVerifyMsg" class="msg"></div>
+
+        <!-- Static Lease Result -->
+        <div id="staticLeaseBox" style="display:none;margin-top:12px">
+          <div style="font-size:.85rem;font-weight:700;color:var(--ok-fg);margin-bottom:4px" id="staticLeaseInfo"></div>
+          <div class="code-box">
+            <button class="btn btn-sm copy-btn" type="button" onclick="copyText('staticLeaseScript', this)">نسخ أمر التثبيت</button>
+            <span id="staticLeaseScript"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3C: Per-Router Monitoring Activation Script (Opaque) -->
+      <div class="sub-box">
+        <h3>ثالثاً: تفعيل وحدة المراقبة لكل راوتر على حده</h3>
+        <div class="grid-2" style="margin-bottom:10px">
+          <div>
+            <label class="fld">مفتاح / رمز المراقبة الخاص بشبكتك</label>
+            <input type="text" id="mtMonKey" value="net_mon_ro" dir="ltr" oninput="refreshMonScripts()">
+          </div>
+          <div>
+            <label class="fld">عنوان جهاز النظام المثبّت</label>
+            <input type="text" id="mtBoxIp" dir="ltr" oninput="refreshMonScripts()">
+          </div>
+        </div>
+        <div style="margin-bottom:10px">
+          <div style="font-size:.82rem;color:var(--muted);font-weight:600">سكربت تفعيل المراقبة — راوتر التوزيع:</div>
+          <div class="code-box">
+            <button class="btn btn-sm copy-btn" type="button" onclick="copyText('monScriptDist', this)">نسخ</button>
+            <span id="monScriptDist"></span>
+          </div>
+        </div>
+        <div id="monScriptLbWrap">
+          <div style="font-size:.82rem;color:var(--muted);font-weight:600">سكربت تفعيل المراقبة — راوتر الدمج (يُلصق في كل راوتر دمج):</div>
+          <div class="code-box">
+            <button class="btn btn-sm copy-btn" type="button" onclick="copyText('monScriptLb', this)">نسخ</button>
+            <span id="monScriptLb"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3D: Auto-Discovered WANs, Estiraha VLANs, Admin Bypassed -->
+      <div id="mtDiscoveryBox" class="sub-box" style="display:none">
+        <h3>رابعاً: اختيار الخطوط والفيلانات المكتشفة تلقائياً</h3>
+
+        <div style="margin-bottom:14px">
+          <label class="fld">1) خطوط الإنترنت (WAN / PPPoE) المطلوب مطابقة استهلاكها:</label>
+          <div class="chk-list" id="wanList"></div>
+        </div>
+
+        <div style="margin-bottom:14px">
+          <label class="chk-item" style="width:fit-content;margin-bottom:8px;border-color:var(--brand)">
+            <input type="checkbox" id="hasEstirahaChk" onchange="toggleEstirahaList()">
+            <span>هل لديك فيلان استراحة أو سيرفر محلي مجاني يُخصم من استهلاك المشتركين؟</span>
+          </label>
+          <div id="estirahaWrap" style="display:none">
+            <div class="chk-list" id="vlanList"></div>
+          </div>
+        </div>
+
+        <div>
+          <label class="fld">3) أجهزة الإدارة المستثناة (بدون كرت — IP Bindings Bypassed):</label>
+          <div class="chk-list" id="bypassList"></div>
+        </div>
+      </div>
+      <div id="step3Msg" class="msg"></div>
+    </div>
+
+    <div class="nav-foot">
+      <button class="btn" type="button" onclick="goStep(2)">→ السابق</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" onclick="goStep(4)">تخطي</button>
+        <button class="btn btn-primary" type="button" onclick="saveStep3()">حفظ والمتابعة ←</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= STAGE 4: AP AUTO-DISCOVERY (SEPARATE BOXES, MULTI-PASSWORDS) ================= -->
+  <section class="panel" id="step-4">
+    <h2>4. اكتشاف واعتماد الأكسسات</h2>
+    <p class="desc">أضف نطاقات عناوين الأكسسات وبيانات الدخول الخاصة بها، وسيتولى النظام اكتشافها وتجهيزها للمراقبة تلقائياً.</p>
+
+    <div class="sub-box">
+      <h3>نطاقات عناوين الأكسسات (كل نطاق في مربع مستقل — يدعم النطاق أو CIDR مثل /24)</h3>
+      <div id="subnetRows"></div>
+      <button class="btn btn-sm" type="button" onclick="addSubnetRow('')">+ إضافة نطاق آخر</button>
+    </div>
+
+    <div class="sub-box">
+      <h3>بيانات الدخول للأكسسات (يمكن إضافة أكثر من كلمة مرور لنفس اسم المستخدم)</h3>
+      <div id="credSavedHint" style="font-size:.8rem;color:var(--ok-fg);margin-bottom:8px;display:none"></div>
+      <div id="credRows"></div>
+      <button class="btn btn-sm" type="button" onclick="addCredRow('root',[''])">+ إضافة حساب دخول آخر</button>
+    </div>
+
+    <div class="sub-box">
+      <div style="margin-bottom:12px">
+        <label class="fld">وضع التجهيز</label>
+        <select id="apDiscoverMode">
+          <option value="audit_monitor" selected>اكتشاف وفحص + تفعيل المراقبة الحية (مُوصى به)</option>
+          <option value="audit_only">اكتشاف وفحص فقط (قراءة بدون تعديل)</option>
+          <option value="audit_fix_monitor">اكتشاف + إصلاح تلقائي + تفعيل المراقبة الحية</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-emerald" type="button" id="btnRunAps" onclick="startApDiscovery()">بدء اكتشاف واعتماد الأكسسات</button>
+          <button class="btn btn-danger" type="button" id="btnStopAps" onclick="stopApDiscovery()" style="display:none">إيقاف العملية</button>
+        </div>
+        <span id="apStatusText" style="font-size:.84rem;color:var(--muted)">جاهز للبدء</span>
+      </div>
+      <div class="prog-wrap"><div class="prog-fill" id="apProgFill"></div></div>
+      <div id="step4Msg" class="msg"></div>
+      <div style="max-height:240px;overflow-y:auto">
+        <table class="ap-tbl" id="apTbl" style="display:none">
+          <thead><tr><th>العنوان (IP)</th><th>الاسم / الموديل</th><th>الحالة</th></tr></thead>
+          <tbody id="apTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="nav-foot">
+      <button class="btn" type="button" onclick="goStep(3)">→ السابق</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" onclick="goStep(5)">تخطي وإضافتها لاحقاً</button>
+        <button class="btn btn-primary" type="button" onclick="goStep(5)">المتابعة ←</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= STAGE 5: STORAGE (USB) & ALERTS ================= -->
+  <section class="panel" id="step-5">
+    <h2>5. مكان التخزين والتنبيهات</h2>
+    <p class="desc">حدد مكان حفظ قواعد البيانات (الذاكرة الداخلية أو الفلاشة الخارجية) وأضف تنبيهات تليجرام إن رغبت.</p>
+
+    <div class="sub-box">
+      <h3>مكان تخزين قواعد البيانات</h3>
+      <label class="chk-item" style="width:100%;margin-bottom:10px;border-color:var(--brand)">
+        <input type="checkbox" id="dbOnUsbChk" onchange="toggleUsbSelect()">
+        <span><strong>تخزين قواعد البيانات على الفلاشة الخارجية (USB)</strong> — لحماية ذاكرة الجهاز الداخلية وتوسيع مساحة السجلات</span>
+      </label>
+      <div id="usbWrap" style="display:none">
+        <label class="fld">الفلاشة المكتشفة:</label>
+        <select id="usbMountSelect"></select>
+        <div id="usbNote" style="font-size:.8rem;color:var(--muted);margin-top:6px"></div>
+      </div>
+    </div>
+
+    <div class="sub-box">
+      <h3>تنبيهات تليجرام (اختياري)</h3>
+      <div class="grid-2" style="margin-bottom:10px">
+        <div>
+          <label class="fld">رمز البوت (Bot Token)</label>
+          <input type="password" id="tgToken" placeholder="123456:ABC-DEF..." dir="ltr" autocomplete="off">
+          <div id="tgSavedHint" style="font-size:.76rem;color:var(--ok-fg);margin-top:4px;display:none"></div>
+        </div>
+        <div>
+          <label class="fld">معرّف المحادثة (Chat ID)</label>
+          <input type="text" id="tgChat" placeholder="مثال: 123456789" dir="ltr">
+        </div>
+      </div>
+      <button class="btn btn-sm" type="button" onclick="testTelegram()">إرسال رسالة تجريبية</button>
+      <div id="tgMsg" class="msg"></div>
+    </div>
+
+    <details class="sub-box">
+      <summary style="cursor:pointer;font-weight:700;color:var(--brand-fg)">خيارات متقدمة — عتبات التنبيه (قيم قياسية جاهزة)</summary>
+      <div class="grid-3" style="margin-top:12px">
+        <div>
+          <label class="fld">تنبيه إشغال 2.4GHz (%)</label>
+          <input type="number" id="thrBusy2g" value="80" min="30" max="95">
+        </div>
+        <div>
+          <label class="fld">تنبيه المعالج CPU (%)</label>
+          <input type="number" id="thrCpu" value="85" min="50" max="99">
+        </div>
+        <div>
+          <label class="fld">تنبيه الذاكرة RAM (%)</label>
+          <input type="number" id="thrRam" value="90" min="50" max="99">
+        </div>
+      </div>
+    </details>
+
+    <div id="step5Msg" class="msg"></div>
+
+    <div class="nav-foot">
+      <button class="btn" type="button" onclick="goStep(4)">→ السابق</button>
+      <button class="btn btn-primary" type="button" onclick="saveStep5()">حفظ والمتابعة ←</button>
+    </div>
+  </section>
+
+  <!-- ================= STAGE 6: SUMMARY & LAUNCH ================= -->
+  <section class="panel" id="step-6">
+    <h2>6. المراجعة النهائية والانطلاق</h2>
+    <p class="desc">كل شيء جاهز! راجع ملخص إعدادات شبكتك ثم اضغط على زر التشغيل للدخول إلى لوحة الإدارة والمراقبة.</p>
+
+    <div class="summary-grid" id="summaryGrid"></div>
+
+    <label class="chk-item" style="width:100%;margin-bottom:14px">
+      <input type="checkbox" id="resetBaseChk">
+      <span>بدء عدّادات الاستهلاك من نقطة الصفر (مُوصى به عند التثبيت الجديد)</span>
+    </label>
+
+    <div id="step6Msg" class="msg"></div>
+
+    <div class="nav-foot">
+      <button class="btn" type="button" onclick="goStep(5)">→ السابق</button>
+      <button class="btn btn-emerald" type="button" onclick="finishSetup()" style="font-size:1rem;padding:12px 24px">حفظ وتشغيل النظام</button>
+    </div>
+  </section>
+
+  <div class="footer-fixed">{{ report_footer }}</div>
+</div>
+
+<script>
+const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+let CURRENT_STEP = 1;
+let STATE = {};
+let SELECTED_TOPO = 'lb_dist';
+let AP_POLL_TIMER = null;
+let DISCOVERED_WANS = [];
+let DISCOVERED_VLANS = [];
+let DISCOVERED_BYPASS = [];
+
+function apiFetch(url, opts){
+  const o = Object.assign({}, opts || {});
+  const h = Object.assign({}, o.headers || {});
+  if((o.method || 'GET').toUpperCase() !== 'GET'){
+    h['X-CSRF-Token'] = CSRF_TOKEN;
+  }
+  o.headers = h;
+  return fetch(url, o);
+}
+
+function showMsg(id, txt, type){
+  const el = document.getElementById(id);
+  if(!el) return;
+  el.className = 'msg ' + (type || 'info');
+  el.textContent = txt;
+}
+function clearMsg(id){
+  const el = document.getElementById(id);
+  if(el){ el.className = 'msg'; el.textContent = ''; }
+}
+
+function previewAsset(input, imgId){
+  const img = document.getElementById(imgId);
+  if(!img) return;
+  const f = input.files && input.files[0];
+  if(!f){ img.style.display = 'none'; return; }
+  const url = URL.createObjectURL(f);
+  img.src = url;
+  img.style.display = 'block';
+}
+
+function goStep(n){
+  CURRENT_STEP = n;
+  document.querySelectorAll('.panel').forEach((p, idx) => p.classList.toggle('active', idx + 1 === n));
+  document.querySelectorAll('.step-pill').forEach((p, idx) => {
+    p.classList.toggle('active', idx + 1 === n);
+    if(idx + 1 < n) p.classList.add('done');
+  });
+  if(n === 6) renderSummary();
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function selectStartMode(m){
+  document.getElementById('modeNew').classList.toggle('selected', m === 'new');
+  document.getElementById('modeRestore').classList.toggle('selected', m === 'restore');
+  document.getElementById('restoreBox').style.display = (m === 'restore') ? 'block' : 'none';
+  document.getElementById('newBrandBox').style.display = (m === 'new') ? 'block' : 'none';
+}
+
+async function doRestoreBackup(){
+  const f = document.getElementById('restoreFile').files[0];
+  if(!f){ showMsg('restoreMsg', 'يرجى اختيار ملف النسخة الاحتياطية أولاً', 'err'); return; }
+  const fd = new FormData();
+  fd.append('backup_file', f);
+  const curPw = document.getElementById('restoreCurPw').value;
+  if(curPw) fd.append('current_password', curPw);
+  showMsg('restoreMsg', 'جاري التحقق من سلامة النسخة واستعادتها...', 'info');
+  const r = await apiFetch('/api/setup/restore', {method:'POST', body:fd});
+  const j = await r.json();
+  if(j.ok){
+    showMsg('restoreMsg', j.message || 'تمت الاستعادة بنجاح ✓ — جاري التحويل...', 'ok');
+    setTimeout(() => { window.location.href = '/'; }, 1200);
+  } else {
+    showMsg('restoreMsg', j.error || 'تعذرت الاستعادة', 'err');
+  }
+}
+
+async function saveStep1(){
+  clearMsg('step1Msg');
+  const name = document.getElementById('brandName').value.trim();
+  if(!name){ showMsg('step1Msg', 'يرجى إدخال اسم الشبكة', 'err'); return; }
+  const fd = new FormData();
+  fd.append('network_name', name);
+  fd.append('support_phone', document.getElementById('brandPhone').value.trim());
+  fd.append('default_theme', document.getElementById('brandTheme').value);
+  fd.append('timezone', document.getElementById('brandTz').value.trim() || 'Asia/Aden');
+  const logo = document.getElementById('brandLogo').files[0];
+  const bg = document.getElementById('brandBg').files[0];
+  if(logo) fd.append('logo', logo);
+  if(bg) fd.append('background', bg);
+  const r = await apiFetch('/api/setup/brand', {method:'POST', body:fd});
+  const j = await r.json();
+  if(!j.ok){ showMsg('step1Msg', j.error || 'تعذر الحفظ', 'err'); return; }
+  STATE.brand = j.brand;
+  document.getElementById('topBrandName').textContent = j.brand.network_name || name;
+  goStep(2);
+}
+
+function checkPwStrength(){
+  const p = document.getElementById('admPass').value;
+  const fill = document.getElementById('pwFill');
+  const hint = document.getElementById('pwHint');
+  let score = 0;
+  if(p.length >= 6) score += 35;
+  if(p.length >= 10) score += 20;
+  if(/[A-Z]/.test(p) || /[0-9]/.test(p)) score += 25;
+  if(/[^A-Za-z0-9]/.test(p)) score += 20;
+  fill.style.width = Math.min(100, score) + '%';
+  if(score < 40){ fill.style.background = '#ef4444'; hint.textContent = 'ضعيفة'; }
+  else if(score < 75){ fill.style.background = '#f59e0b'; hint.textContent = 'متوسطة'; }
+  else { fill.style.background = '#10b981'; hint.textContent = 'قوية ✓'; }
+}
+
+async function saveStep2(){
+  clearMsg('step2Msg');
+  const u = document.getElementById('admUser').value.trim() || 'admin';
+  const p1 = document.getElementById('admPass').value;
+  const p2 = document.getElementById('admPass2').value;
+  const curPw = document.getElementById('admCurPass').value;
+  if(!p1 && STATE.admin_has_password && u === (STATE.admin_username || 'admin')){
+    goStep(3); return;
+  }
+  const r = await apiFetch('/api/setup/admin', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({username:u, password:p1, confirm_password:p2, current_password:curPw})
+  });
+  const j = await r.json();
+  if(!j.ok){ showMsg('step2Msg', j.error || 'تعذر الحفظ', 'err'); return; }
+  STATE.admin_username = j.username || u;
+  STATE.admin_has_password = true;
+  document.getElementById('admPass').value = '';
+  document.getElementById('admPass2').value = '';
+  document.getElementById('admCurPass').value = '';
+  goStep(3);
+}
+
+function selectTopo(t){
+  SELECTED_TOPO = t;
+  document.querySelectorAll('[data-topo]').forEach(el => el.classList.toggle('selected', el.dataset.topo === t));
+  document.getElementById('mtSetupArea').style.display = (t === 'none') ? 'none' : 'block';
+  const showLb = (t === 'lb_dist' || t === 'multi_lb');
+  document.getElementById('lbIpWrap').style.display = showLb ? 'block' : 'none';
+  document.getElementById('btnVerifyLb').style.display = showLb ? 'inline-flex' : 'none';
+  document.getElementById('monScriptLbWrap').style.display = showLb ? 'block' : 'none';
+  document.getElementById('multiLbWrap').style.display = (t === 'multi_lb') ? 'block' : 'none';
+  document.getElementById('distIpLbl').textContent = (t === 'single')
+    ? 'عنوان IP المايكروتك الرئيسي' : 'عنوان IP راوتر التوزيع (الهوتسبوت)';
+}
+
+function addLbRow(name, ip){
+  const wrap = document.getElementById('multiLbRows');
+  const div = document.createElement('div');
+  div.className = 'dyn-row';
+  div.innerHTML = `
+    <input type="text" class="lb-name" value="${esc(name || '')}" placeholder="اسم راوتر الدمج (مثال: دمج 2)">
+    <input type="text" class="lb-ip" value="${esc(ip || '')}" placeholder="192.168.88.3" dir="ltr">
+    <button class="btn btn-sm" type="button" onclick="verifySingleLbRow(this)">تحقق</button>
+    <button class="btn btn-danger btn-sm" type="button" onclick="this.parentElement.remove()" title="حذف">✕</button>
+  `;
+  wrap.appendChild(div);
+}
+
+async function verifySingleLbRow(btn){
+  const row = btn.parentElement;
+  const ip = row.querySelector('.lb-ip').value.trim();
+  if(!ip){ showMsg('mtVerifyMsg', 'أدخل عنوان IP لراوتر الدمج أولاً', 'err'); return; }
+  await verifyAndLocateMikrotik('lb', ip);
+}
+
+async function refreshPrepScripts(){
+  const u = document.getElementById('prepUser').value.trim() || 'monitor_ro';
+  const p = document.getElementById('prepPass').value.trim() || 'Mon@2026!';
+  const port = parseInt(document.getElementById('prepPort').value || '8728', 10);
+  document.getElementById('mtApiUser').value = u;
+  if(!STATE.mikrotik || !STATE.mikrotik.has_api_pass){
+    document.getElementById('mtApiPass').value = p;
+  }
+  document.getElementById('mtApiPort').value = port;
+  const r = await apiFetch('/api/setup/mikrotik/prep', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({api_user:u, api_pass:p, api_port:port})
+  });
+  const j = await r.json();
+  if(j.ok && j.scripts){
+    document.getElementById('prepScriptOut').textContent = j.scripts.combined;
+  }
+}
+
+async function refreshMonScripts(){
+  const boxIp = document.getElementById('mtBoxIp').value.trim() || (STATE.server_net ? STATE.server_net.ip : '');
+  const key = document.getElementById('mtMonKey').value.trim() || 'net_mon_ro';
+  const r = await apiFetch('/api/setup/mikrotik/monitoring_script', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({box_ip:boxIp, monitor_key:key})
+  });
+  const j = await r.json();
+  if(j.ok){
+    document.getElementById('monScriptDist').textContent = j.script;
+    document.getElementById('monScriptLb').textContent = j.script;
+  }
+}
+
+function renderDiscoveryChecklists(){
+  const savedWans = new Set(STATE.selected_wans || []);
+  const savedEst = new Set(STATE.estiraha_vlans || []);
+  const savedByp = new Set((STATE.mikrotik && STATE.mikrotik.admin_bypass_devices || []).map(x => String(x.mac || '').toUpperCase()));
+
+  const wanEl = document.getElementById('wanList');
+  wanEl.innerHTML = DISCOVERED_WANS.length
+    ? DISCOVERED_WANS.map(w => {
+        const chk = savedWans.size ? savedWans.has(w.name) : !!w.recommended;
+        return `<label class="chk-item">
+          <input type="checkbox" class="wan-chk" value="${esc(w.name)}" ${chk ? 'checked' : ''}>
+          <span>${esc(w.name)} <small style="color:var(--muted)">(${esc(w.type || 'WAN')})</small></span>
+        </label>`;
+      }).join('')
+    : '<span style="color:var(--muted);font-size:.82rem">لم يتم العثور على واجهات WAN بعد</span>';
+
+  const vlanEl = document.getElementById('vlanList');
+  vlanEl.innerHTML = DISCOVERED_VLANS.length
+    ? DISCOVERED_VLANS.map(v => `
+      <label class="chk-item">
+        <input type="checkbox" class="vlan-chk" value="${esc(v.name)}" ${savedEst.has(v.name) ? 'checked' : ''}>
+        <span>${esc(v.name)}</span>
+      </label>`).join('')
+    : '<span style="color:var(--muted);font-size:.82rem">لم يتم العثور على فيلانات</span>';
+
+  if(savedEst.size){
+    document.getElementById('hasEstirahaChk').checked = true;
+    toggleEstirahaList();
+  }
+
+  const bypEl = document.getElementById('bypassList');
+  bypEl.innerHTML = DISCOVERED_BYPASS.length
+    ? DISCOVERED_BYPASS.map(b => {
+        const chk = savedByp.size ? savedByp.has(String(b.mac || '').toUpperCase()) : true;
+        return `<label class="chk-item">
+          <input type="checkbox" class="byp-chk" data-mac="${esc(b.mac)}" data-label="${esc(b.label)}" ${chk ? 'checked' : ''}>
+          <span>${esc(b.label)} <small style="color:var(--muted)">${esc(b.mac)}</small></span>
+        </label>`;
+      }).join('')
+    : '<span style="color:var(--muted);font-size:.82rem">لا توجد أجهزة مستثناة (Bypassed) حالياً</span>';
+}
+
+async function verifyAndLocateMikrotik(role, overrideIp){
+  clearMsg('mtVerifyMsg');
+  const ip = overrideIp || (role === 'lb'
+    ? document.getElementById('mtLbIp').value.trim()
+    : document.getElementById('mtDistIp').value.trim());
+  const u = document.getElementById('mtApiUser').value.trim();
+  const p = document.getElementById('mtApiPass').value;
+  const port = parseInt(document.getElementById('mtApiPort').value || '8728', 10);
+  const key = document.getElementById('mtMonKey').value.trim() || 'net_mon_ro';
+  if(!ip){ showMsg('mtVerifyMsg', 'يرجى إدخال عنوان IP المايكروتك أولاً', 'err'); return; }
+  showMsg('mtVerifyMsg', `جاري الاتصال بالراوتر (${ip}) وجلب الواجهات...`, 'info');
+  const r = await apiFetch('/api/setup/mikrotik/verify_and_locate', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ip, api_port:port, api_user:u, api_pass:p, monitor_key:key, role})
+  });
+  const j = await r.json();
+  if(!j.ok){ showMsg('mtVerifyMsg', j.error || 'تعذر الاتصال', 'err'); return; }
+
+  showMsg('mtVerifyMsg', `تم الاتصال بنجاح ✓ (${j.identity || ip})`, 'ok');
+  if(role === 'distribution'){
+    if(j.assigned_ip){
+      document.getElementById('mtBoxIp').value = j.assigned_ip;
+      refreshMonScripts();
+    }
+    if(j.static_ip_script){
+      document.getElementById('staticLeaseBox').style.display = 'block';
+      document.getElementById('staticLeaseInfo').textContent = j.mac_found
+        ? `✓ تم العثور على جهاز النظام داخل المايكروتك بالعنوان (${j.assigned_ip}) — الصق هذا الأمر لتثبيته كـ IP دائم:`
+        : `لتثبيت عنوان الجهاز (${j.assigned_ip}) بشكل دائم في المايكروتك، الصق هذا الأمر:`;
+      document.getElementById('staticLeaseScript').textContent = j.static_ip_script;
+    }
+  }
+
+  // Merge newly discovered interfaces without wiping previous router's items
+  const existingWans = new Set(DISCOVERED_WANS.map(x => x.name));
+  (j.wan_ifaces || []).forEach(w => { if(!existingWans.has(w.name)){ DISCOVERED_WANS.push(w); existingWans.add(w.name); } });
+  const existingVlans = new Set(DISCOVERED_VLANS.map(x => x.name));
+  (j.vlans || []).forEach(v => { if(!existingVlans.has(v.name)){ DISCOVERED_VLANS.push(v); existingVlans.add(v.name); } });
+  if(j.bypassed && j.bypassed.length){ DISCOVERED_BYPASS = j.bypassed; }
+
+  document.getElementById('mtDiscoveryBox').style.display = 'block';
+  renderDiscoveryChecklists();
+}
+
+function toggleEstirahaList(){
+  document.getElementById('estirahaWrap').style.display = document.getElementById('hasEstirahaChk').checked ? 'block' : 'none';
+}
+
+async function saveStep3(){
+  clearMsg('step3Msg');
+  const wans = Array.from(document.querySelectorAll('.wan-chk:checked')).map(x => x.value);
+  const estVlans = document.getElementById('hasEstirahaChk').checked
+    ? Array.from(document.querySelectorAll('.vlan-chk:checked')).map(x => x.value) : [];
+  const bypass = Array.from(document.querySelectorAll('.byp-chk:checked')).map(x => ({
+    mac: x.dataset.mac, label: x.dataset.label
+  }));
+
+  const distIp = document.getElementById('mtDistIp').value.trim();
+  const primaryLbIp = document.getElementById('mtLbIp').value.trim();
+  const apiUser = document.getElementById('mtApiUser').value.trim();
+  const apiPass = document.getElementById('mtApiPass').value;
+  const apiPort = parseInt(document.getElementById('mtApiPort').value || '8728', 10);
+
+  const lbRouters = [];
+  if(SELECTED_TOPO === 'lb_dist' || SELECTED_TOPO === 'multi_lb'){
+    if(primaryLbIp){
+      lbRouters.push({id:'lb1', name:'راوتر الدمج الرئيسي', ip:primaryLbIp, api_port:apiPort, api_user:apiUser, api_pass:apiPass, selected_wans:wans});
+    }
+    if(SELECTED_TOPO === 'multi_lb'){
+      document.querySelectorAll('#multiLbRows .dyn-row').forEach((row, idx) => {
+        const ip = row.querySelector('.lb-ip').value.trim();
+        const nm = row.querySelector('.lb-name').value.trim() || `راوتر دمج ${idx + 2}`;
+        if(ip){
+          lbRouters.push({id:`lb${idx + 2}`, name:nm, ip, api_port:apiPort, api_user:apiUser, api_pass:apiPass, selected_wans:[]});
+        }
+      });
+    }
+  }
+
+  const payload = {
+    topology: SELECTED_TOPO,
+    dist_ip: distIp,
+    lb_ip: primaryLbIp,
+    lb_routers: lbRouters,
+    api_user: apiUser,
+    api_pass: apiPass,
+    api_port: apiPort,
+    monitor_key: document.getElementById('mtMonKey').value.trim() || 'net_mon_ro',
+    selected_wans: wans,
+    estiraha_vlans: estVlans,
+    admin_bypass_devices: bypass,
+  };
+  const r = await apiFetch('/api/setup/mikrotik/save', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  const j = await r.json();
+  if(!j.ok){ showMsg('step3Msg', j.error || 'تعذر حفظ إعدادات المايكروتك', 'err'); return; }
+  STATE.topology = SELECTED_TOPO;
+  STATE.selected_wans = wans;
+  STATE.estiraha_vlans = j.estiraha_vlans || estVlans;
+  STATE.mikrotik = Object.assign({}, STATE.mikrotik || {}, {dist_ip: distIp, lb_ip: primaryLbIp});
+  STATE.lb_routers = lbRouters;
+  goStep(4);
+}
+
+/* Stage 4: Separate Subnet Boxes & Multi-Password Credential Groups */
+function addSubnetRow(val){
+  const wrap = document.getElementById('subnetRows');
+  const div = document.createElement('div');
+  div.className = 'dyn-row';
+  div.innerHTML = `
+    <input type="text" class="sub-inp" value="${esc(val || '')}" placeholder="مثال: 10.0.2.2-115 أو 10.0.2.0/24" dir="ltr">
+    <button class="btn btn-danger btn-sm" type="button" onclick="this.parentElement.remove()" title="حذف">✕</button>
+  `;
+  wrap.appendChild(div);
+}
+
+function addPwInputToCard(pwListEl, val){
+  const row = document.createElement('div');
+  row.className = 'dyn-row';
+  row.style.marginBottom = '0';
+  row.innerHTML = `
+    <input type="password" class="cred-p" value="${esc(val || '')}" placeholder="كلمة المرور" dir="ltr" autocomplete="off">
+    <button class="btn btn-danger btn-sm" type="button" onclick="this.parentElement.remove()" title="حذف">✕</button>
+  `;
+  pwListEl.appendChild(row);
+}
+
+function addCredRow(u, passwordsArr){
+  const wrap = document.getElementById('credRows');
+  const card = document.createElement('div');
+  card.className = 'cred-card';
+  card.innerHTML = `
+    <div class="dyn-row" style="margin-bottom:4px">
+      <input type="text" class="cred-u" value="${esc(u || '')}" placeholder="اسم المستخدم (مثال: admin)" dir="ltr">
+      <button class="btn btn-sm" type="button" data-add-pw>+ كلمة مرور إضافية</button>
+      <button class="btn btn-danger btn-sm" type="button" onclick="this.closest('.cred-card').remove()" title="حذف الحساب">✕</button>
+    </div>
+    <div class="cred-pw-list"></div>
+  `;
+  const pwList = card.querySelector('.cred-pw-list');
+  const pws = (Array.isArray(passwordsArr) && passwordsArr.length) ? passwordsArr : [''];
+  pws.forEach(p => addPwInputToCard(pwList, p));
+  card.querySelector('[data-add-pw]').addEventListener('click', () => addPwInputToCard(pwList, ''));
+  wrap.appendChild(card);
+}
+
+async function startApDiscovery(){
+  clearMsg('step4Msg');
+  const subnets = Array.from(document.querySelectorAll('.sub-inp')).map(i => i.value.trim()).filter(Boolean);
+  const credentials = Array.from(document.querySelectorAll('#credRows .cred-card')).map(card => {
+    const username = card.querySelector('.cred-u').value.trim() || 'root';
+    const passwords = Array.from(card.querySelectorAll('.cred-p')).map(i => i.value.trim()).filter(Boolean);
+    return {username, passwords};
+  }).filter(c => c.passwords.length > 0);
+
+  if(!subnets.length){ showMsg('step4Msg', 'يرجى إضافة نطاق عناوين واحد على الأقل', 'err'); return; }
+  const mode = document.getElementById('apDiscoverMode').value || 'audit_monitor';
+  document.getElementById('btnRunAps').disabled = true;
+  document.getElementById('btnStopAps').style.display = 'inline-flex';
+  const r = await apiFetch('/api/setup/aps/discover', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({subnets, credentials, mode})
+  });
+  const j = await r.json();
+  if(!j.ok){
+    document.getElementById('btnRunAps').disabled = false;
+    document.getElementById('btnStopAps').style.display = 'none';
+    showMsg('step4Msg', j.error || 'تعذر بدء الاكتشاف', 'err');
+    return;
+  }
+  showMsg('step4Msg', `بدأ الاكتشاف والتجهيز على ${j.count} عنوان...`, 'info');
+  document.getElementById('apTbl').style.display = 'table';
+  if(AP_POLL_TIMER) clearInterval(AP_POLL_TIMER);
+  AP_POLL_TIMER = setInterval(pollApStatus, 1800);
+}
+
+async function stopApDiscovery(){
+  await apiFetch('/api/job/stop', {method:'POST'});
+  showMsg('step4Msg', 'تم إرسال طلب إيقاف العملية...', 'info');
+}
+
+async function pollApStatus(){
+  try{
+    const r = await apiFetch('/api/status');
+    const j = await r.json();
+    const job = j.job || j;
+    const total = job.total || 1;
+    const done = job.done || 0;
+    const pct = Math.min(100, Math.round((done * 100) / total));
+    document.getElementById('apProgFill').style.width = pct + '%';
+    document.getElementById('apStatusText').textContent = job.running
+      ? `جاري الفحص والتجهيز: ${done} / ${total} (${pct}%)`
+      : `اكتمل الفحص (${done} / ${total})`;
+    const items = (job.wizard_items || []).filter(it => it.status !== 'empty');
+    document.getElementById('apTbody').innerHTML = items.map(it => `
+      <tr>
+        <td dir="ltr">${esc(it.ip)}</td>
+        <td>${esc(it.label || it.ip)}</td>
+        <td><span class="badge ${it.status==='done'?'badge-ok':it.status==='warn'?'badge-warn':'badge-crit'}">${esc(it.note || it.status)}</span></td>
+      </tr>`).join('');
+    if(!job.running){
+      clearInterval(AP_POLL_TIMER);
+      document.getElementById('btnRunAps').disabled = false;
+      document.getElementById('btnStopAps').style.display = 'none';
+      STATE.devices_count = items.length;
+      showMsg('step4Msg', `اكتمل اكتشاف واعتماد الأكسسات بنجاح ✓ (${items.length} جهاز نشط)`, 'ok');
+    }
+  }catch(e){}
+}
+
+/* Stage 5: USB Storage & Telegram */
+function toggleUsbSelect(){
+  document.getElementById('usbWrap').style.display = document.getElementById('dbOnUsbChk').checked ? 'block' : 'none';
+}
+
+async function testTelegram(){
+  clearMsg('tgMsg');
+  const r = await apiFetch('/api/setup/telegram_test', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      telegram_bot_token: document.getElementById('tgToken').value.trim(),
+      telegram_chat_id: document.getElementById('tgChat').value.trim()
+    })
+  });
+  const j = await r.json();
+  showMsg('tgMsg', j.ok ? j.message : (j.error || 'فشل الإرسال'), j.ok ? 'ok' : 'err');
+}
+
+async function saveStep5(){
+  clearMsg('step5Msg');
+  const useUsb = document.getElementById('dbOnUsbChk').checked;
+  const tok = document.getElementById('tgToken').value.trim();
+  const chat = document.getElementById('tgChat').value.trim();
+  const r = await apiFetch('/api/setup/storage_alerts', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      db_on_usb: useUsb,
+      usb_mount_path: document.getElementById('usbMountSelect').value || '',
+      telegram_bot_token: tok,
+      telegram_chat_id: chat,
+      alert_busy_2g: parseInt(document.getElementById('thrBusy2g').value || '80', 10),
+      alert_cpu: parseInt(document.getElementById('thrCpu').value || '85', 10),
+      alert_ram: parseInt(document.getElementById('thrRam').value || '90', 10),
+    })
+  });
+  const j = await r.json();
+  if(!j.ok){ showMsg('step5Msg', j.error || 'تعذر الحفظ', 'err'); return; }
+  STATE.db_on_usb = useUsb;
+  if(tok) STATE.has_telegram_token = true;
+  STATE.telegram_chat_id = chat;
+  if(j.storage && j.storage.restart_required){
+    showMsg('step5Msg', j.storage.message || 'تم ترحيل قاعدة البيانات إلى الفلاشة بنجاح ✓ — يُنصح بإعادة تشغيل الخدمة لتفعيل المسار الجديد.', 'ok');
+    setTimeout(() => goStep(6), 1100);
+    return;
+  }
+  goStep(6);
+}
+
+function renderSummary(){
+  const topoLabels = {lb_dist:'راوتر دمج + توزيع', single:'راوتر واحد', multi_lb:'أكثر من راوتر دمج + توزيع', none:'تم التخطي'};
+  const mt = STATE.mikrotik || {};
+  const lbIps = (STATE.lb_routers || []).map(x => x.ip).filter(Boolean);
+  const mtLine = SELECTED_TOPO === 'none'
+    ? 'تم التخطي'
+    : `${topoLabels[SELECTED_TOPO] || SELECTED_TOPO} | توزيع: ${mt.dist_ip || '—'}${lbIps.length ? ' | دمج: ' + lbIps.join(', ') : (mt.lb_ip ? ' | دمج: ' + mt.lb_ip : '')}`;
+  const tgReady = (STATE.has_telegram_token || document.getElementById('tgToken').value.trim()) && (STATE.telegram_chat_id || document.getElementById('tgChat').value.trim());
+  const cards = [
+    {k:'اسم الشبكة', v: (STATE.brand && STATE.brand.network_name) || document.getElementById('brandName').value || '—'},
+    {k:'رقم الدعم الفني (الترويسة)', v: (STATE.brand && STATE.brand.support_phone) || document.getElementById('brandPhone').value || 'غير محدد'},
+    {k:'حساب مدير الشبكة', v: `${STATE.admin_username || 'admin'} ${STATE.admin_has_password ? '✓ محمي بكلمة مرور' : '⚠️ يرجى تعيين كلمة مرور'}`},
+    {k:'ربط المايكروتك وخطوط WAN', v: `${mtLine} (WAN: ${(STATE.selected_wans || []).length})`},
+    {k:'الأكسسات المكتشفة', v: `${STATE.devices_count || 0} جهاز نشط`},
+    {k:'الاستراحة / الخدمات المجانية', v: (STATE.estiraha_vlans && STATE.estiraha_vlans.length) ? STATE.estiraha_vlans.join(', ') : 'لا يوجد'},
+    {k:'مكان حفظ قواعد البيانات', v: STATE.db_on_usb ? 'فلاشة خارجية (USB) ✓' : 'الذاكرة الداخلية للجهاز ✓'},
+    {k:'تنبيهات تليجرام', v: tgReady ? 'مفعّلة ✓' : 'غير مفعّلة'},
+  ];
+  document.getElementById('summaryGrid').innerHTML = cards.map(c => `
+    <div class="sum-card"><div class="sk">${esc(c.k)}</div><div class="sv">${esc(c.v)}</div></div>
+  `).join('');
+}
+
+async function finishSetup(){
+  clearMsg('step6Msg');
+  const r = await apiFetch('/api/setup/finish', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({reset_baseline: document.getElementById('resetBaseChk').checked})
+  });
+  const j = await r.json();
+  if(!j.ok){ showMsg('step6Msg', j.error || 'تعذر الإتمام', 'err'); return; }
+  showMsg('step6Msg', 'تم تشغيل النظام بنجاح ✓ — جاري التحويل إلى لوحة الإدارة...', 'ok');
+  setTimeout(() => { window.location.href = j.redirect || '/'; }, 900);
+}
+
+function copyText(elId, btn){
+  const el = document.getElementById(elId);
+  if(!el) return;
+  const txt = el.textContent;
+  const done = () => {
+    if(btn){
+      const old = btn.textContent;
+      btn.textContent = 'تم النسخ ✓';
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    }
+  };
+  if(navigator.clipboard && window.isSecureContext){
+    navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopy(txt, done));
+  } else {
+    fallbackCopy(txt, done);
+  }
+}
+function fallbackCopy(txt, cb){
+  const ta = document.createElement('textarea');
+  ta.value = txt;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try{ document.execCommand('copy'); }catch(e){}
+  document.body.removeChild(ta);
+  if(cb) cb();
+}
+
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+async function initWizard(){
+  try{
+    document.getElementById('brandTz').value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Aden';
+  }catch(e){}
+  const r = await apiFetch('/api/setup/state');
+  const j = await r.json();
+  if(!j.ok) return;
+  STATE = j;
+
+  if(j.setup_completed){
+    document.getElementById('restorePwWrap').style.display = 'block';
+    document.getElementById('admCurPwWrap').style.display = 'block';
+  }
+
+  if(j.brand){
+    document.getElementById('brandName').value = j.brand.network_name || '';
+    document.getElementById('brandPhone').value = j.brand.support_phone || '';
+    document.getElementById('brandTheme').value = j.brand.default_theme || 'dark';
+    if(j.brand.timezone) document.getElementById('brandTz').value = j.brand.timezone;
+    if(j.brand.logo_url){
+      const lp = document.getElementById('logoPrev');
+      lp.src = j.brand.logo_url; lp.style.display = 'block';
+    }
+    if(j.brand.bg_url){
+      const bp = document.getElementById('bgPrev');
+      bp.src = j.brand.bg_url; bp.style.display = 'block';
+    }
+  }
+  document.getElementById('admUser').value = j.admin_username || 'admin';
+  if(j.server_net){
+    document.getElementById('srvMacLbl').textContent = j.server_net.mac || '—';
+    document.getElementById('srvIpLbl').textContent = j.server_net.ip || '—';
+    document.getElementById('mtBoxIp').value = j.server_net.ip || '';
+  }
+  if(j.mikrotik){
+    document.getElementById('mtDistIp').value = j.mikrotik.dist_ip || '';
+    document.getElementById('mtLbIp').value = j.mikrotik.lb_ip || '';
+    if(j.mikrotik.api_user){
+      document.getElementById('mtApiUser').value = j.mikrotik.api_user;
+      document.getElementById('prepUser').value = j.mikrotik.api_user;
+    }
+    if(j.mikrotik.api_port){
+      document.getElementById('mtApiPort').value = j.mikrotik.api_port;
+      document.getElementById('prepPort').value = j.mikrotik.api_port;
+    }
+    if(j.mikrotik.has_api_pass){
+      document.getElementById('mtApiPass').placeholder = '•••••• (محفوظة مسبقاً — اتركها فارغة للإبقاء عليها)';
+    }
+  }
+  if(j.monitor_key){
+    document.getElementById('mtMonKey').value = j.monitor_key;
+  }
+  if(Array.isArray(j.lb_routers) && j.lb_routers.length > 1){
+    j.lb_routers.slice(1).forEach(lb => addLbRow(lb.name || '', lb.ip || ''));
+  }
+
+  selectTopo(j.topology || 'lb_dist');
+  refreshPrepScripts();
+  refreshMonScripts();
+
+  // Stage 4 rows
+  const subs = (j.ap_subnets && j.ap_subnets.length) ? j.ap_subnets : ['10.0.2.2-115'];
+  subs.forEach(s => addSubnetRow(s));
+  if(j.ap_credentials_count > 0){
+    const h = document.getElementById('credSavedHint');
+    h.style.display = 'block';
+    h.textContent = `✓ يوجد ${j.ap_credentials_count} كلمة مرور محفوظة ومشفّرة مسبقاً — يمكنك الإضافة فوقها أو البدء مباشرة.`;
+  }
+  addCredRow('root', ['']);
+
+  // Stage 5 USB drives
+  const usbSel = document.getElementById('usbMountSelect');
+  const drives = j.usb_drives || [];
+  if(drives.length){
+    usbSel.innerHTML = drives.map(d =>
+      `<option value="${esc(d.mount)}" ${d.mount === j.usb_mount_path ? 'selected' : ''}>${esc(d.label)} (${esc(d.mount)} — متاح ${d.free_gb} GB من ${d.total_gb} GB)</option>`
+    ).join('');
+    document.getElementById('usbNote').textContent = `✓ تم اكتشاف ${drives.length} فلاشة USB جاهزة للتخزين.`;
+  } else {
+    usbSel.innerHTML = '<option value="">لا توجد فلاشة USB موصولة حالياً</option>';
+    document.getElementById('usbNote').textContent = 'تنبيه: قم بتوصيل فلاشة USB أولاً لتفعيل هذا الخيار، أو اتركه غير محدد للحفظ الداخلي.';
+  }
+  document.getElementById('dbOnUsbChk').checked = !!j.db_on_usb;
+  toggleUsbSelect();
+
+  // Telegram masked — never fill plaintext
+  document.getElementById('tgToken').value = '';
+  if(j.has_telegram_token){
+    document.getElementById('tgToken').placeholder = `${j.telegram_bot_token_masked || '••••••'} (محفوظ — اتركه فارغاً للإبقاء عليه)`;
+    const th = document.getElementById('tgSavedHint');
+    th.style.display = 'block';
+    th.textContent = '✓ رمز البوت محفوظ مسبقاً بشكل محمي.';
+  }
+  document.getElementById('tgChat').value = j.telegram_chat_id || '';
+  document.getElementById('thrBusy2g').value = j.alert_busy_2g || 80;
+  document.getElementById('thrCpu').value = j.alert_cpu || 85;
+  document.getElementById('thrRam').value = j.alert_ram || 90;
+}
+initWizard();
+</script>
+</body>
+</html>

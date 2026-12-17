@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="{{ brand.default_theme if brand and brand.default_theme else 'dark' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تسجيل الدخول — {{ brand.network_name if brand and brand.network_name else 'منظومة القناص لإدارة الشبكات' }}</title>
+<link rel="stylesheet" href="/static/alqanas-theme.css">
+<script src="/static/alqanas-theme.js"></script>
+<style>
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 18px;
+  }
+  .custom-bg-layer {
+    position: fixed; inset: 0; z-index: -1; background-size: cover; background-position: center;
+    filter: brightness(0.45); pointer-events: none;
+  }
+  .login-card {
+    width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--border-strong);
+    border-radius: var(--radius-xl); padding: 28px 26px; box-shadow: var(--shadow-modal);
+    position: relative;
+  }
+  .login-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px;
+  }
+  .brand-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-logo {
+    width: 42px; height: 42px; border-radius: 10px; object-fit: cover;
+    border: 1px solid var(--border-strong); background: var(--surface-inset);
+  }
+  h1 { margin: 0; font-size: 18px; color: var(--text); }
+  .ver {
+    font-size: 11px; background: var(--surface-inset); border: 1px solid var(--border);
+    color: var(--muted); padding: 2px 8px; border-radius: 999px;
+  }
+  .sub { margin: 0 0 18px; font-size: 12.8px; color: var(--muted); line-height: 1.65; }
+  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text-2); }
+  input[type="text"], input[type="password"] {
+    width: 100%; padding: 11px 12px; margin-bottom: 14px; font-size: 14px;
+    direction: ltr; text-align: left;
+  }
+  .submit-btn {
+    width: 100%; padding: 12px; font-size: 15px; font-weight: 700; margin-top: 4px;
+  }
+  .err {
+    background: var(--crit-bg); color: var(--crit-fg); padding: 10px 12px; border-radius: var(--radius-sm);
+    margin-bottom: 14px; font-size: 13px; border: 1px solid var(--crit-border);
+  }
+  .support-line {
+    margin-top: 14px; text-align: center; font-size: 12px; color: var(--brand-fg); font-weight: 600;
+  }
+  .ftr {
+    margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border);
+    text-align: center; font-size: 11.5px; color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  {% if brand and brand.bg_url %}
+    <div class="custom-bg-layer" style="background-image:url('{{ brand.bg_url }}')"></div>
+  {% else %}
+    <div id="alqanasBg" class="alqanas-bg-dark"></div>
+  {% endif %}
+
+  <div class="login-card">
+    <div class="login-top">
+      <div class="brand-row">
+        {% if brand and brand.logo_url %}
+          <img src="{{ brand.logo_url }}" alt="" class="brand-logo">
+        {% else %}
+          <div class="aq-brand-mark lg" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+            </svg>
+          </div>
+        {% endif %}
+        <div>
+          <h1>{{ brand.network_name if brand and brand.network_name else 'منظومة القناص للشبكات' }}</h1>
+          <span class="ver">v{{ app_version }}</span>
+        </div>
+      </div>
+      <button type="button" class="aq-theme-btn" data-theme-toggle>
+        <span class="aq-theme-icon-slot" aria-hidden="true">
+          <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </span>
+        <span class="aq-theme-label"></span>
+      </button>
+    </div>
+
+    <p class="sub">لوحة الإدارة والمراقبة الحية للشبكة والأكسسات والتقارير الفورية</p>
+    {% if error %}<div class="err">{{ error }}</div>{% endif %}
+
+    <form method="post" id="loginForm" autocomplete="on">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="inpUser">اسم المستخدم</label>
+      <input type="text" name="username" id="inpUser" value="{{ last_username or 'admin' }}" required autocomplete="username">
+
+      <label for="inpPass">كلمة المرور</label>
+      <input type="password" name="password" id="inpPass" placeholder="أدخل كلمة المرور" required autocomplete="current-password" autofocus>
+
+      <button type="submit" class="btn btn-emerald submit-btn">تسجيل الدخول</button>
+    </form>
+
+    {% if brand and brand.support_phone %}
+      <div class="support-line">الدعم الفني: {{ brand.support_phone }}</div>
+    {% endif %}
+    <div class="ftr">{{ report_footer }}</div>
+  </div>
+</body>
+</html>

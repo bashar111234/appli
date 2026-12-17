@@ -1,0 +1,8 @@
+[target.armv7-unknown-linux-musleabihf]
+linker = "scripts/zig-cc-arm.sh"
+ar = "scripts/zig-ar-arm.sh"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-s"]
+
+[env]
+CC_armv7_unknown_linux_musleabihf = { value = "scripts/zig-cc-arm.sh", relative = true }
+AR_armv7_unknown_linux_musleabihf = { value = "scripts/zig-ar-arm.sh", relative = true }

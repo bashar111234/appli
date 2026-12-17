@@ -1,0 +1,145 @@
+{% if is_root %}
+<style>
+  .rc-backdrop {
+    position: fixed; inset: 0; background: var(--modal-backdrop); backdrop-filter: blur(4px);
+    z-index: 200; display: none; align-items: center; justify-content: center; padding: 14px;
+  }
+  .rc-backdrop.open { display: flex; }
+  .rc-modal {
+    width: 100%; max-width: 960px; max-height: 90vh; background: var(--modal-bg);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-lg); display: flex; flex-direction: column;
+    overflow: hidden; box-shadow: var(--shadow-modal); color: var(--text);
+  }
+  .rc-hdr {
+    display: flex; align-items: center; justify-content: space-between; padding: 14px 20px;
+    background: var(--root-hdr-bg); border-bottom: 1px solid var(--border-strong);
+  }
+  .rc-hdr h2 { margin: 0; font-size: 16px; color: var(--root-hdr-fg); }
+  .rc-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 18px; background: var(--surface-inset); border-bottom: 1px solid var(--border); }
+  .rc-tab { padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--btn-tonal-bg); color: var(--text-2); cursor: pointer; font-size: 12.5px; font-weight: 700; }
+  .rc-tab.active { background: var(--gold-solid); border-color: var(--gold-solid); color: #fff; }
+  .rc-body { padding: 18px 20px; overflow-y: auto; flex: 1; }
+  .rc-pane { display: none; }
+  .rc-pane.active { display: block; }
+  .rc-card { background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+  .rc-card h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--gold-fg); }
+</style>
+<div class="rc-backdrop" id="rootConsoleBackdrop">
+  <div class="rc-modal">
+    <div class="rc-hdr">
+      <h2>⚙️ لوحة المهندس الخاصة (root) — الكواليس وأرشيف العتاد</h2>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <a class="btn btn-cyan btn-sm" href="/manual/engineer/preview" target="_blank">دليل المهندس ↗</a>
+        <button class="btn btn-gray btn-sm" id="btnCloseRootConsole">إغلاق ✕</button>
+      </div>
+    </div>
+    <div class="rc-tabs">
+      <button class="rc-tab active" data-rc-tab="platforms">📦 المنصات والباتشات</button>
+      <button class="rc-tab" data-rc-tab="profiles">🌳 شجرة العتاد المكتشفة</button>
+      <button class="rc-tab" data-rc-tab="watchdog">🛡️ حارس SSH المؤقت</button>
+      <button class="rc-tab" data-rc-tab="rescue">🛟 IP الإنقاذ الثابت</button>
+    </div>
+    <div class="rc-body">
+      <div id="rcPane_platforms" class="rc-pane active">
+        <div class="rc-card"><h3>المنصات المعتمدة والباتشات المحمّلة</h3><div id="rcPlatformsList" style="font-size:12.5px;"></div></div>
+      </div>
+      <div id="rcPane_profiles" class="rc-pane">
+        <div class="rc-card"><h3>بطاقات وشجرة الأجهزة المستخرجة تلقائياً (DTS / MTD / board.json)</h3><div id="rcProfilesList" style="font-size:12.5px;"></div></div>
+      </div>
+      <div id="rcPane_watchdog" class="rc-pane">
+        <div class="rc-card"><h3>جلسات SSH المؤقتة المفتوحة حالياً (إغلاق تلقائي بعد 15 دقيقة)</h3><div id="rcWatchdogList" style="font-size:12.5px;"></div></div>
+      </div>
+      <div id="rcPane_rescue" class="rc-pane">
+        <div class="rc-card">
+          <h3>IP الإنقاذ الثابت للمطوّر / المالك</h3>
+          <p style="font-size:13px;color:var(--text-2);line-height:1.7;margin:0 0 10px;">
+            مخصص للوصول الطارئ للجهاز إذا تغيّر عنوان DHCP المصروف من المايكروتك (لا يغيّر واجهة الشبكة الحية تلقائياً إلا بأمر صريح).
+          </p>
+          <div style="padding:10px 12px;border-radius:8px;background:var(--surface-inset);border:1px solid var(--border);font-size:13px;">
+            العنوان الافتراضي الموثّق: <code class="mono">{{ rescue_ip }}</code> (يمكن تخصيصه عبر <code>RESCUE_IP</code> في <code>.env</code>)
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function() {
+  function rcEsc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  const csrfMeta = '{{ csrf_token }}';
+
+  document.getElementById('btnCloseRootConsole')?.addEventListener('click', () => {
+    document.getElementById('rootConsoleBackdrop').classList.remove('open');
+  });
+
+  document.querySelectorAll('#rootConsoleBackdrop .rc-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tabId = btn.dataset.rcTab;
+      document.querySelectorAll('#rootConsoleBackdrop .rc-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('#rootConsoleBackdrop .rc-pane').forEach(p => {
+        p.classList.toggle('active', p.id === 'rcPane_' + tabId);
+      });
+    });
+  });
+
+  async function closeRootWatchdogIp(ip) {
+    const r = await fetch('/api/root/watchdog/close', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfMeta },
+      body: JSON.stringify({ ip })
+    });
+    const j = await r.json();
+    alert(j.message || (j.ok ? 'تم الإغلاق' : 'تعذر الإغلاق'));
+    window.openRootConsole();
+  }
+
+  window.openRootConsole = async function() {
+    document.getElementById('rootConsoleBackdrop').classList.add('open');
+    const [wRes, pRes] = await Promise.all([fetch('/api/root/watchdog'), fetch('/api/root/profiles')]);
+    const wj = await wRes.json();
+    const pj = await pRes.json();
+
+    const plBox = document.getElementById('rcPlatformsList');
+    plBox.innerHTML = `<div style="margin-bottom:8px;color:var(--ok-fg);">إجمالي الباتشات المثبتة: <b>${rcEsc((wj.patches || []).length)}</b></div>` +
+      (wj.platforms || []).map(pl => `
+        <div style="padding:7px;border-bottom:1px solid var(--border);">
+          <b>${rcEsc(pl.family)}</b> · <code>${rcEsc((pl.boards || []).join(', '))}</code> · نواة <code>${rcEsc(pl.kernel_prefix)}*</code>
+          ${pl.snmp_blocked ? '<span class="rc-badge rc-b-warn">SNMP محجوب (104KB)</span>' : ''}
+          ${pl.min_overlay_kb ? `<span class="rc-badge rc-b-run">حارس /overlay >= ${rcEsc(pl.min_overlay_kb)}KB</span>` : ''}
+        </div>
+      `).join('');
+
+    const prBox = document.getElementById('rcProfilesList');
+    const profs = pj.profiles || [];
+    prBox.innerHTML = profs.length ? profs.map(pr => `
+      <div style="padding:8px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <b>${rcEsc(pr.ip)}</b> — ${rcEsc(pr.model || pr.board_name)}
+          <span style="color:var(--muted);">(${rcEsc(pr.distribution)} ${rcEsc(pr.fw_version)} / ${rcEsc(pr.kernel)} / ${rcEsc(pr.target)})</span>
+          <div style="font-size:11px;color:var(--info-fg);">الطريقة: ${rcEsc(pr.strategy_used || '-')} · /overlay فارغ: ${rcEsc(pr.overlay_free_kb ?? '-')} KB · ${rcEsc(pr.captured_at)}</div>
+        </div>
+        <a class="btn btn-cyan btn-sm" href="/api/root/profile/${encodeURIComponent(pr.id)}" target="_blank">عرض JSON ↗</a>
+      </div>
+    `).join('') : '<div style="color:var(--muted);">لا توجد شجرات عتاد مسجلة بعد — تُحفظ تلقائياً عند فحص أي جهاز OpenWrt.</div>';
+
+    const wdBox = document.getElementById('rcWatchdogList');
+    const sess = wj.open_sessions || [];
+    wdBox.innerHTML = sess.length ? sess.map(s => `
+      <div style="padding:8px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div><b>${rcEsc(s.ip)}</b> · الوضع: ${rcEsc(s.mode)} · الطريقة: ${rcEsc(s.strategy_used)} · ينتهي: ${rcEsc(s.expires_at)}</div>
+        <button type="button" class="btn btn-red btn-sm rc-close-ssh-btn" data-ip="${rcEsc(s.ip)}">إغلاق SSH الآن</button>
+      </div>
+    `).join('') : '<div style="color:var(--ok-fg);">لا توجد جلسات SSH مؤقتة مفتوحة حالياً ✓</div>';
+
+    wdBox.querySelectorAll('.rc-close-ssh-btn').forEach(btn => {
+      btn.addEventListener('click', () => closeRootWatchdogIp(btn.dataset.ip));
+    });
+  };
+})();
+</script>
+{% endif %}

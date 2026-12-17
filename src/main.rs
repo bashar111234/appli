@@ -1,0 +1,1996 @@
+mod config;
+mod db;
+mod mikrotik;
+mod reports;
+mod sanitize;
+mod snmp;
+mod telegram;
+
+use axum::{
+    body::Body,
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use config::{
+    constant_time_eq, detect_server_net_info, escape_routeros_str, hash_password, now_tz_str,
+    read_process_rss_kb, read_sys_mem_info, sign_session_cookie, today_date_tz, validate_ipv4,
+    validate_pct, validate_port, verify_password, AppConfig, APP_VERSION, FIXED_REPORT_FOOTER,
+    SNMP_ALQANAS_OID, SNMP_SYSUPTIME_OID,
+};
+use db::{CredGroup, Db, LbRouter};
+use ipnet::Ipv4Net;
+use minijinja::{context, Environment};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+use tokio::sync::{Notify, Semaphore};
+use url::Url;
+
+const TPL_LOGIN: &str = include_str!("../assets/templates/login.html");
+const TPL_SETUP: &str = include_str!("../assets/templates/setup.html");
+const TPL_INDEX: &str = include_str!("../assets/templates/index.html");
+const TPL_NOC: &str = include_str!("../assets/templates/noc.html");
+const TPL_WIZARD_MODAL: &str = include_str!("../assets/templates/_wizard_modal.html");
+const STATIC_CSS: &[u8] = include_bytes!("../assets/static/alqanas-theme.css");
+const STATIC_JS: &[u8] = include_bytes!("../assets/static/alqanas-theme.js");
+
+const SESSION_COOKIE: &str = "alqanas_rs_sess";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SessionData {
+    logged_in: bool,
+    username: String,
+    role: String,
+    csrf: String,
+    exp: i64,
+}
+
+struct JobState {
+    running: bool,
+    kind: String,
+    mode: String,
+    total: usize,
+    done: usize,
+    current_ip: String,
+    started_at: String,
+    finished_at: String,
+    logs: Vec<String>,
+    clean_logs: Vec<String>,
+    wizard_items: Vec<Value>,
+}
+
+impl Default for JobState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            kind: String::new(),
+            mode: String::new(),
+            total: 0,
+            done: 0,
+            current_ip: String::new(),
+            started_at: String::new(),
+            finished_at: String::new(),
+            logs: Vec::new(),
+            clean_logs: Vec::new(),
+            wizard_items: Vec::new(),
+        }
+    }
+}
+
+struct PollMeta {
+    enabled: bool,
+    interval: u64,
+    polling: bool,
+    poll_done: usize,
+    poll_total: usize,
+    last_poll_ts: String,
+    last_duration_ms: u64,
+    mt_payload: Value,
+}
+
+struct AppState {
+    cfg: AppConfig,
+    db: Db,
+    jinja: Environment<'static>,
+    started_at: Instant,
+    login_fails: Mutex<HashMap<String, Vec<Instant>>>,
+    job: Mutex<JobState>,
+    stop_flag: AtomicBool,
+    poll_meta: Mutex<PollMeta>,
+    poll_notify: Notify,
+}
+
+impl AppState {
+    fn is_setup_done(&self) -> bool {
+        self.db.get_setting("setup_completed", "0") == "1"
+    }
+    fn admin_has_pw(&self) -> bool {
+        !self.db.get_setting("admin_pass_hash", "").trim().is_empty()
+    }
+    fn tz(&self) -> String {
+        self.db.get_setting("brand_timezone", config::DEFAULT_TIMEZONE)
+    }
+    fn now_str(&self) -> String {
+        now_tz_str(&self.tz())
+    }
+    fn monitor_key(&self) -> String {
+        self.db.get_monitor_community(&self.cfg.default_community)
+    }
+}
+
+fn parse_cookie_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == name {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_session(state: &AppState, headers: &HeaderMap) -> Option<SessionData> {
+    let tok = parse_cookie_header(headers, SESSION_COOKIE)?;
+    let (payload_b64, sig_hex) = tok.split_once('.')?;
+    let expected = sign_session_cookie(&state.cfg.secret_key, payload_b64);
+    if !constant_time_eq(sig_hex.as_bytes(), expected.as_bytes()) {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()).ok()?;
+    let data: SessionData = serde_json::from_slice(&bytes).ok()?;
+    if data.exp < chrono::Utc::now().timestamp() {
+        return None;
+    }
+    Some(data)
+}
+
+fn make_session_cookie(state: &AppState, sess: &SessionData) -> HeaderValue {
+    let json_bytes = serde_json::to_vec(sess).unwrap_or_default();
+    let payload_b64 = URL_SAFE_NO_PAD.encode(json_bytes);
+    let sig = sign_session_cookie(&state.cfg.secret_key, &payload_b64);
+    let val = format!(
+        "{}={}.{}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200",
+        SESSION_COOKIE, payload_b64, sig
+    );
+    HeaderValue::from_str(&val).unwrap()
+}
+
+fn clear_session_cookie() -> HeaderValue {
+    HeaderValue::from_static("alqanas_rs_sess=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+fn new_csrf() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+fn get_or_csrf(state: &AppState, headers: &HeaderMap) -> (Option<SessionData>, String) {
+    if let Some(s) = read_session(state, headers) {
+        let c = s.csrf.clone();
+        (Some(s), c)
+    } else {
+        (None, "anon-same-origin".to_string())
+    }
+}
+
+fn is_root(sess: &Option<SessionData>) -> bool {
+    sess.as_ref().map(|s| s.logged_in && s.role == "root").unwrap_or(false)
+}
+
+fn is_logged_in(sess: &Option<SessionData>) -> bool {
+    sess.as_ref().map(|s| s.logged_in).unwrap_or(false)
+}
+
+fn check_csrf(headers: &HeaderMap, sess: &Option<SessionData>) -> bool {
+    let host_hdr = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let expected_host = host_hdr.clone();
+
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let referer = headers.get(header::REFERER).and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let tok_hdr = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+
+    let mut same_origin_ok = false;
+    if !origin.is_empty() {
+        if let Ok(u) = Url::parse(origin) {
+            let h = match u.port() {
+                Some(p) => format!("{}:{}", u.host_str().unwrap_or("").to_lowercase(), p),
+                None => u.host_str().unwrap_or("").to_lowercase(),
+            };
+            same_origin_ok = !expected_host.is_empty() && h == expected_host;
+        }
+    } else if !referer.is_empty() {
+        if let Ok(u) = Url::parse(referer) {
+            let h = match u.port() {
+                Some(p) => format!("{}:{}", u.host_str().unwrap_or("").to_lowercase(), p),
+                None => u.host_str().unwrap_or("").to_lowercase(),
+            };
+            same_origin_ok = !expected_host.is_empty() && h == expected_host;
+        }
+    }
+
+    let valid_tok = sess
+        .as_ref()
+        .map(|s| !tok_hdr.is_empty() && constant_time_eq(tok_hdr.as_bytes(), s.csrf.as_bytes()))
+        .unwrap_or(false);
+
+    same_origin_ok || valid_tok
+}
+
+fn client_ip(state: &AppState, headers: &HeaderMap, addr: Option<SocketAddr>) -> String {
+    if state.cfg.trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next() {
+                let t = first.trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    addr.map(|a| a.ip().to_string()).unwrap_or_else(|| "local".to_string())
+}
+
+fn is_rate_limited(state: &AppState, ip: &str) -> bool {
+    let mut map = state.login_fails.lock().unwrap();
+    let now = Instant::now();
+    let arr = map.entry(ip.to_string()).or_default();
+    arr.retain(|t| now.duration_since(*t).as_secs() < 600);
+    arr.len() >= 12
+}
+
+fn record_fail(state: &AppState, ip: &str) {
+    let mut map = state.login_fails.lock().unwrap();
+    let now = Instant::now();
+    let arr = map.entry(ip.to_string()).or_default();
+    arr.retain(|t| now.duration_since(*t).as_secs() < 600);
+    arr.push(now);
+}
+
+fn clear_fails(state: &AppState, ip: &str) {
+    state.login_fails.lock().unwrap().remove(ip);
+}
+
+fn verify_login(state: &AppState, username: &str, password: &str) -> Option<&'static str> {
+    let u = username.trim().to_lowercase();
+    if u == "root" {
+        if !state.cfg.root_pass_plain.is_empty()
+            && constant_time_eq(password.as_bytes(), state.cfg.root_pass_plain.as_bytes())
+        {
+            return Some("root");
+        }
+        if !state.cfg.root_pass_hash.is_empty() && verify_password(password, &state.cfg.root_pass_hash) {
+            return Some("root");
+        }
+        return None;
+    }
+    let custom_adm = state.db.get_setting("admin_username", "admin").trim().to_lowercase();
+    let custom_adm = if custom_adm.is_empty() { "admin".to_string() } else { custom_adm };
+    if u == custom_adm && !password.is_empty() {
+        let adm_hash = state.db.get_setting("admin_pass_hash", "");
+        if verify_password(password, &adm_hash) {
+            return Some("admin");
+        }
+    }
+    None
+}
+
+async fn security_headers_mw(req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    if path.starts_with("/uploads/") {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; img-src 'self'; sandbox"),
+        );
+    }
+    resp
+}
+
+fn json_err(code: StatusCode, msg: &str) -> Response {
+    (code, Json(json!({"ok": false, "error": msg}))).into_response()
+}
+
+fn require_login_api(sess: &Option<SessionData>) -> Result<(), Response> {
+    if is_logged_in(sess) {
+        Ok(())
+    } else {
+        Err(json_err(StatusCode::UNAUTHORIZED, "يرجى تسجيل الدخول أولاً"))
+    }
+}
+
+fn require_setup_api(state: &AppState, sess: &Option<SessionData>) -> Result<(), Response> {
+    if state.is_setup_done() && !is_logged_in(sess) {
+        Err(json_err(StatusCode::UNAUTHORIZED, "يرجى تسجيل الدخول أولاً"))
+    } else {
+        Ok(())
+    }
+}
+
+fn require_root_api(sess: &Option<SessionData>) -> Result<(), Response> {
+    if is_root(sess) {
+        Ok(())
+    } else {
+        Err(json_err(StatusCode::FORBIDDEN, "غير مصرح بالوصول"))
+    }
+}
+
+fn detect_usb_drives() -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
+        return out;
+    };
+    for line in mounts.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let (dev, mnt, fstype) = (cols[0], cols[1], cols[2]);
+        if !dev.starts_with("/dev/") {
+            continue;
+        }
+        if !(mnt.starts_with("/media/")
+            || mnt.starts_with("/mnt/")
+            || mnt.starts_with("/run/media/")
+            || mnt.starts_with("/usb"))
+        {
+            continue;
+        }
+        if !seen.insert(mnt.to_string()) || !PathBuf::from(mnt).is_dir() {
+            continue;
+        }
+        let label = PathBuf::from(mnt)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| dev.to_string());
+        let (total_gb, free_gb) = match std::process::Command::new("df").args(["-k", mnt]).output() {
+            Ok(o) => {
+                let t = String::from_utf8_lossy(&o.stdout);
+                t.lines()
+                    .nth(1)
+                    .map(|l| {
+                        let p: Vec<&str> = l.split_whitespace().collect();
+                        let tot = p.get(1).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / (1024.0 * 1024.0);
+                        let av = p.get(3).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / (1024.0 * 1024.0);
+                        (((tot * 100.0).round() / 100.0), ((av * 100.0).round() / 100.0))
+                    })
+                    .unwrap_or((0.0, 0.0))
+            }
+            Err(_) => (0.0, 0.0),
+        };
+        out.push(json!({
+            "device": dev,
+            "mount": mnt,
+            "fstype": fstype,
+            "label": label,
+            "total_gb": total_gb,
+            "free_gb": free_gb,
+            "writable": true
+        }));
+    }
+    out
+}
+
+fn check_image_magic(data: &[u8], ext: &str) -> bool {
+    if data.len() < 12 {
+        return false;
+    }
+    let head_l = String::from_utf8_lossy(&data[..data.len().min(256)]).trim_start().to_lowercase();
+    if head_l.starts_with("<svg")
+        || head_l.starts_with("<?xml")
+        || head_l.starts_with("<!doctype")
+        || head_l.starts_with("<html")
+        || head_l.starts_with("<script")
+    {
+        return false;
+    }
+    match ext {
+        ".png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        ".jpg" | ".jpeg" => data.starts_with(&[0xFF, 0xD8, 0xFF]),
+        ".webp" => &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
+    let devs = state.db.list_devices();
+    let states = state.db.get_snmp_state_map();
+    let events = state.db.list_snmp_events(60, None);
+    let mut rows = Vec::new();
+    let mut on_cnt = 0i64;
+    let mut off_cnt = 0i64;
+    let mut alert_cnt = 0i64;
+    let mut c2_tot = 0i64;
+    let mut c5_tot = 0i64;
+    let mut rx_tot = 0.0f64;
+    let mut tx_tot = 0.0f64;
+    let mut cpus = Vec::new();
+    let mut rams = Vec::new();
+
+    for d in devs.iter().filter(|d| d.status != "empty") {
+        let st = states.get(&d.ip);
+        let smp = st.map(|x| x.5.clone()).unwrap_or_else(|| json!({}));
+        let is_on = st.map(|x| x.1 == 1);
+        match is_on {
+            Some(true) => on_cnt += 1,
+            Some(false) => off_cnt += 1,
+            None => {}
+        }
+        let sev = smp.get("severity").and_then(|v| v.as_str()).unwrap_or(match is_on {
+            Some(true) => "ok",
+            Some(false) => "crit",
+            None => "unknown",
+        });
+        if sev == "crit" || sev == "warn" {
+            alert_cnt += 1;
+        }
+        let c2 = smp.get("w2_clients").and_then(|v| v.as_i64()).unwrap_or(0);
+        let c5 = smp.get("w5_clients").and_then(|v| v.as_i64()).unwrap_or(0);
+        if is_on == Some(true) {
+            c2_tot += c2;
+            c5_tot += c5;
+            rx_tot += smp.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            tx_tot += smp.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if let Some(c) = smp.get("cpu_pct").and_then(|v| v.as_f64()) {
+                cpus.push(c);
+            }
+            if let Some(r) = smp.get("ram_used_pct").and_then(|v| v.as_f64()) {
+                rams.push(r);
+            }
+        }
+        let note_str = st
+            .map(|x| x.4.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "بانتظار أول دورة قراءة...".to_string());
+        rows.push(json!({
+            "ip": d.ip,
+            "hostname": smp.get("hostname").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&d.hostname),
+            "custom_name": d.custom_name,
+            "model": d.model,
+            "model_group": d.model_group,
+            "fw_subgroup": d.fw_subgroup,
+            "is_switch": d.is_switch == 1,
+            "online": is_on,
+            "snmp_ok": smp.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 1,
+            "ping_ms": smp.get("ping_ms"),
+            "uptime_sec": smp.get("uptime_sec"),
+            "uptime_str": smp.get("uptime_str").and_then(|v| v.as_str()).unwrap_or("—"),
+            "load1": smp.get("load1"),
+            "cpu_pct": smp.get("cpu_pct"),
+            "ram_total_mb": smp.get("ram_total_mb"),
+            "ram_avail_mb": smp.get("ram_avail_mb"),
+            "ram_used_pct": smp.get("ram_used_pct"),
+            "mem_pct": smp.get("ram_used_pct"),
+            "flash_pct": smp.get("flash_pct"),
+            "rx_mbps": smp.get("rx_mbps"),
+            "tx_mbps": smp.get("tx_mbps"),
+            "eth_iface": smp.get("eth_iface").and_then(|v| v.as_str()).unwrap_or(""),
+            "eth_speed_mbps": smp.get("eth_speed_mbps"),
+            "eth_errors": smp.get("eth_errors"),
+            "w2_ch": smp.get("w2_ch"), "w2_tx": smp.get("w2_tx"), "w2_noise": smp.get("w2_noise"), "w2_busy": smp.get("w2_busy"), "w2_clients": smp.get("w2_clients"),
+            "w5_ch": smp.get("w5_ch"), "w5_tx": smp.get("w5_tx"), "w5_noise": smp.get("w5_noise"), "w5_busy": smp.get("w5_busy"), "w5_clients": smp.get("w5_clients"),
+            "clients_total": c2 + c5,
+            "wifi_clients_total": c2 + c5,
+            "severity": sev,
+            "alerts": smp.get("alerts").cloned().unwrap_or_else(|| json!([])),
+            "note": note_str,
+            "down_since": st.map(|x| x.3.as_str()).unwrap_or(""),
+            "last_ts": st.map(|x| x.0.as_str()).unwrap_or(""),
+        }));
+    }
+
+    let pm = state.poll_meta.lock().unwrap();
+    let total = rows.len() as i64;
+    let avg_cpu = if cpus.is_empty() { Value::Null } else { json!((cpus.iter().sum::<f64>() / cpus.len() as f64 * 10.0).round() / 10.0) };
+    let avg_ram = if rams.is_empty() { Value::Null } else { json!((rams.iter().sum::<f64>() / rams.len() as f64 * 10.0).round() / 10.0) };
+
+    let mut mt_val = pm.mt_payload.clone();
+    let today = today_date_tz(&state.tz());
+    let t_sum = state.db.mikrotik_period_summary(&format!("{} 00:00:00", today), &format!("{} 23:59:59", today));
+    if let Some(obj) = mt_val.as_object_mut() {
+        obj.insert("today_summary".to_string(), t_sum);
+    }
+
+    let payload = json!({
+        "ok": true,
+        "meta": {
+            "enabled": pm.enabled,
+            "interval": pm.interval,
+            "polling": pm.polling,
+            "poll_done": pm.poll_done,
+            "poll_total": pm.poll_total,
+            "last_poll_ts": pm.last_poll_ts,
+            "last_duration_ms": pm.last_duration_ms
+        },
+        "kpi": {
+            "total": total,
+            "online": on_cnt,
+            "offline": off_cnt,
+            "unknown": total - on_cnt - off_cnt,
+            "alerts": alert_cnt,
+            "clients_2g": c2_tot,
+            "clients_5g": c5_tot,
+            "clients_total": c2_tot + c5_tot,
+            "total_rx_mbps": (rx_tot * 100.0).round() / 100.0,
+            "total_tx_mbps": (tx_tot * 100.0).round() / 100.0,
+            "avg_cpu_pct": avg_cpu,
+            "avg_ram_pct": avg_ram,
+        },
+        "devices": rows,
+        "events": events,
+        "mikrotik": mt_val,
+    });
+    if is_root_user { payload } else { sanitize::sanitize_json(payload) }
+}
+
+async fn run_poll_cycle(state: Arc<AppState>) {
+    let devs: Vec<db::DeviceRow> = state.db.list_devices().into_iter().filter(|d| d.status != "empty").collect();
+    let comm = state.monitor_key();
+    let tz_now = state.now_str();
+    let start = Instant::now();
+    {
+        let mut pm = state.poll_meta.lock().unwrap();
+        pm.polling = true;
+        pm.poll_done = 0;
+        pm.poll_total = devs.len();
+    }
+
+    let prev_states = state.db.get_snmp_state_map();
+    let sem = Arc::new(Semaphore::new(state.cfg.snmp_concurrency));
+    let mut handles = Vec::new();
+
+    for dev in devs {
+        let permit = sem.clone().acquire_owned().await.unwrap();
+        let st = state.clone();
+        let c = comm.clone();
+        let ts = tz_now.clone();
+        let prev_entry = prev_states.get(&dev.ip).cloned();
+        handles.push(tokio::spawn(async move {
+            let _p = permit;
+            let (prev_rx, prev_tx, elapsed) = if let Some((_, _, _, _, _, ref j)) = prev_entry {
+                (
+                    j.get("rx_bytes_total").and_then(|v| v.as_i64()),
+                    j.get("tx_bytes_total").and_then(|v| v.as_i64()),
+                    60.0f64,
+                )
+            } else {
+                (None, None, 0.0)
+            };
+            let sample = snmp::poll_single_ap(&dev.ip, &dev.hostname, &c, prev_rx, prev_tx, elapsed, &ts).await;
+            let is_on = sample.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
+            let prev_on = prev_entry.as_ref().map(|x| x.1).unwrap_or(is_on);
+            let prev_streak = prev_entry.as_ref().map(|x| x.2).unwrap_or(0);
+            let prev_down = prev_entry.as_ref().map(|x| x.3.as_str()).unwrap_or("");
+            let (streak, down_since) = if is_on == 1 {
+                (0, String::new())
+            } else {
+                let ds = if prev_down.is_empty() { ts.clone() } else { prev_down.to_string() };
+                (prev_streak + 1, ds)
+            };
+            let max_rows = if st.cfg.storage_mode == "usb" { 30000 } else { 3000 };
+            st.db.save_snmp_sample(&sample, &down_since, streak, max_rows);
+
+            // Detect transitions & fire Telegram alerts
+            let tg_tok = st.db.get_telegram_token();
+            let tg_chat = st.db.get_setting("telegram_chat_id", "");
+            let brand_name = st.db.get_setting("brand_network_name", "");
+            let hn = sample.get("hostname").and_then(|v| v.as_str()).unwrap_or(&dev.ip);
+
+            if prev_entry.is_some() && prev_on == 1 && is_on == 0 && streak == 2 {
+                let msg = format!("انقطع الجهاز {} ({})", hn, dev.ip);
+                st.db.add_snmp_event(&ts, &dev.ip, hn, "down", "crit", &msg);
+                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "down", &dev.ip, &msg, 1200);
+            } else if prev_entry.is_some() && prev_on == 0 && is_on == 1 {
+                let msg = format!("عاد الجهاز {} ({}) للاتصال ✓", hn, dev.ip);
+                st.db.add_snmp_event(&ts, &dev.ip, hn, "up", "ok", &msg);
+                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "up", &dev.ip, &msg, 300);
+            }
+            if is_on == 1 && !tg_tok.is_empty() {
+                let cpu_thr = st.db.get_setting("alert_cpu", "85").parse::<i64>().unwrap_or(85);
+                let ram_thr = st.db.get_setting("alert_ram", "90").parse::<i64>().unwrap_or(90);
+                let busy_thr = st.db.get_setting("alert_busy_2g", "80").parse::<i64>().unwrap_or(80);
+                if let Some(cpu) = sample.get("cpu_pct").and_then(|v| v.as_i64()) {
+                    if cpu >= cpu_thr {
+                        let m = format!("ارتفاع المعالج {}% على {} ({})", cpu, hn, dev.ip);
+                        telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "cpu", &dev.ip, &m, 1200);
+                    }
+                }
+                if let Some(ram) = sample.get("ram_used_pct").and_then(|v| v.as_i64()) {
+                    if ram >= ram_thr {
+                        let m = format!("ارتفاع الذاكرة {}% على {} ({})", ram, hn, dev.ip);
+                        telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "ram", &dev.ip, &m, 1200);
+                    }
+                }
+                if let Some(busy) = sample.get("w2_busy").and_then(|v| v.as_i64()) {
+                    if busy >= busy_thr {
+                        let m = format!("إشغال تردد 2.4GHz مرتفع {}% على {} ({})", busy, hn, dev.ip);
+                        telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "busy2g", &dev.ip, &m, 1200);
+                    }
+                }
+            }
+            let mut pm = st.poll_meta.lock().unwrap();
+            pm.poll_done += 1;
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+
+    // Poll MikroTik dist & multi-LB routers via SNMP
+    let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+    let mt_enabled = mt_cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mt_payload = if mt_enabled {
+        let dist_ip = mt_cfg.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let lbs = state.db.get_lb_routers(true);
+        let dist_res = if validate_ipv4(&dist_ip) {
+            mikrotik::poll_router_health_snmp(&dist_ip, &comm).await
+        } else {
+            json!({"online": false})
+        };
+        let mut lb_results = Vec::new();
+        for lb in &lbs {
+            if validate_ipv4(&lb.ip) {
+                let mut r = mikrotik::poll_router_health_snmp(&lb.ip, &comm).await;
+                if let Some(o) = r.as_object_mut() {
+                    o.insert("id".to_string(), json!(lb.id));
+                    o.insert("label".to_string(), json!(lb.name));
+                }
+                lb_results.push(r);
+            }
+        }
+        let lb_main = lb_results.first().cloned().unwrap_or_else(|| json!({"online": false}));
+        if dist_res.get("online").and_then(|v| v.as_bool()) == Some(true) {
+            state.db.add_mikrotik_sample(
+                &tz_now, "distribution", &dist_ip,
+                dist_res.get("cpu_pct").and_then(|v| v.as_i64()),
+                None,
+                dist_res.get("uptime_sec").and_then(|v| v.as_i64()),
+                dist_res.get("temp_c").and_then(|v| v.as_f64()),
+                dist_res.get("voltage").and_then(|v| v.as_f64()),
+                0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0,
+            );
+        }
+        json!({
+            "enabled": true,
+            "ts": tz_now,
+            "dist": dist_res,
+            "lb": lb_main,
+            "lbs": lb_results,
+            "estiraha_vlans": state.db.get_estiraha_vlans(),
+            "live_reconcile": {
+                "lb_dl_mbps": 0.0, "lb_ul_mbps": 0.0, "lb_total_mbps": 0.0,
+                "vlan_total_mbps": 0.0, "pool172_total_mbps": 0.0,
+                "admin_total_mbps": 0.0, "accounted_total_mbps": 0.0,
+                "loss_mbps": 0.0, "diff_mbps": 0.0, "loss_pct": 0.0
+            }
+        })
+    } else {
+        json!({"enabled": false, "waiting": false})
+    };
+
+    let dur = start.elapsed().as_millis() as u64;
+    let mut pm = state.poll_meta.lock().unwrap();
+    pm.polling = false;
+    pm.last_poll_ts = tz_now;
+    pm.last_duration_ms = dur;
+    pm.mt_payload = mt_payload;
+}
+
+async fn bg_poller_loop(state: Arc<AppState>) {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    loop {
+        let (enabled, interval) = {
+            let pm = state.poll_meta.lock().unwrap();
+            (pm.enabled, pm.interval)
+        };
+        if enabled {
+            run_poll_cycle(state.clone()).await;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(interval.max(20))) => {}
+            _ = state.poll_notify.notified() => {}
+        }
+    }
+}
+
+fn expand_targets(subnets: &[String], excluded: &HashSet<String>) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in subnets {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s.contains('/') {
+            let net = Ipv4Net::from_str(s).map_err(|_| format!("نطاق CIDR غير صالح: {}", s))?;
+            if net.prefix_len() < 22 || net.prefix_len() > 30 {
+                return Err(format!("قناع الشبكة {} يجب أن يكون بين /22 و /30", s));
+            }
+            for ip in net.hosts() {
+                let hs = ip.to_string();
+                if hs.ends_with(".1") || excluded.contains(&hs) || !seen.insert(hs.clone()) {
+                    continue;
+                }
+                out.push(hs);
+                if out.len() >= 1024 {
+                    return Ok(out);
+                }
+            }
+        } else if let Some((left, right)) = s.split_once('-') {
+            let l = left.trim();
+            let r = right.trim();
+            if let Some((prefix, start_s)) = l.rsplit_once('.') {
+                let s_n = start_s.parse::<u32>().map_err(|_| format!("نطاق غير صالح: {}", s))?;
+                let e_n = if let Some((_, end_s)) = r.rsplit_once('.') {
+                    end_s.parse::<u32>()
+                } else {
+                    r.parse::<u32>()
+                }
+                .map_err(|_| format!("نطاق غير صالح: {}", s))?;
+                let (lo, hi) = if s_n <= e_n { (s_n.max(1), e_n.min(254)) } else { (e_n.max(1), s_n.min(254)) };
+                for i in lo..=hi {
+                    let hs = format!("{}.{}", prefix, i);
+                    if validate_ipv4(&hs) && !hs.ends_with(".1") && !excluded.contains(&hs) && seen.insert(hs.clone()) {
+                        out.push(hs);
+                        if out.len() >= 1024 {
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+        } else if validate_ipv4(s) && !excluded.contains(s) && seen.insert(s.to_string()) {
+            out.push(s.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn spawn_discovery_job(state: Arc<AppState>, targets: Vec<String>, kind: &str, mode: &str) -> Result<(), String> {
+    {
+        let mut j = state.job.lock().unwrap();
+        if j.running {
+            return Err("توجد عملية قيد التنفيذ حالياً — انتظر انتهاءها أو اضغط إيقاف".to_string());
+        }
+        state.stop_flag.store(false, Ordering::SeqCst);
+        let mut items = Vec::new();
+        for ip in &targets {
+            items.push(json!({"ip": ip, "status": "pending", "label": ip, "note": "في الانتظار"}));
+        }
+        *j = JobState {
+            running: true,
+            kind: kind.to_string(),
+            mode: mode.to_string(),
+            total: targets.len(),
+            done: 0,
+            current_ip: String::new(),
+            started_at: state.now_str(),
+            finished_at: String::new(),
+            logs: vec![format!("بدء اكتشاف {} عنوان (SNMPv2c + Ping)...", targets.len())],
+            clean_logs: vec![format!("بدء اكتشاف {} عنوان...", targets.len())],
+            wizard_items: items,
+        };
+    }
+
+    tokio::spawn(async move {
+        let comm = state.monitor_key();
+        let sem = Arc::new(Semaphore::new(24));
+        let mut handles = Vec::new();
+        for ip in targets {
+            if state.stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            let permit = sem.clone().acquire_owned().await.unwrap();
+            let st = state.clone();
+            let c = comm.clone();
+            handles.push(tokio::spawn(async move {
+                let _p = permit;
+                if st.stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                let ts = st.now_str();
+                let smp = snmp::poll_single_ap(&ip, "", &c, None, None, 0.0, &ts).await;
+                let online = smp.get("online").and_then(|v| v.as_i64()).unwrap_or(0) == 1;
+                let snmp_ok = smp.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0);
+                let hn = smp.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ping = smp.get("ping_ms").and_then(|v| v.as_f64());
+                let (item_st, note) = if online {
+                    let lbl = if !hn.is_empty() { hn.clone() } else { ip.clone() };
+                    let nt = if snmp_ok == 1 { "متصل ومُراقب ✓" } else { "متصل Ping (بانتظار تفعيل المراقبة)" };
+                    st.db.upsert_device_basic(&ip, if snmp_ok == 1 { "provisioned" } else { "discovered" }, &lbl, "", snmp_ok, ping, nt, &ts);
+                    st.db.save_snmp_sample(&smp, "", 0, 3000);
+                    ("done", nt)
+                } else {
+                    ("empty", "غير متصل")
+                };
+                let mut j = st.job.lock().unwrap();
+                j.done += 1;
+                j.current_ip = ip.clone();
+                if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(&ip)) {
+                    *it = json!({"ip": ip, "status": item_st, "label": if hn.is_empty() { &ip } else { &hn }, "note": note});
+                }
+                if online {
+                    j.clean_logs.push(format!("تم اكتشاف {} — {}", ip, note));
+                    j.logs.push(format!("[{}] online snmp_ok={} host={}", ip, snmp_ok, hn));
+                }
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+        let mut j = state.job.lock().unwrap();
+        j.running = false;
+        j.current_ip.clear();
+        j.finished_at = state.now_str();
+        j.clean_logs.push("انتهت عملية الاكتشاف بنجاح ✓".to_string());
+        state.poll_notify.notify_one();
+    });
+    Ok(())
+}
+
+// ===================== PAGE ROUTES =====================
+
+async fn page_login(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, csrf) = get_or_csrf(&state, &headers);
+    if !state.is_setup_done() && !is_logged_in(&sess) {
+        return Redirect::to("/setup").into_response();
+    }
+    let last_u = state.db.get_setting("admin_username", "admin");
+    let tpl = state.jinja.get_template("login.html").unwrap();
+    let html = tpl.render(context! {
+        brand => state.db.get_brand_settings(),
+        csrf_token => csrf,
+        is_root => false,
+        app_version => APP_VERSION,
+        report_footer => FIXED_REPORT_FOOTER,
+        last_username => last_u,
+        admin_has_password => state.admin_has_pw(),
+        error => "",
+    }).unwrap_or_default();
+    Html(html).into_response()
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    username: Option<String>,
+    password: Option<String>,
+}
+
+async fn page_login_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<LoginForm>,
+) -> Response {
+    let cip = client_ip(&state, &headers, None);
+    let last_u = form.username.clone().unwrap_or_else(|| state.db.get_setting("admin_username", "admin"));
+    let brand = state.db.get_brand_settings();
+
+    if is_rate_limited(&state, &cip) {
+        let tpl = state.jinja.get_template("login.html").unwrap();
+        let html = tpl.render(context! {
+            brand => brand, csrf_token => "anon", is_root => false, app_version => APP_VERSION,
+            report_footer => FIXED_REPORT_FOOTER, last_username => last_u,
+            admin_has_password => state.admin_has_pw(),
+            error => "تم تجاوز الحد المسموح لمحاولات الدخول — يرجى الانتظار 10 دقائق"
+        }).unwrap_or_default();
+        return (StatusCode::TOO_MANY_REQUESTS, Html(html)).into_response();
+    }
+
+    let u = form.username.unwrap_or_default();
+    let p = form.password.unwrap_or_default();
+    if let Some(role) = verify_login(&state, &u, &p) {
+        clear_fails(&state, &cip);
+        let sess = SessionData {
+            logged_in: true,
+            username: if role == "root" { "root".to_string() } else { u.trim().to_string() },
+            role: role.to_string(),
+            csrf: new_csrf(),
+            exp: chrono::Utc::now().timestamp() + 43200,
+        };
+        let target = if role != "root" && !state.is_setup_done() { "/setup" } else { "/" };
+        let mut resp = Redirect::to(target).into_response();
+        resp.headers_mut().insert(header::SET_COOKIE, make_session_cookie(&state, &sess));
+        return resp;
+    }
+
+    record_fail(&state, &cip);
+    let tpl = state.jinja.get_template("login.html").unwrap();
+    let html = tpl.render(context! {
+        brand => brand, csrf_token => "anon", is_root => false, app_version => APP_VERSION,
+        report_footer => FIXED_REPORT_FOOTER, last_username => last_u,
+        admin_has_password => state.admin_has_pw(),
+        error => "اسم المستخدم أو كلمة المرور غير صحيحة"
+    }).unwrap_or_default();
+    Html(html).into_response()
+}
+
+async fn page_logout() -> Response {
+    let mut resp = Redirect::to("/login").into_response();
+    resp.headers_mut().insert(header::SET_COOKIE, clear_session_cookie());
+    resp
+}
+
+async fn page_setup(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, csrf) = get_or_csrf(&state, &headers);
+    if state.is_setup_done() && !is_logged_in(&sess) {
+        return Redirect::to("/login").into_response();
+    }
+    let tpl = state.jinja.get_template("setup.html").unwrap();
+    let html = tpl.render(context! {
+        brand => state.db.get_brand_settings(),
+        csrf_token => csrf,
+        is_root => is_root(&sess),
+        rescue_ip => state.cfg.rescue_ip,
+        setup_completed => state.is_setup_done(),
+        app_version => APP_VERSION,
+        report_footer => FIXED_REPORT_FOOTER,
+    }).unwrap_or_default();
+    Html(html).into_response()
+}
+
+async fn page_index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, csrf) = get_or_csrf(&state, &headers);
+    if !state.is_setup_done() && !is_root(&sess) {
+        return Redirect::to("/setup").into_response();
+    }
+    if !is_logged_in(&sess) {
+        return Redirect::to("/login").into_response();
+    }
+    let root = is_root(&sess);
+    let tpl = state.jinja.get_template("index.html").unwrap();
+    let html = tpl.render(context! {
+        brand => state.db.get_brand_settings(),
+        csrf_token => csrf,
+        is_root => root,
+        rescue_ip => state.cfg.rescue_ip,
+        username => sess.as_ref().map(|s| s.username.as_str()).unwrap_or("admin"),
+        setup_completed => state.is_setup_done(),
+        admin_has_password => state.admin_has_pw(),
+        default_subnet => state.cfg.default_subnet,
+        default_start => state.cfg.default_start,
+        default_end => state.cfg.default_end,
+        default_delay => 0.5,
+        target_country => state.db.get_setting("target_country", config::DEFAULT_COUNTRY),
+        patches => Vec::<String>::new(),
+        app_version => APP_VERSION,
+        report_footer => FIXED_REPORT_FOOTER,
+    }).unwrap_or_default();
+    Html(html).into_response()
+}
+
+async fn page_noc(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, csrf) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) {
+        return Redirect::to("/login").into_response();
+    }
+    let root = is_root(&sess);
+    let pm = state.poll_meta.lock().unwrap();
+    let iv = pm.interval;
+    drop(pm);
+    let tpl = state.jinja.get_template("noc.html").unwrap();
+    let html = tpl.render(context! {
+        brand => state.db.get_brand_settings(),
+        csrf_token => csrf,
+        is_root => root,
+        rescue_ip => state.cfg.rescue_ip,
+        username => sess.as_ref().map(|s| s.username.as_str()).unwrap_or("admin"),
+        setup_completed => state.is_setup_done(),
+        admin_has_password => state.admin_has_pw(),
+        default_interval => iv,
+        app_version => APP_VERSION,
+        report_footer => FIXED_REPORT_FOOTER,
+    }).unwrap_or_default();
+    Html(html).into_response()
+}
+
+async fn serve_css() -> Response {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STATIC_CSS).into_response()
+}
+
+async fn serve_js() -> Response {
+    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], STATIC_JS).into_response()
+}
+
+async fn serve_upload(State(state): State<Arc<AppState>>, Path(filename): Path<String>) -> Response {
+    let safe = std::path::Path::new(&filename)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let fp = state.cfg.upload_dir.join(&safe);
+    let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return (StatusCode::FORBIDDEN, "forbidden").into_response(),
+    };
+    match fs::read(&fp) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+// ===================== HEALTH & DIAGNOSTICS =====================
+
+async fn api_health(State(state): State<Arc<AppState>>) -> Response {
+    let rss_kb = read_process_rss_kb();
+    let (mem_tot_kb, mem_avail_kb) = read_sys_mem_info();
+    let pm = state.poll_meta.lock().unwrap();
+    Json(json!({
+        "ok": true,
+        "engine": "alqanas-rs (Rust Lab MVP)",
+        "version": APP_VERSION,
+        "arch": std::env::consts::ARCH,
+        "os": std::env::consts::OS,
+        "uptime_sec": state.started_at.elapsed().as_secs(),
+        "process_rss_mb": (rss_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+        "sys_mem_total_mb": (mem_tot_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+        "sys_mem_avail_mb": (mem_avail_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+        "storage_mode": state.cfg.storage_mode,
+        "db_path": state.db.db_path(),
+        "devices_count": state.db.count_active_devices(),
+        "polling": pm.polling,
+        "last_poll_ts": pm.last_poll_ts,
+        "last_poll_ms": pm.last_duration_ms
+    }))
+    .into_response()
+}
+
+// ===================== SETUP WIZARD APIs =====================
+
+async fn api_setup_state(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let mut mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+    if let Some(o) = mt_cfg.as_object_mut() {
+        let has_pw = o.get("api_pass").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+        o.insert("has_api_pass".to_string(), json!(has_pw));
+        o.insert("api_pass".to_string(), json!(""));
+    }
+    let tg_tok = state.db.get_telegram_token();
+    let tg_masked = if tg_tok.len() > 12 {
+        format!("{}••••{}", &tg_tok[..6], &tg_tok[tg_tok.len() - 4..])
+    } else if !tg_tok.is_empty() {
+        "••••••".to_string()
+    } else {
+        String::new()
+    };
+    let ap_subs: Vec<String> = serde_json::from_str(&state.db.get_setting("setup_ap_subnets", "[]")).unwrap_or_default();
+    let ap_subs = if ap_subs.is_empty() {
+        vec![format!("{}.{}-{}", state.cfg.default_subnet, state.cfg.default_start.max(2), state.cfg.default_end)]
+    } else {
+        ap_subs
+    };
+    let sel_wans: Vec<String> = serde_json::from_str(&state.db.get_setting("setup_selected_wans", "[]")).unwrap_or_default();
+    let creds = state.db.get_ap_credentials(false);
+    let lbs: Vec<Value> = state
+        .db
+        .get_lb_routers(true)
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id, "name": r.name, "ip": r.ip, "api_port": r.api_port,
+                "api_user": r.api_user, "has_api_pass": !r.api_pass.is_empty(), "selected_wans": r.selected_wans
+            })
+        })
+        .collect();
+    let cred_cnt: usize = creds.iter().map(|c| c.passwords.len()).sum();
+
+    Json(json!({
+        "ok": true,
+        "setup_completed": state.is_setup_done(),
+        "brand": state.db.get_brand_settings(),
+        "admin_username": state.db.get_setting("admin_username", "admin"),
+        "admin_has_password": state.admin_has_pw(),
+        "server_net": detect_server_net_info(),
+        "mikrotik": mt_cfg,
+        "lb_routers": lbs,
+        "monitor_key": state.monitor_key(),
+        "topology": state.db.get_setting("setup_topology", "lb_dist"),
+        "selected_wans": sel_wans,
+        "estiraha_vlans": state.db.get_estiraha_vlans(),
+        "ap_subnets": ap_subs,
+        "ap_credentials_masked": creds,
+        "ap_credentials_count": cred_cnt,
+        "usb_drives": detect_usb_drives(),
+        "db_on_usb": state.db.get_setting("db_on_usb", "0") == "1",
+        "usb_mount_path": state.db.get_setting("usb_mount_path", ""),
+        "has_telegram_token": !tg_tok.is_empty(),
+        "telegram_bot_token_masked": tg_masked,
+        "telegram_chat_id": state.db.get_setting("telegram_chat_id", ""),
+        "alert_busy_2g": state.db.get_setting("alert_busy_2g", "80").parse::<i64>().unwrap_or(80),
+        "alert_cpu": state.db.get_setting("alert_cpu", "85").parse::<i64>().unwrap_or(85),
+        "alert_ram": state.db.get_setting("alert_ram", "90").parse::<i64>().unwrap_or(90),
+        "devices_count": state.db.count_active_devices(),
+        "report_footer": FIXED_REPORT_FOOTER
+    }))
+    .into_response()
+}
+
+async fn api_setup_brand(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut mp: Multipart,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let mut name = String::new();
+    let mut phone = String::new();
+    let mut theme = "dark".to_string();
+    let mut tz = config::DEFAULT_TIMEZONE.to_string();
+
+    while let Ok(Some(field)) = mp.next_field().await {
+        let fname = field.name().unwrap_or("").to_string();
+        match fname.as_str() {
+            "network_name" => name = field.text().await.unwrap_or_default().trim().to_string(),
+            "support_phone" => phone = field.text().await.unwrap_or_default().trim().to_string(),
+            "default_theme" => theme = field.text().await.unwrap_or_else(|_| "dark".into()).trim().to_string(),
+            "timezone" => tz = field.text().await.unwrap_or_else(|_| config::DEFAULT_TIMEZONE.into()).trim().to_string(),
+            "logo" | "background" => {
+                let orig = field.file_name().unwrap_or("").to_string();
+                if orig.is_empty() {
+                    continue;
+                }
+                let ext = PathBuf::from(&orig)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| format!(".{}", s.to_lowercase()))
+                    .unwrap_or_default();
+                if !matches!(ext.as_str(), ".png" | ".jpg" | ".jpeg" | ".webp") {
+                    return json_err(StatusCode::BAD_REQUEST, "يُسمح فقط بصور PNG / JPG / WEBP (يُمنع SVG)");
+                }
+                let bytes = match field.bytes().await {
+                    Ok(b) => b,
+                    Err(_) => return json_err(StatusCode::BAD_REQUEST, "تعذرت قراءة الصورة"),
+                };
+                if !check_image_magic(&bytes, &ext) {
+                    return json_err(StatusCode::BAD_REQUEST, "محتوى الملف لا يطابق صورة حقيقية صالحة");
+                }
+                let prefix = if fname == "logo" { "brand_logo" } else { "brand_bg" };
+                let out_name = format!("{}{}", prefix, ext);
+                let out_path = state.cfg.upload_dir.join(&out_name);
+                if fs::write(&out_path, &bytes).is_ok() {
+                    let key = if fname == "logo" { "brand_logo_url" } else { "brand_bg_url" };
+                    state.db.set_setting(key, &format!("/uploads/{}", out_name));
+                }
+            }
+            _ => {}
+        }
+    }
+    if name.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال اسم الشبكة");
+    }
+    state.db.set_setting("brand_network_name", &name);
+    state.db.set_setting("brand_support_phone", &phone);
+    state.db.set_setting("brand_default_theme", if theme == "light" { "light" } else { "dark" });
+    state.db.set_setting("brand_timezone", &tz);
+    Json(json!({"ok": true, "brand": state.db.get_brand_settings()})).into_response()
+}
+
+async fn api_setup_admin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let u = body.get("username").and_then(|v| v.as_str()).unwrap_or("admin").trim();
+    let pw = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+    let pw2 = body.get("confirm_password").and_then(|v| v.as_str()).unwrap_or("");
+    let cur = body.get("current_password").and_then(|v| v.as_str()).unwrap_or("");
+    if u.len() < 2 || u.eq_ignore_ascii_case("root") {
+        return json_err(StatusCode::BAD_REQUEST, "اسم المستخدم غير متاح أو قصير جداً");
+    }
+    if pw != pw2 {
+        return json_err(StatusCode::BAD_REQUEST, "كلمتا المرور غير متطابقتين");
+    }
+    if pw.len() < 6 {
+        return json_err(StatusCode::BAD_REQUEST, "كلمة المرور يجب أن تكون 6 أحرف على الأقل");
+    }
+    let was_root = is_root(&sess);
+    if state.is_setup_done() && state.admin_has_pw() && !was_root {
+        let old = state.db.get_setting("admin_pass_hash", "");
+        if cur.is_empty() || !verify_password(cur, &old) {
+            return json_err(StatusCode::BAD_REQUEST, "كلمة المرور الحالية غير صحيحة");
+        }
+    }
+    state.db.set_setting("admin_username", u);
+    state.db.set_setting("admin_pass_hash", &hash_password(pw));
+    let mut resp = Json(json!({"ok": true, "username": u})).into_response();
+    if !was_root {
+        let new_s = SessionData {
+            logged_in: true,
+            username: u.to_string(),
+            role: "admin".to_string(),
+            csrf: new_csrf(),
+            exp: chrono::Utc::now().timestamp() + 43200,
+        };
+        resp.headers_mut().insert(header::SET_COOKIE, make_session_cookie(&state, &new_s));
+    }
+    resp
+}
+
+async fn api_setup_mt_prep(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let net = detect_server_net_info();
+    let mac = net.get("mac").and_then(|v| v.as_str()).unwrap_or("AA:BB:CC:DD:EE:FF");
+    let u_raw = body.get("api_user").and_then(|v| v.as_str()).unwrap_or("monitor_ro");
+    let u: String = u_raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect();
+    let u = if u.is_empty() { "monitor_ro" } else { &u };
+    let p_raw = body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let p_esc = escape_routeros_str(if p_raw.is_empty() { "ChangeMe#2026" } else { p_raw });
+    let port = validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728);
+    let bypass = format!("/ip hotspot ip-binding add mac-address={} type=bypassed comment=\"System-Monitor-Box\"", mac);
+    let user_cmd = format!("/user group add name=monitor_ro_grp policy=read,api,!write,!policy,!reboot,!sensitive\n/user add name={} password=\"{}\" group=monitor_ro_grp comment=\"System-Monitor-RO\"", u, p_esc);
+    let api_cmd = format!("/ip service set api disabled=no port={}", port);
+    Json(json!({
+        "ok": true,
+        "server_net": net,
+        "scripts": {"combined": format!("{}\n{}\n{}", bypass, user_cmd, api_cmd)}
+    }))
+    .into_response()
+}
+
+async fn api_setup_mt_mon_script(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let net = detect_server_net_info();
+    let ip_raw = body.get("box_ip").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let ip = if validate_ipv4(ip_raw) { ip_raw } else { net.get("ip").and_then(|v| v.as_str()).unwrap_or("192.168.88.250") };
+    let key_raw = body.get("monitor_key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|s| s.to_string()).unwrap_or_else(|| state.monitor_key());
+    let key: String = key_raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect();
+    let key = if key.is_empty() { "net_mon_ro" } else { &key };
+    let script = format!("/snmp set enabled=yes\n/snmp community add name=\"{}\" addresses={}/32 read-access=yes write-access=no", escape_routeros_str(key), ip);
+    Json(json!({"ok": true, "script": script})).into_response()
+}
+
+async fn api_setup_mt_verify(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let net = detect_server_net_info();
+    let ip = body.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let port = validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728);
+    let user = body.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let pass = body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("");
+    let role = body.get("role").and_then(|v| v.as_str()).unwrap_or("distribution");
+    let mac = net.get("mac").and_then(|v| v.as_str()).unwrap_or("");
+    let fb = net.get("ip").and_then(|v| v.as_str()).unwrap_or("");
+    if user.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال اسم المستخدم للمايكروتك");
+    }
+    match mikrotik::verify_and_locate(ip, port, user, pass, mac, fb, role).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let topo = body.get("topology").and_then(|v| v.as_str()).unwrap_or("lb_dist");
+    state.db.set_setting("setup_topology", topo);
+    if topo == "none" {
+        state.db.set_setting("mikrotik_settings", r#"{"enabled":false}"#);
+        return Json(json!({"ok": true, "skipped": true})).into_response();
+    }
+    let dist_ip = body.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !dist_ip.is_empty() && !validate_ipv4(&dist_ip) {
+        return json_err(StatusCode::BAD_REQUEST, "عنوان IP راوتر التوزيع غير صالح");
+    }
+    let mon_key_raw = body.get("monitor_key").and_then(|v| v.as_str()).unwrap_or("");
+    let mon_key: String = mon_key_raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect();
+    if !mon_key.is_empty() {
+        state.db.set_setting("snmp_community", &mon_key);
+    }
+    let est_in: Vec<String> = body
+        .get("estiraha_vlans")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let clean_est = state.db.set_estiraha_vlans(&est_in);
+
+    let sel_wans = body.get("selected_wans").cloned().unwrap_or_else(|| json!([]));
+    state.db.set_setting("setup_selected_wans", &serde_json::to_string(&sel_wans).unwrap_or_else(|_| "[]".into()));
+
+    let mut lb_saved = Vec::new();
+    if let Some(arr) = body.get("lb_routers").and_then(|v| v.as_array()) {
+        let mut parsed = Vec::new();
+        for item in arr {
+            if let Ok(r) = serde_json::from_value::<LbRouter>(item.clone()) {
+                parsed.push(r);
+            }
+        }
+        if !parsed.is_empty() {
+            lb_saved = state.db.set_lb_routers(parsed);
+        }
+    }
+    let lb_ip = body.get("lb_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if lb_saved.is_empty() && validate_ipv4(&lb_ip) {
+        lb_saved = state.db.set_lb_routers(vec![LbRouter {
+            id: "lb1".into(),
+            name: "راوتر الدمج الرئيسي".into(),
+            ip: lb_ip.clone(),
+            api_port: validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728),
+            api_user: body.get("api_user").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            api_pass: body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            selected_wans: Vec::new(),
+        }]);
+    }
+    let mt_obj = json!({
+        "enabled": true,
+        "dist_ip": dist_ip,
+        "lb_ip": lb_saved.first().map(|r| r.ip.clone()).unwrap_or(lb_ip),
+        "snmp_community": state.monitor_key(),
+        "api_port": validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728),
+        "api_user": body.get("api_user").and_then(|v| v.as_str()).unwrap_or(""),
+        "estiraha_vlan_name": clean_est.first().cloned().unwrap_or_default(),
+    });
+    state.db.set_setting("mikrotik_settings", &mt_obj.to_string());
+    state.poll_notify.notify_one();
+    Json(json!({"ok": true, "estiraha_vlans": clean_est, "lb_count": lb_saved.len()})).into_response()
+}
+
+async fn api_setup_aps_discover(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let subnets: Vec<String> = body
+        .get("subnets")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    if let Some(arr) = body.get("credentials").and_then(|v| v.as_array()) {
+        let mut groups = Vec::new();
+        for c in arr {
+            let u = c.get("username").and_then(|v| v.as_str()).unwrap_or("root").to_string();
+            let pws: Vec<String> = c.get("passwords").and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if !pws.is_empty() {
+                groups.push(CredGroup { username: u, passwords: pws });
+            }
+        }
+        if !groups.is_empty() {
+            state.db.set_ap_credentials(groups);
+        }
+    }
+    let mut excl = HashSet::new();
+    let srv_ip = detect_server_net_info().get("ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if !srv_ip.is_empty() { excl.insert(srv_ip); }
+    for r in state.db.get_lb_routers(false) { excl.insert(r.ip); }
+    let targets = match expand_targets(&subnets, &excl) {
+        Ok(t) if !t.is_empty() => t,
+        Ok(_) => return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال نطاق عناوين صحيح"),
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, &e),
+    };
+    state.db.set_setting("setup_ap_subnets", &serde_json::to_string(&subnets).unwrap_or_else(|_| "[]".into()));
+    let mode = body.get("mode").and_then(|v| v.as_str()).unwrap_or("audit_monitor");
+    match spawn_discovery_job(state.clone(), targets.clone(), "wizard_discover", mode) {
+        Ok(()) => Json(json!({"ok": true, "message": "started", "count": targets.len()})).into_response(),
+        Err(e) => json_err(StatusCode::CONFLICT, &e),
+    }
+}
+
+async fn api_setup_storage_alerts(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let use_usb = body.get("db_on_usb").and_then(|v| v.as_bool()).unwrap_or(false);
+    let usb_mount = body.get("usb_mount_path").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let storage_res = if use_usb {
+        let drives = detect_usb_drives();
+        let allowed: HashSet<String> = drives.iter().filter_map(|d| d.get("mount").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        if !allowed.contains(usb_mount) {
+            return json_err(StatusCode::BAD_REQUEST, "المسار المحدد ليس فلاشة USB مكتشفة");
+        }
+        match state.db.migrate_to_usb(usb_mount) {
+            Ok(p) => json!({"ok": true, "mode": "usb", "path": p, "restart_required": true, "message": "تم نسخ قاعدة البيانات إلى USB — أعد تشغيل البرنامج لتفعيل المسار الجديد."}),
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, &e),
+        }
+    } else {
+        let _ = state.db.switch_to_internal();
+        json!({"ok": true, "mode": "internal", "restart_required": state.cfg.storage_mode == "usb", "message": "تم اختيار الذاكرة الداخلية."})
+    };
+
+    let new_tok = body.get("telegram_bot_token").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if !new_tok.is_empty() && !new_tok.starts_with("••") {
+        state.db.set_telegram_token(new_tok);
+    } else if body.get("clear_telegram_token").and_then(|v| v.as_bool()) == Some(true) {
+        state.db.set_telegram_token("");
+    }
+    state.db.set_setting("telegram_chat_id", body.get("telegram_chat_id").and_then(|v| v.as_str()).unwrap_or("").trim());
+    state.db.set_setting("alert_busy_2g", &validate_pct(body.get("alert_busy_2g").and_then(|v| v.as_i64()), 80).to_string());
+    state.db.set_setting("alert_cpu", &validate_pct(body.get("alert_cpu").and_then(|v| v.as_i64()), 85).to_string());
+    state.db.set_setting("alert_ram", &validate_pct(body.get("alert_ram").and_then(|v| v.as_i64()), 90).to_string());
+    Json(json!({"ok": true, "storage": storage_res})).into_response()
+}
+
+async fn api_setup_telegram_test(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let tok_in = body.get("telegram_bot_token").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let tok = if tok_in.is_empty() || tok_in.starts_with("••") {
+        state.db.get_telegram_token()
+    } else {
+        tok_in.to_string()
+    };
+    let cid = body.get("telegram_chat_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let brand = state.db.get_setting("brand_network_name", "مركز مراقبة الشبكة");
+    let ts = state.now_str();
+    let text = format!("✅ تم ربط تنبيهات {} بنجاح! (Rust Appliance)\n🕒 {}", brand, ts);
+    let res = tokio::task::spawn_blocking(move || telegram::send_raw(&tok, &cid, &text)).await;
+    match res {
+        Ok(Ok(())) => Json(json!({"ok": true, "message": "تم إرسال الرسالة التجريبية إلى تليجرام بنجاح ✓"})).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, &e),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "خطأ داخلي"),
+    }
+}
+
+async fn api_setup_finish(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    if !state.admin_has_pw() {
+        return json_err(StatusCode::BAD_REQUEST, "يرجى إنشاء كلمة مرور لمدير الشبكة أولاً");
+    }
+    state.db.set_setting("setup_completed", "1");
+    if body.get("reset_baseline").and_then(|v| v.as_bool()) == Some(true) {
+        state.db.reset_telemetry_baseline();
+    }
+    state.poll_notify.notify_one();
+    Json(json!({"ok": true, "redirect": "/"})).into_response()
+}
+
+async fn api_setup_restore_stub(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    json_err(StatusCode::NOT_IMPLEMENTED, "استعادة النسخ المضغوطة ستُضاف في المرحلة 2 (يمكنك نسخ fleet.db مباشرة أثناء المختبر)")
+}
+
+// ===================== CORE PANEL & NOC APIs =====================
+
+async fn api_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+    let j = state.job.lock().unwrap();
+    let logs = if is_root(&sess) { j.logs.clone() } else { j.clean_logs.clone() };
+    Json(json!({
+        "ok": true,
+        "job": {
+            "running": j.running,
+            "kind": j.kind,
+            "mode": j.mode,
+            "total": j.total,
+            "done": j.done,
+            "current_ip": j.current_ip,
+            "started_at": j.started_at,
+            "finished_at": j.finished_at,
+            "logs": logs,
+            "clean_logs": j.clean_logs,
+            "wizard_items": j.wizard_items
+        },
+        "plan_meta": {"has_plan": false, "rules_count": 0, "created_at": ""}
+    }))
+    .into_response()
+}
+
+async fn api_job_stop(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    state.stop_flag.store(true, Ordering::SeqCst);
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn api_devices(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let devs: Vec<Value> = state
+        .db
+        .list_devices()
+        .into_iter()
+        .filter(|d| d.status != "empty")
+        .map(|d| serde_json::to_value(d).unwrap_or_default())
+        .collect();
+    let payload = json!({"ok": true, "devices": devs, "groups": []});
+    Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
+}
+
+async fn api_device_detail(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(ip): Path<String>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+    match state.db.get_device(&ip) {
+        Some(d) => {
+            let payload = json!({"ok": true, "device": d, "audit": Value::Null});
+            Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
+        }
+        None => json_err(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+async fn api_scan_start(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let custom = body.get("custom_ips").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let inputs: Vec<String> = if !custom.is_empty() {
+        custom.split(|c: char| c.is_whitespace() || c == ',' || c == ';').map(|s| s.to_string()).collect()
+    } else {
+        let sub = body.get("subnet").and_then(|v| v.as_str()).unwrap_or(&state.cfg.default_subnet).trim().trim_end_matches('.');
+        let s = body.get("start_ip").and_then(|v| v.as_i64()).unwrap_or(2).clamp(1, 254);
+        let e = body.get("end_ip").and_then(|v| v.as_i64()).unwrap_or(115).clamp(1, 254);
+        vec![format!("{}.{}-{}", sub, s, e)]
+    };
+    let mut excl = HashSet::new();
+    for r in state.db.get_lb_routers(false) { excl.insert(r.ip); }
+    match expand_targets(&inputs, &excl) {
+        Ok(targets) if !targets.is_empty() => match spawn_discovery_job(state, targets.clone(), "discovery", "discovery") {
+            Ok(()) => Json(json!({"ok": true, "message": "started", "count": targets.len()})).into_response(),
+            Err(e) => json_err(StatusCode::CONFLICT, &e),
+        },
+        Ok(_) => json_err(StatusCode::BAD_REQUEST, "يرجى تحديد نطاق آيبيهات صحيح"),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn api_settings_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let pm = state.poll_meta.lock().unwrap();
+    let mut out = json!({
+        "target_country": state.db.get_setting("target_country", config::DEFAULT_COUNTRY),
+        "snmp_interval": pm.interval,
+        "snmp_retention_days": state.db.get_setting("snmp_retention_days", "90").parse::<i64>().unwrap_or(90),
+    });
+    if is_root(&sess) {
+        out.as_object_mut().unwrap().insert("snmp_community".to_string(), json!(state.monitor_key()));
+    }
+    Json(json!({"ok": true, "settings": out})).into_response()
+}
+
+async fn api_settings_post(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if let Some(cc) = body.get("target_country").and_then(|v| v.as_str()) {
+        state.db.set_setting("target_country", &cc.trim().to_uppercase());
+    }
+    if let Some(iv) = body.get("snmp_interval").and_then(|v| v.as_i64()) {
+        if !(20..=600).contains(&iv) {
+            return json_err(StatusCode::BAD_REQUEST, "فاصل المراقبة يجب أن يكون بين 20 و 600 ثانية");
+        }
+        state.db.set_setting("snmp_interval", &iv.to_string());
+        state.poll_meta.lock().unwrap().interval = iv as u64;
+    }
+    if let Some(ret) = body.get("snmp_retention_days").and_then(|v| v.as_i64()) {
+        if (7..=365).contains(&ret) {
+            state.db.set_setting("snmp_retention_days", &ret.to_string());
+        }
+    }
+    if is_root(&sess) {
+        if let Some(comm) = body.get("snmp_community").and_then(|v| v.as_str()) {
+            let clean: String = comm.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect();
+            if !clean.is_empty() {
+                state.db.set_setting("snmp_community", &clean);
+            }
+        }
+    }
+    api_settings_get(State(state), headers).await
+}
+
+async fn api_noc_live(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    Json(build_noc_payload(&state, is_root(&sess))).into_response()
+}
+
+async fn api_noc_device(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(ip): Path<String>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+    let dev = state.db.get_device(&ip);
+    let states = state.db.get_snmp_state_map();
+    let st = states.get(&ip).map(|(ts, on, streak, ds, note, smp)| {
+        json!({"last_ts": ts, "online": on, "fail_streak": streak, "down_since": ds, "last_note": note, "last_sample": smp})
+    }).unwrap_or_else(|| json!({}));
+    let payload = json!({
+        "ok": true,
+        "ip": ip,
+        "hostname": dev.as_ref().map(|d| d.hostname.as_str()).unwrap_or(&ip),
+        "custom_name": dev.as_ref().map(|d| d.custom_name.as_str()).unwrap_or(""),
+        "model_group": dev.as_ref().map(|d| d.model_group.as_str()).unwrap_or(""),
+        "fw_subgroup": dev.as_ref().map(|d| d.fw_subgroup.as_str()).unwrap_or(""),
+        "state": st,
+        "samples": state.db.recent_snmp_samples_for_ip(&ip, 25),
+        "events": state.db.list_snmp_events(25, Some(&ip)),
+        "mikrotik_ap": {}
+    });
+    Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
+}
+
+async fn api_noc_rename(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(ip): Path<String>, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+    let saved = state.db.set_device_custom_name(&ip, body.get("custom_name").and_then(|v| v.as_str()).unwrap_or(""));
+    Json(json!({"ok": true, "ip": ip, "custom_name": saved})).into_response()
+}
+
+async fn api_noc_poll_now(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    state.poll_notify.notify_one();
+    let pm = state.poll_meta.lock().unwrap();
+    Json(json!({"ok": true, "meta": {"enabled": pm.enabled, "interval": pm.interval, "polling": pm.polling}})).into_response()
+}
+
+async fn api_noc_control(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if let Some(en) = body.get("enabled").and_then(|v| v.as_bool()) {
+        state.poll_meta.lock().unwrap().enabled = en;
+    }
+    if let Some(iv_val) = body.get("interval") {
+        let Some(iv) = iv_val.as_i64() else {
+            return json_err(StatusCode::BAD_REQUEST, "قيمة الفاصل الزمني غير صالحة");
+        };
+        if !(20..=600).contains(&iv) {
+            return json_err(StatusCode::BAD_REQUEST, "قيمة الفاصل الزمني يجب أن تكون بين 20 و 600 ثانية");
+        }
+        state.poll_meta.lock().unwrap().interval = iv as u64;
+        state.db.set_setting("snmp_interval", &iv.to_string());
+    }
+    let pm = state.poll_meta.lock().unwrap();
+    Json(json!({"ok": true, "meta": {"enabled": pm.enabled, "interval": pm.interval, "polling": pm.polling}})).into_response()
+}
+
+async fn api_mt_settings_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let raw = state.db.get_setting("mikrotik_settings", "{}");
+    let mut cfg: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({"enabled": false}));
+    if let Some(o) = cfg.as_object_mut() {
+        o.insert("api_pass".to_string(), json!(""));
+        o.insert("lb_routers".to_string(), json!(state.db.get_lb_routers(false)));
+    }
+    Json(json!({"ok": true, "settings": cfg})).into_response()
+}
+
+async fn api_mt_settings_post(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    api_setup_mt_save(State(state), headers, Json(body)).await
+}
+
+async fn api_mt_reconciliation(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let today = today_date_tz(&state.tz());
+    let start = q.get("start").cloned().unwrap_or_else(|| format!("{} 00:00:00", today));
+    let end = q.get("end").cloned().unwrap_or_else(|| format!("{} 23:59:59", today));
+    Json(json!({"ok": true, "report": state.db.mikrotik_period_summary(&start, &end)})).into_response()
+}
+
+async fn api_reports(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let reps = state.db.list_reports(100);
+    Json(json!({"ok": true, "reports": reps, "backups": []})).into_response()
+}
+
+async fn api_reports_full_fleet(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let payload = build_noc_payload(&state, is_root(&sess));
+    let kpi = payload.get("kpi").cloned().unwrap_or_else(|| json!({}));
+    let ts = state.now_str();
+    let total = kpi.get("total").and_then(|v| v.as_i64()).unwrap_or(0);
+    let on = kpi.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
+    let off = kpi.get("offline").and_then(|v| v.as_i64()).unwrap_or(0);
+    let title = format!("تقرير حالة الأسطول ({} جهاز) — {}", total, ts);
+    let rid = state.db.add_report(&ts, &title, total, on, 0, off, "fleet_full");
+    Json(json!({"ok": true, "report": {"id": rid, "title": title, "created_at": ts}})).into_response()
+}
+
+async fn page_report_preview(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) { return Redirect::to("/login").into_response(); }
+    let root = is_root(&sess);
+    let payload = build_noc_payload(&state, root);
+    let devs = payload.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let brand = state.db.get_setting("brand_network_name", "");
+    Html(reports::build_fleet_html(&brand, &state.now_str(), &devs, root)).into_response()
+}
+
+async fn page_export_json(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let payload = build_noc_payload(&state, is_root(&sess));
+    ([(header::CONTENT_TYPE, "application/json; charset=utf-8")], serde_json::to_string_pretty(&payload).unwrap_or_default()).into_response()
+}
+
+async fn page_manual_customer(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) { return Redirect::to("/login").into_response(); }
+    let brand = state.db.get_setting("brand_network_name", "");
+    Html(reports::build_customer_guide_html(&brand, &state.now_str())).into_response()
+}
+
+async fn page_manual_engineer(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_root(&sess) { return (StatusCode::FORBIDDEN, "غير مصرح بالوصول").into_response(); }
+    Html(reports::build_engineer_guide_html(&state.now_str())).into_response()
+}
+
+async fn api_remediate_history(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let hist = state.db.list_remediations(50);
+    let out = json!({"ok": true, "history": hist});
+    Json(if is_root(&sess) { out } else { sanitize::sanitize_json(out) }).into_response()
+}
+
+async fn api_remediate_plan(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    Json(json!({"ok": true, "plan": {"wave": "custom", "plans": [], "rules_summary": []}})).into_response()
+}
+
+async fn api_phase2_notice(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    json_err(StatusCode::NOT_IMPLEMENTED, "هذه العملية ستُضاف في المرحلة 2 من نسخة Rust (المرحلة 1 مخصّصة لاختبار المراقبة والمايكروتيك والمعالج على KT-9200TI)")
+}
+
+async fn api_root_watchdog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(json!({"ok": true, "open_sessions": state.db.list_open_temp_ssh(), "patches": [], "platforms": []})).into_response()
+}
+
+async fn api_root_profiles(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(json!({"ok": true, "profiles": state.db.list_captured_profiles(100)})).into_response()
+}
+
+async fn api_snmp_setup_info(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let net = detect_server_net_info();
+    let comm = state.monitor_key();
+    Json(json!({
+        "ok": true,
+        "info": {
+            "server_ip": net.get("ip").and_then(|v| v.as_str()).unwrap_or(""),
+            "snmp_port": "161 / UDP",
+            "snmp_version": "SNMP v2c (Read-Only)",
+            "community": comm,
+            "poll_interval_sec": state.poll_meta.lock().unwrap().interval,
+            "alqanas_oid": SNMP_ALQANAS_OID,
+            "sysuptime_oid": SNMP_SYSUPTIME_OID,
+            "standard_oids": [],
+            "uci_snmpd_snippet": format!("# community: {}", comm),
+            "stats_install_cmd": "# Phase 2",
+            "test_cmd": format!("snmpget -v2c -c {} <AP_IP> {}", comm, SNMP_ALQANAS_OID)
+        }
+    }))
+    .into_response()
+}
+
+async fn api_download_backup(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(filename): Path<String>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let safe = PathBuf::from(&filename).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    if !is_root(&sess) && !state.db.is_baseline_backup(&safe) {
+        return json_err(StatusCode::FORBIDDEN, "يُسمح لمدير الشبكة بتنزيل النسخة الاحتياطية الأولية فقط");
+    }
+    json_err(StatusCode::NOT_FOUND, "النسخة غير موجودة في بيئة المختبر")
+}
+
+#[tokio::main]
+async fn main() {
+    let cfg = AppConfig::load();
+    let db = Db::open(&cfg).expect("Failed to open SQLite database");
+
+    let mut jinja = Environment::new();
+    jinja.add_template("login.html", TPL_LOGIN).expect("login.html");
+    jinja.add_template("setup.html", TPL_SETUP).expect("setup.html");
+    jinja.add_template("index.html", TPL_INDEX).expect("index.html");
+    jinja.add_template("noc.html", TPL_NOC).expect("noc.html");
+    jinja.add_template("_wizard_modal.html", TPL_WIZARD_MODAL).expect("_wizard_modal.html");
+
+    let init_interval = db
+        .get_setting("snmp_interval", &cfg.default_poll_interval.to_string())
+        .parse::<u64>()
+        .unwrap_or(cfg.default_poll_interval)
+        .clamp(20, 600);
+
+    let state = Arc::new(AppState {
+        cfg: cfg.clone(),
+        db,
+        jinja,
+        started_at: Instant::now(),
+        login_fails: Mutex::new(HashMap::new()),
+        job: Mutex::new(JobState::default()),
+        stop_flag: AtomicBool::new(false),
+        poll_meta: Mutex::new(PollMeta {
+            enabled: true,
+            interval: init_interval,
+            polling: false,
+            poll_done: 0,
+            poll_total: 0,
+            last_poll_ts: String::new(),
+            last_duration_ms: 0,
+            mt_payload: json!({"enabled": false, "waiting": true}),
+        }),
+        poll_notify: Notify::new(),
+    });
+
+    if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
+        tokio::spawn(bg_poller_loop(state.clone()));
+    }
+
+    let app = Router::new()
+        .route("/login", get(page_login).post(page_login_post))
+        .route("/logout", get(page_logout))
+        .route("/setup", get(page_setup))
+        .route("/", get(page_index))
+        .route("/dashboard", get(page_index))
+        .route("/noc", get(page_noc))
+        .route("/static/alqanas-theme.css", get(serve_css))
+        .route("/static/alqanas-theme.js", get(serve_js))
+        .route("/uploads/:filename", get(serve_upload))
+        .route("/api/health", get(api_health))
+        .route("/api/setup/state", get(api_setup_state))
+        .route("/api/setup/brand", post(api_setup_brand))
+        .route("/api/setup/restore", post(api_setup_restore_stub))
+        .route("/api/setup/admin", post(api_setup_admin))
+        .route("/api/setup/mikrotik/prep", post(api_setup_mt_prep))
+        .route("/api/setup/mikrotik/monitoring_script", post(api_setup_mt_mon_script))
+        .route("/api/setup/mikrotik/verify_and_locate", post(api_setup_mt_verify))
+        .route("/api/setup/mikrotik/save", post(api_setup_mt_save))
+        .route("/api/setup/aps/discover", post(api_setup_aps_discover))
+        .route("/api/setup/storage_alerts", post(api_setup_storage_alerts))
+        .route("/api/setup/telegram_test", post(api_setup_telegram_test))
+        .route("/api/setup/finish", post(api_setup_finish))
+        .route("/api/status", get(api_status))
+        .route("/api/job/stop", post(api_job_stop))
+        .route("/api/devices", get(api_devices))
+        .route("/api/device/:ip", get(api_device_detail))
+        .route("/api/scan/start", post(api_scan_start))
+        .route("/api/provision/start", post(api_phase2_notice))
+        .route("/api/audit/start", post(api_phase2_notice))
+        .route("/api/remediate/preview", post(api_phase2_notice))
+        .route("/api/remediate/apply", post(api_phase2_notice))
+        .route("/api/remediate/rollback", post(api_phase2_notice))
+        .route("/api/remediate/plan", get(api_remediate_plan))
+        .route("/api/remediate/history", get(api_remediate_history))
+        .route("/api/settings", get(api_settings_get).post(api_settings_post))
+        .route("/api/noc/live", get(api_noc_live))
+        .route("/api/noc/device/:ip", get(api_noc_device))
+        .route("/api/noc/device/:ip/rename", post(api_noc_rename))
+        .route("/api/noc/device/:ip/fix_preview", post(api_phase2_notice))
+        .route("/api/noc/device/:ip/fix_apply", post(api_phase2_notice))
+        .route("/api/noc/device/:ip/fix_rollback", post(api_phase2_notice))
+        .route("/api/noc/poll_now", post(api_noc_poll_now))
+        .route("/api/noc/control", post(api_noc_control))
+        .route("/noc/report/preview", get(page_report_preview))
+        .route("/noc/report/pdf", get(page_report_preview))
+        .route("/api/mikrotik/settings", get(api_mt_settings_get).post(api_mt_settings_post))
+        .route("/api/mikrotik/reconciliation", get(api_mt_reconciliation))
+        .route("/api/reports", get(api_reports))
+        .route("/api/reports/full_fleet", post(api_reports_full_fleet))
+        .route("/reports/preview/:id", get(page_report_preview))
+        .route("/reports/pdf/:id", get(page_report_preview))
+        .route("/export/fleet.html", get(page_report_preview))
+        .route("/export/fleet.pdf", get(page_report_preview))
+        .route("/export/fleet.json", get(page_export_json))
+        .route("/export/promo.pdf", get(page_report_preview))
+        .route("/manual/preview", get(page_manual_customer))
+        .route("/manual/pdf", get(page_manual_customer))
+        .route("/manual/engineer/preview", get(page_manual_engineer))
+        .route("/manual/engineer/pdf", get(page_manual_engineer))
+        .route("/download/backup/:filename", get(api_download_backup))
+        .route("/api/root/watchdog", get(api_root_watchdog))
+        .route("/api/root/profiles", get(api_root_profiles))
+        .route("/api/snmp/setup_info", get(api_snmp_setup_info))
+        .layer(middleware::from_fn(security_headers_mw))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .with_state(state);
+
+    let bind_addr = format!("{}:{}", cfg.host, cfg.port);
+    let listener = tokio::net::TcpListener::bind(&bind_addr)
+        .await
+        .expect("Failed to bind port");
+    println!(
+        "ALQANAS Rust Lab MVP v{} ({}) listening on http://{} [storage={} db={}]",
+        APP_VERSION,
+        std::env::consts::ARCH,
+        bind_addr,
+        cfg.storage_mode,
+        cfg.db_path.display()
+    );
+    axum::serve(listener, app).await.expect("Server error");
+}
