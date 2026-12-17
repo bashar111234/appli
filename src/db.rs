@@ -26,9 +26,25 @@ pub struct DeviceRow {
     pub model_group: String,
     pub fw_subgroup: String,
     pub is_switch: i64,
+    pub has_dropbear: i64,
     pub has_snmpd: i64,
     pub has_stats: i64,
+    pub can_backup: i64,
+    pub can_upload: i64,
     pub ssh_open: i64,
+    pub was_ssh_open: i64,
+    pub patch_name: String,
+    pub patch_file: String,
+    pub patch_exists: i64,
+    pub family: String,
+    pub distribution: String,
+    pub fw_version: String,
+    pub target: String,
+    pub strategy_used: String,
+    pub auth_status: String,
+    pub http_info: String,
+    pub tplink_compliant: Option<i64>,
+    pub tplink_compliance_note: String,
     pub snmp_raw: String,
     pub health: String,
     pub last_note: String,
@@ -492,10 +508,14 @@ impl Db {
             "SELECT ip, COALESCE(status,''), COALESCE(hostname,''), COALESCE(custom_name,''),
                     COALESCE(model,''), COALESCE(board_name,''), COALESCE(kernel,''),
                     COALESCE(release_desc,''), COALESCE(model_group,''), COALESCE(fw_subgroup,''),
-                    COALESCE(is_switch,0), COALESCE(has_snmpd,0), COALESCE(has_stats,0),
-                    COALESCE(ssh_open,0), COALESCE(snmp_raw,''), COALESCE(health,''),
-                    COALESCE(last_note,''), COALESCE(last_seen,''), COALESCE(last_audit_json,''),
-                    ping_ms, overlay_free_kb
+                    COALESCE(is_switch,0), COALESCE(has_dropbear,0), COALESCE(has_snmpd,0), COALESCE(has_stats,0),
+                    COALESCE(can_backup,0), COALESCE(can_upload,0), COALESCE(ssh_open,0), COALESCE(was_ssh_open,0),
+                    COALESCE(patch_name,''), COALESCE(patch_file,''), COALESCE(patch_exists,0),
+                    COALESCE(family,''), COALESCE(distribution,''), COALESCE(fw_version,''), COALESCE(target,''),
+                    COALESCE(strategy_used,''), COALESCE(auth_status,''), COALESCE(http_info,''),
+                    tplink_compliant, COALESCE(tplink_compliance_note,''),
+                    COALESCE(snmp_raw,''), COALESCE(health,''), COALESCE(last_note,''),
+                    COALESCE(last_seen,''), COALESCE(last_audit_json,''), ping_ms, overlay_free_kb
              FROM devices ORDER BY ip ASC",
         ) {
             Ok(s) => s,
@@ -515,16 +535,32 @@ impl Db {
                     model_group: r.get(8)?,
                     fw_subgroup: r.get(9)?,
                     is_switch: r.get(10)?,
-                    has_snmpd: r.get(11)?,
-                    has_stats: r.get(12)?,
-                    ssh_open: r.get(13)?,
-                    snmp_raw: r.get(14)?,
-                    health: r.get(15)?,
-                    last_note: r.get(16)?,
-                    last_seen: r.get(17)?,
-                    last_audit_json: r.get(18)?,
-                    ping_ms: r.get(19)?,
-                    overlay_free_kb: r.get(20)?,
+                    has_dropbear: r.get(11)?,
+                    has_snmpd: r.get(12)?,
+                    has_stats: r.get(13)?,
+                    can_backup: r.get(14)?,
+                    can_upload: r.get(15)?,
+                    ssh_open: r.get(16)?,
+                    was_ssh_open: r.get(17)?,
+                    patch_name: r.get(18)?,
+                    patch_file: r.get(19)?,
+                    patch_exists: r.get(20)?,
+                    family: r.get(21)?,
+                    distribution: r.get(22)?,
+                    fw_version: r.get(23)?,
+                    target: r.get(24)?,
+                    strategy_used: r.get(25)?,
+                    auth_status: r.get(26)?,
+                    http_info: r.get(27)?,
+                    tplink_compliant: r.get(28)?,
+                    tplink_compliance_note: r.get(29)?,
+                    snmp_raw: r.get(30)?,
+                    health: r.get(31)?,
+                    last_note: r.get(32)?,
+                    last_seen: r.get(33)?,
+                    last_audit_json: r.get(34)?,
+                    ping_ms: r.get(35)?,
+                    overlay_free_kb: r.get(36)?,
                     mac: String::new(),
                 })
             })
@@ -532,6 +568,84 @@ impl Db {
         match rows {
             Some(iter) => iter.flatten().collect(),
             None => Vec::new(),
+        }
+    }
+
+    pub fn upsert_device_map(&self, ip: &str, fields: &serde_json::Map<String, Value>, ts: &str) {
+        const ALLOWED: &[&str] = &[
+            "status", "hostname", "model", "board_name", "kernel", "release_desc",
+            "patch_name", "patch_exists", "has_dropbear", "has_snmpd", "has_stats",
+            "can_backup", "can_upload", "ssh_open", "http_info", "auth_status",
+            "snmp_raw", "health", "last_note", "last_seen", "last_audit_json",
+            "model_group", "fw_subgroup", "is_switch", "ping_ms", "family",
+            "patch_file", "distribution", "fw_version", "target", "overlay_free_kb",
+            "strategy_used", "tplink_compliant", "tplink_compliance_note", "was_ssh_open",
+        ];
+        let mut cols = Vec::<String>::new();
+        let mut vals = Vec::<rusqlite::types::Value>::new();
+        for (k, v) in fields {
+            if k == "ip" || !ALLOWED.contains(&k.as_str()) {
+                continue;
+            }
+            let sv = match v {
+                Value::Null => rusqlite::types::Value::Null,
+                Value::Bool(b) => rusqlite::types::Value::Integer(if *b { 1 } else { 0 }),
+                Value::Number(n) => {
+                    if let Some(i) = n.as_i64() {
+                        rusqlite::types::Value::Integer(i)
+                    } else if let Some(f) = n.as_f64() {
+                        rusqlite::types::Value::Real(f)
+                    } else {
+                        rusqlite::types::Value::Null
+                    }
+                }
+                Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+                other => rusqlite::types::Value::Text(other.to_string()),
+            };
+            cols.push(k.clone());
+            vals.push(sv);
+        }
+        cols.push("updated_at".to_string());
+        vals.push(rusqlite::types::Value::Text(ts.to_string()));
+        if !cols.iter().any(|c| c == "last_seen") {
+            cols.push("last_seen".to_string());
+            vals.push(rusqlite::types::Value::Text(ts.to_string()));
+        }
+
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn
+            .query_row("SELECT 1 FROM devices WHERE ip=?1", params![ip], |_| Ok(true))
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+
+        if exists {
+            let set_clause = cols
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{}=?{}", c, i + 1))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut all_vals = vals;
+            all_vals.push(rusqlite::types::Value::Text(ip.to_string()));
+            let sql = format!("UPDATE devices SET {} WHERE ip=?{}", set_clause, all_vals.len());
+            let _ = conn.execute(&sql, rusqlite::params_from_iter(all_vals));
+        } else {
+            let mut all_cols = vec!["ip".to_string()];
+            all_cols.extend(cols);
+            let mut all_vals = vec![rusqlite::types::Value::Text(ip.to_string())];
+            all_vals.extend(vals);
+            let placeholders = (1..=all_vals.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "INSERT INTO devices ({}) VALUES ({})",
+                all_cols.join(", "),
+                placeholders
+            );
+            let _ = conn.execute(&sql, rusqlite::params_from_iter(all_vals));
         }
     }
 
@@ -844,6 +958,28 @@ impl Db {
         out
     }
 
+    pub fn add_remediation(
+        &self,
+        ts: &str,
+        ip: &str,
+        wave: &str,
+        status: &str,
+        summary: &str,
+        backup_file: &str,
+        commands: &Value,
+        verify: &Value,
+        rolled_back: i64,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let cmd_s = serde_json::to_string(commands).unwrap_or_else(|_| "[]".to_string());
+        let ver_s = serde_json::to_string(verify).unwrap_or_else(|_| "{}".to_string());
+        let _ = conn.execute(
+            "INSERT INTO remediations (created_at, ip, wave, status, summary, backup_file, commands_json, verify_json, rolled_back)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![ts, ip, wave, status, summary, backup_file, cmd_s, ver_s, rolled_back],
+        );
+    }
+
     pub fn list_remediations(&self, limit: i64) -> Vec<Value> {
         let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
@@ -869,6 +1005,73 @@ impl Db {
         out
     }
 
+    pub fn register_device_backup(
+        &self,
+        device_ip: &str,
+        filename: &str,
+        is_initial_baseline: Option<bool>,
+        source: &str,
+        ts: &str,
+    ) {
+        let fname = Path::new(filename)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if device_ip.trim().is_empty() || fname.is_empty() {
+            return;
+        }
+        let conn = self.conn.lock().unwrap();
+        let flag = match is_initial_baseline {
+            Some(true) => 1i64,
+            Some(false) => 0i64,
+            None => {
+                let has_base: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM device_backups WHERE device_ip=?1 AND is_initial_baseline=1 LIMIT 1",
+                        params![device_ip],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+                if has_base { 0 } else { 1 }
+            }
+        };
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO device_backups (device_ip, filename, is_initial_baseline, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![device_ip, fname, flag, source, ts],
+        );
+    }
+
+    pub fn list_device_backups(&self, is_root_user: bool, limit: i64) -> Vec<Value> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        let sql = if is_root_user {
+            "SELECT id, device_ip, filename, is_initial_baseline, source, created_at
+             FROM device_backups ORDER BY id DESC LIMIT ?1"
+        } else {
+            "SELECT id, device_ip, filename, is_initial_baseline, source, created_at
+             FROM device_backups WHERE is_initial_baseline=1 ORDER BY id DESC LIMIT ?1"
+        };
+        if let Ok(mut stmt) = conn.prepare(sql) {
+            if let Ok(rows) = stmt.query_map(params![limit], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "device_ip": r.get::<_, String>(1)?,
+                    "filename": r.get::<_, String>(2)?,
+                    "is_initial_baseline": r.get::<_, i64>(3)? == 1,
+                    "source": r.get::<_, String>(4)?,
+                    "created_at": r.get::<_, String>(5)?,
+                }))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
     pub fn is_baseline_backup(&self, filename: &str) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -881,11 +1084,62 @@ impl Db {
         .unwrap_or(false)
     }
 
+    pub fn upsert_captured_profile(
+        &self,
+        ip: &str,
+        board_name: &str,
+        model: &str,
+        distribution: &str,
+        fw_version: &str,
+        kernel: &str,
+        target: &str,
+        strategy_used: &str,
+        overlay_free_kb: Option<i64>,
+        dts_info: &Value,
+        ts: &str,
+    ) {
+        let dts_str = serde_json::to_string(dts_info).unwrap_or_else(|_| "{}".to_string());
+        let conn = self.conn.lock().unwrap();
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM captured_profiles WHERE ip=?1 ORDER BY id DESC LIMIT 1",
+                params![ip],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(id) = existing {
+            let _ = conn.execute(
+                "UPDATE captured_profiles
+                 SET board_name=?1, model=?2, distribution=?3, fw_version=?4, kernel=?5,
+                     target=?6, strategy_used=?7, overlay_free_kb=?8, dts_info_json=?9, captured_at=?10
+                 WHERE id=?11",
+                params![
+                    board_name, model, distribution, fw_version, kernel,
+                    target, strategy_used, overlay_free_kb, dts_str, ts, id
+                ],
+            );
+        } else {
+            let _ = conn.execute(
+                "INSERT INTO captured_profiles
+                 (ip, board_name, model, distribution, fw_version, kernel, target, strategy_used, overlay_free_kb, dts_info_json, captured_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    ip, board_name, model, distribution, fw_version, kernel,
+                    target, strategy_used, overlay_free_kb, dts_str, ts
+                ],
+            );
+        }
+    }
+
     pub fn list_captured_profiles(&self, limit: i64) -> Vec<Value> {
         let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT id, ip, board_name, model, distribution, fw_version, kernel, overlay_free_kb, captured_at
+            "SELECT id, ip, COALESCE(board_name,''), COALESCE(model,''), COALESCE(distribution,''),
+                    COALESCE(fw_version,''), COALESCE(kernel,''), COALESCE(target,''),
+                    COALESCE(strategy_used,''), overlay_free_kb, captured_at
              FROM captured_profiles ORDER BY id DESC LIMIT ?1",
         ) {
             if let Ok(rows) = stmt.query_map(params![limit], |r| {
@@ -897,8 +1151,10 @@ impl Db {
                     "distribution": r.get::<_, String>(4)?,
                     "fw_version": r.get::<_, String>(5)?,
                     "kernel": r.get::<_, String>(6)?,
-                    "overlay_free_kb": r.get::<_, Option<i64>>(7)?,
-                    "captured_at": r.get::<_, String>(8)?,
+                    "target": r.get::<_, String>(7)?,
+                    "strategy_used": r.get::<_, String>(8)?,
+                    "overlay_free_kb": r.get::<_, Option<i64>>(9)?,
+                    "captured_at": r.get::<_, String>(10)?,
                 }))
             }) {
                 out = rows.flatten().collect();
@@ -907,20 +1163,107 @@ impl Db {
         out
     }
 
+    pub fn get_captured_profile(&self, id: i64) -> Option<Value> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, ip, COALESCE(board_name,''), COALESCE(model,''), COALESCE(distribution,''),
+                    COALESCE(fw_version,''), COALESCE(kernel,''), COALESCE(target,''),
+                    COALESCE(strategy_used,''), overlay_free_kb, COALESCE(dts_info_json,'{}'), captured_at
+             FROM captured_profiles WHERE id=?1",
+            params![id],
+            |r| {
+                let dts_str: String = r.get(10)?;
+                let dts: Value = serde_json::from_str(&dts_str).unwrap_or_else(|_| serde_json::json!({}));
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "ip": r.get::<_, String>(1)?,
+                    "board_name": r.get::<_, String>(2)?,
+                    "model": r.get::<_, String>(3)?,
+                    "distribution": r.get::<_, String>(4)?,
+                    "fw_version": r.get::<_, String>(5)?,
+                    "kernel": r.get::<_, String>(6)?,
+                    "target": r.get::<_, String>(7)?,
+                    "strategy_used": r.get::<_, String>(8)?,
+                    "overlay_free_kb": r.get::<_, Option<i64>>(9)?,
+                    "dts_info": dts,
+                    "captured_at": r.get::<_, String>(11)?,
+                }))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn record_temp_ssh(
+        &self,
+        ip: &str,
+        opened_by_us: bool,
+        strategy_used: &str,
+        mode: &str,
+        backup_file: &str,
+        opened_at: &str,
+        expires_at: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO temp_ssh_sessions (ip, opened_by_us, strategy_used, mode, backup_file, opened_at, expires_at, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open')
+             ON CONFLICT(ip) DO UPDATE SET
+               opened_by_us=excluded.opened_by_us,
+               strategy_used=excluded.strategy_used,
+               mode=excluded.mode,
+               backup_file=excluded.backup_file,
+               opened_at=excluded.opened_at,
+               expires_at=excluded.expires_at,
+               status='open'",
+            params![ip, if opened_by_us { 1 } else { 0 }, strategy_used, mode, backup_file, opened_at, expires_at],
+        );
+    }
+
+    pub fn mark_temp_ssh_closed(&self, ip: &str, status: &str) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "UPDATE temp_ssh_sessions SET status=?1 WHERE ip=?2",
+            params![status, ip],
+        );
+    }
+
     pub fn list_open_temp_ssh(&self) -> Vec<Value> {
         let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT ip, strategy_used, mode, expires_at, status FROM temp_ssh_sessions WHERE status='open'",
+            "SELECT ip, opened_by_us, strategy_used, mode, backup_file, opened_at, expires_at, status
+             FROM temp_ssh_sessions WHERE status='open' ORDER BY opened_at DESC",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| {
                 Ok(serde_json::json!({
                     "ip": r.get::<_, String>(0)?,
-                    "strategy_used": r.get::<_, String>(1)?,
-                    "mode": r.get::<_, String>(2)?,
-                    "expires_at": r.get::<_, String>(3)?,
-                    "status": r.get::<_, String>(4)?,
+                    "opened_by_us": r.get::<_, i64>(1)? == 1,
+                    "strategy_used": r.get::<_, String>(2)?,
+                    "mode": r.get::<_, String>(3)?,
+                    "backup_file": r.get::<_, String>(4)?,
+                    "opened_at": r.get::<_, String>(5)?,
+                    "expires_at": r.get::<_, String>(6)?,
+                    "status": r.get::<_, String>(7)?,
                 }))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    pub fn list_expired_open_temp_ssh(&self, now_ts: &str) -> Vec<(String, String, String)> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ip, COALESCE(strategy_used,''), COALESCE(mode,'audit_only')
+             FROM temp_ssh_sessions
+             WHERE status='open' AND opened_by_us=1 AND expires_at <= ?1",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![now_ts], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
             }) {
                 out = rows.flatten().collect();
             }

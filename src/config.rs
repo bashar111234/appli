@@ -31,6 +31,9 @@ pub struct AppConfig {
     pub env_file: PathBuf,
     pub db_path: PathBuf,
     pub upload_dir: PathBuf,
+    pub backup_dir: PathBuf,
+    pub patch_dir: PathBuf,
+    pub packs_dir: PathBuf,
     pub storage_ptr: PathBuf,
     pub host: String,
     pub port: u16,
@@ -40,6 +43,8 @@ pub struct AppConfig {
     pub root_pass_plain: String,
     pub rescue_ip: String,
     pub trust_proxy: bool,
+    pub packs_pubkey_hex: String,
+    pub allow_unsigned_packs: bool,
     pub default_subnet: String,
     pub default_start: u32,
     pub default_end: u32,
@@ -123,7 +128,13 @@ impl AppConfig {
         let env_file = base_dir.join(".env");
         let storage_ptr = base_dir.join("storage_path.txt");
         let upload_dir = base_dir.join("uploads");
+        let backup_dir = base_dir.join("backups");
+        let patch_dir = base_dir.join("patches");
+        let packs_dir = base_dir.join("packs");
         let _ = fs::create_dir_all(&upload_dir);
+        let _ = fs::create_dir_all(&backup_dir);
+        let _ = fs::create_dir_all(&patch_dir);
+        let _ = fs::create_dir_all(&packs_dir);
 
         let default_db = base_dir.join("fleet.db");
         let mut storage_mode = "internal".to_string();
@@ -161,6 +172,8 @@ impl AppConfig {
         let root_pass_plain = get("ROOT_PASS").unwrap_or_default();
         let rescue_ip = get("RESCUE_IP").unwrap_or_else(|| RESCUE_IP_DEFAULT.to_string());
         let trust_proxy = get("TRUST_PROXY").map(|v| v.trim() == "1").unwrap_or(false);
+        let packs_pubkey_hex = get("PACKS_PUBKEY_HEX").unwrap_or_default();
+        let allow_unsigned_packs = get("ALLOW_UNSIGNED_PACKS").map(|v| v.trim() == "1").unwrap_or(true);
 
         let default_subnet = get("DEFAULT_SUBNET").unwrap_or_else(|| "10.0.2".to_string());
         let default_start = get("DEFAULT_START").and_then(|v| v.parse().ok()).unwrap_or(2);
@@ -184,6 +197,9 @@ impl AppConfig {
             env_file,
             db_path,
             upload_dir,
+            backup_dir,
+            patch_dir,
+            packs_dir,
             storage_ptr,
             host,
             port,
@@ -193,6 +209,8 @@ impl AppConfig {
             root_pass_plain,
             rescue_ip,
             trust_proxy,
+            packs_pubkey_hex,
+            allow_unsigned_packs,
             default_subnet,
             default_start,
             default_end,
@@ -202,6 +220,55 @@ impl AppConfig {
             storage_mode,
         }
     }
+
+    pub fn resolve_patch_path(&self, filename: &str) -> Option<PathBuf> {
+        let clean = Path::new(filename).file_name()?.to_string_lossy().to_string();
+        if clean.is_empty() {
+            return None;
+        }
+        let candidates = [
+            self.patch_dir.join(&clean),
+            self.base_dir.join(&clean),
+            PathBuf::from("/overlay/alqanas_rs/patches").join(&clean),
+            PathBuf::from("/opt/alqanas_ap/panel/patches").join(&clean),
+            PathBuf::from("/opt/alqanas_ap/patches").join(&clean),
+        ];
+        for p in candidates {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    pub fn list_available_patches(&self) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let dirs = [
+            self.patch_dir.clone(),
+            PathBuf::from("/opt/alqanas_ap/panel/patches"),
+        ];
+        for d in dirs {
+            if let Ok(entries) = fs::read_dir(&d) {
+                for ent in entries.flatten() {
+                    let fname = ent.file_name().to_string_lossy().to_string();
+                    if fname.ends_with(".tar.gz") && ent.path().is_file() {
+                        names.insert(fname);
+                    }
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+}
+
+pub fn shell_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".to_string();
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '@')) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 pub fn hash_password(plain: &str) -> String {

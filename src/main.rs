@@ -1,10 +1,15 @@
 mod config;
 mod db;
 mod mikrotik;
+mod packs;
+mod provision;
+mod remediate;
 mod reports;
 mod sanitize;
 mod snmp;
+mod ssh;
 mod telegram;
+mod ubus;
 
 use axum::{
     body::Body,
@@ -112,6 +117,9 @@ struct AppState {
     stop_flag: AtomicBool,
     poll_meta: Mutex<PollMeta>,
     poll_notify: Notify,
+    last_plan: Mutex<Value>,
+    noc_fix_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    ephem_keys: Mutex<HashMap<String, ssh::EphemeralSshKey>>,
 }
 
 impl AppState {
@@ -129,6 +137,28 @@ impl AppState {
     }
     fn monitor_key(&self) -> String {
         self.db.get_monitor_community(&self.cfg.default_community)
+    }
+    fn known_switch_ips(&self) -> HashSet<String> {
+        self.db
+            .list_devices()
+            .into_iter()
+            .filter(|d| d.is_switch == 1)
+            .map(|d| d.ip)
+            .collect()
+    }
+    fn take_job_logs(&self, mut line: String, is_clean: bool) {
+        let mut j = self.job.lock().unwrap();
+        if j.logs.len() > 800 {
+            j.logs.drain(0..200);
+        }
+        j.logs.push(line.clone());
+        if is_clean {
+            if j.clean_logs.len() > 800 {
+                j.clean_logs.drain(0..200);
+            }
+            line = sanitize::sanitize_text_for_admin(&line);
+            j.clean_logs.push(line);
+        }
     }
 }
 
@@ -562,6 +592,7 @@ async fn run_poll_cycle(state: Arc<AppState>) {
     }
 
     let prev_states = state.db.get_snmp_state_map();
+    let ap_creds = Arc::new(state.db.get_ap_credentials(true));
     let sem = Arc::new(Semaphore::new(state.cfg.snmp_concurrency));
     let mut handles = Vec::new();
 
@@ -570,6 +601,7 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         let st = state.clone();
         let c = comm.clone();
         let ts = tz_now.clone();
+        let creds_arc = ap_creds.clone();
         let prev_entry = prev_states.get(&dev.ip).cloned();
         handles.push(tokio::spawn(async move {
             let _p = permit;
@@ -582,7 +614,16 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             } else {
                 (None, None, 0.0)
             };
-            let sample = snmp::poll_single_ap(&dev.ip, &dev.hostname, &c, prev_rx, prev_tx, elapsed, &ts).await;
+            let mut sample = snmp::poll_single_ap(&dev.ip, &dev.hostname, &c, prev_rx, prev_tx, elapsed, &ts).await;
+            let online_ping = sample.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
+            let snmp_ok = sample.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0);
+            // Fallback live ubus telemetry for X-WRT / unknown OpenWrt without snmpd
+            if online_ping == 1 && snmp_ok == 0 && dev.status != "other_device" {
+                let pms = sample.get("ping_ms").and_then(|v| v.as_f64());
+                if let Some(ub_smp) = ubus::poll_single_ap_ubus(&dev.ip, &dev.hostname, &creds_arc, pms, &ts).await {
+                    sample = ub_smp;
+                }
+            }
             let is_on = sample.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
             let prev_on = prev_entry.as_ref().map(|x| x.1).unwrap_or(is_on);
             let prev_streak = prev_entry.as_ref().map(|x| x.2).unwrap_or(0);
@@ -695,6 +736,24 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         json!({"enabled": false, "waiting": false})
     };
 
+    // Policy A1 Watchdog: auto-close any temporary SSH opened by us after TTL (15m)
+    let utc_now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let expired_ssh = state.db.list_expired_open_temp_ssh(&utc_now);
+    for (eip, strat, md) in expired_ssh {
+        let ek = state.ephem_keys.lock().unwrap().get(&eip).cloned();
+        let mut noop = |_s: &str| {};
+        if provision::close_temporary_ssh(&eip, &ap_creds, &strat, &md, ek.as_ref(), &mut noop)
+            .await
+            .is_ok()
+        {
+            state.db.mark_temp_ssh_closed(&eip, "auto_closed_watchdog");
+            let mut f = serde_json::Map::new();
+            f.insert("ssh_open".into(), json!(0));
+            state.db.upsert_device_map(&eip, &f, &tz_now);
+            state.ephem_keys.lock().unwrap().remove(&eip);
+        }
+    }
+
     let dur = start.elapsed().as_millis() as u64;
     let mut pm = state.poll_meta.lock().unwrap();
     pm.polling = false;
@@ -772,36 +831,49 @@ fn expand_targets(subnets: &[String], excluded: &HashSet<String>) -> Result<Vec<
     Ok(out)
 }
 
-fn spawn_discovery_job(state: Arc<AppState>, targets: Vec<String>, kind: &str, mode: &str) -> Result<(), String> {
-    {
-        let mut j = state.job.lock().unwrap();
-        if j.running {
-            return Err("توجد عملية قيد التنفيذ حالياً — انتظر انتهاءها أو اضغط إيقاف".to_string());
-        }
-        state.stop_flag.store(false, Ordering::SeqCst);
-        let mut items = Vec::new();
-        for ip in &targets {
-            items.push(json!({"ip": ip, "status": "pending", "label": ip, "note": "في الانتظار"}));
-        }
-        *j = JobState {
-            running: true,
-            kind: kind.to_string(),
-            mode: mode.to_string(),
-            total: targets.len(),
-            done: 0,
-            current_ip: String::new(),
-            started_at: state.now_str(),
-            finished_at: String::new(),
-            logs: vec![format!("بدء اكتشاف {} عنوان (SNMPv2c + Ping)...", targets.len())],
-            clean_logs: vec![format!("بدء اكتشاف {} عنوان...", targets.len())],
-            wizard_items: items,
-        };
+fn init_bg_job(state: &Arc<AppState>, kind: &str, mode: &str, targets: &[String], start_msg: &str) -> Result<(), String> {
+    let mut j = state.job.lock().unwrap();
+    if j.running {
+        return Err("توجد عملية قيد التنفيذ حالياً — انتظر انتهاءها أو اضغط إيقاف".to_string());
     }
+    state.stop_flag.store(false, Ordering::SeqCst);
+    let items: Vec<Value> = targets
+        .iter()
+        .map(|ip| json!({"ip": ip, "status": "pending", "label": ip, "note": "في الانتظار"}))
+        .collect();
+    *j = JobState {
+        running: true,
+        kind: kind.to_string(),
+        mode: mode.to_string(),
+        total: targets.len(),
+        done: 0,
+        current_ip: String::new(),
+        started_at: state.now_str(),
+        finished_at: String::new(),
+        logs: vec![start_msg.to_string()],
+        clean_logs: vec![sanitize::sanitize_text_for_admin(start_msg)],
+        wizard_items: items,
+    };
+    Ok(())
+}
+
+fn spawn_discovery_job(state: Arc<AppState>, targets: Vec<String>, kind: &str, mode: &str) -> Result<(), String> {
+    init_bg_job(
+        &state,
+        kind,
+        mode,
+        &targets,
+        &format!("بدء المسح الذكي الشامل (Dry-Run) على {} عنوان...", targets.len()),
+    )?;
 
     tokio::spawn(async move {
         let comm = state.monitor_key();
-        let sem = Arc::new(Semaphore::new(24));
+        let creds = Arc::new(state.db.get_ap_credentials(true));
+        let sem = Arc::new(Semaphore::new(12));
         let mut handles = Vec::new();
+        let found_cnt = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let ok_cnt = Arc::new(std::sync::atomic::AtomicI64::new(0));
+
         for ip in targets {
             if state.stop_flag.load(Ordering::SeqCst) {
                 break;
@@ -809,40 +881,65 @@ fn spawn_discovery_job(state: Arc<AppState>, targets: Vec<String>, kind: &str, m
             let permit = sem.clone().acquire_owned().await.unwrap();
             let st = state.clone();
             let c = comm.clone();
+            let cr = creds.clone();
+            let f_arc = found_cnt.clone();
+            let o_arc = ok_cnt.clone();
             handles.push(tokio::spawn(async move {
                 let _p = permit;
                 if st.stop_flag.load(Ordering::SeqCst) {
                     return;
                 }
                 let ts = st.now_str();
-                let smp = snmp::poll_single_ap(&ip, "", &c, None, None, 0.0, &ts).await;
-                let online = smp.get("online").and_then(|v| v.as_i64()).unwrap_or(0) == 1;
-                let snmp_ok = smp.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0);
-                let hn = smp.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let ping = smp.get("ping_ms").and_then(|v| v.as_f64());
-                let (item_st, note) = if online {
-                    let lbl = if !hn.is_empty() { hn.clone() } else { ip.clone() };
-                    let nt = if snmp_ok == 1 { "متصل ومُراقب ✓" } else { "متصل Ping (بانتظار تفعيل المراقبة)" };
-                    st.db.upsert_device_basic(&ip, if snmp_ok == 1 { "provisioned" } else { "discovered" }, &lbl, "", snmp_ok, ping, nt, &ts);
-                    st.db.save_snmp_sample(&smp, "", 0, 3000);
-                    ("done", nt)
+                let res_opt = provision::inspect_single_ap(&st.cfg, &ip, &cr, &c, 6, Some(&st.stop_flag)).await;
+                let (item_st, label, note, is_found, is_ok) = if let Some(val) = res_opt {
+                    let st_str = val.get("status").and_then(|v| v.as_str()).unwrap_or("empty").to_string();
+                    if st_str != "empty" {
+                        if let Some(obj) = val.as_object() {
+                            st.db.upsert_device_map(&ip, obj, &ts);
+                        }
+                        let hn = val.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let nt = val.get("last_note").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let snmp_ok = if val.get("has_snmpd").and_then(|v| v.as_i64()).unwrap_or(0) == 1 { 1 } else { 0 };
+                        if snmp_ok == 1 {
+                            let smp = snmp::poll_single_ap(&ip, &hn, &c, None, None, 0.0, &ts).await;
+                            st.db.save_snmp_sample(&smp, "", 0, 3000);
+                        }
+                        let lbl = if hn.is_empty() { ip.clone() } else { hn };
+                        (if st_str == "provisioned" || st_str == "ready_to_patch" { "done" } else { "warn" }, lbl, nt, true, snmp_ok == 1)
+                    } else {
+                        ("empty", ip.clone(), "غير متصل".to_string(), false, false)
+                    }
                 } else {
-                    ("empty", "غير متصل")
+                    ("empty", ip.clone(), "متجاوز".to_string(), false, false)
                 };
+
+                if is_found { f_arc.fetch_add(1, Ordering::SeqCst); }
+                if is_ok { o_arc.fetch_add(1, Ordering::SeqCst); }
+
                 let mut j = st.job.lock().unwrap();
                 j.done += 1;
                 j.current_ip = ip.clone();
                 if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(&ip)) {
-                    *it = json!({"ip": ip, "status": item_st, "label": if hn.is_empty() { &ip } else { &hn }, "note": note});
+                    *it = json!({"ip": ip, "status": item_st, "label": label, "note": note});
                 }
-                if online {
-                    j.clean_logs.push(format!("تم اكتشاف {} — {}", ip, note));
-                    j.logs.push(format!("[{}] online snmp_ok={} host={}", ip, snmp_ok, hn));
+                if is_found {
+                    j.logs.push(format!("[{}] {} — {}", ip, item_st, note));
+                    j.clean_logs.push(sanitize::sanitize_text_for_admin(&format!("تم اكتشاف {} — {}", ip, note)));
                 }
             }));
         }
         for h in handles {
             let _ = h.await;
+        }
+        let f_tot = found_cnt.load(Ordering::SeqCst);
+        let o_tot = ok_cnt.load(Ordering::SeqCst);
+        if f_tot > 0 {
+            let ts = state.now_str();
+            state.db.add_report(
+                &ts,
+                &format!("تقرير عملية المسح ({} جهاز مكتشف) — {}", f_tot, ts),
+                f_tot, o_tot, (f_tot - o_tot).max(0), 0, "action_discovery",
+            );
         }
         let mut j = state.job.lock().unwrap();
         j.running = false;
@@ -977,7 +1074,7 @@ async fn page_index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         default_end => state.cfg.default_end,
         default_delay => 0.5,
         target_country => state.db.get_setting("target_country", config::DEFAULT_COUNTRY),
-        patches => Vec::<String>::new(),
+        patches => state.cfg.list_available_patches(),
         app_version => APP_VERSION,
         report_footer => FIXED_REPORT_FOOTER,
     }).unwrap_or_default();
@@ -1512,12 +1609,69 @@ async fn api_setup_finish(State(state): State<Arc<AppState>>, headers: HeaderMap
     Json(json!({"ok": true, "redirect": "/"})).into_response()
 }
 
-async fn api_setup_restore_stub(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn api_setup_restore(State(state): State<Arc<AppState>>, headers: HeaderMap, mut multipart: Multipart) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
     if let Err(e) = require_setup_api(&state, &sess) {
         return e;
     }
-    json_err(StatusCode::NOT_IMPLEMENTED, "استعادة النسخ المضغوطة ستُضاف في المرحلة 2 (يمكنك نسخ fleet.db مباشرة أثناء المختبر)")
+    let mut file_bytes: Vec<u8> = Vec::new();
+    let mut orig_name = String::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Some(fname) = field.file_name().map(|s| s.to_string()) {
+            orig_name = fname;
+        }
+        if let Ok(b) = field.bytes().await {
+            if !b.is_empty() {
+                file_bytes = b.to_vec();
+                break;
+            }
+        }
+    }
+    if file_bytes.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "يرجى اختيار ملف نسخة احتياطية صالح (.db أو .tar.gz)");
+    }
+
+    // Check SQLite magic header directly or extract fleet.db from tar.gz
+    let db_bytes = if file_bytes.starts_with(b"SQLite format 3\0") {
+        file_bytes
+    } else if orig_name.ends_with(".tar.gz") || orig_name.ends_with(".tgz") || file_bytes.starts_with(&[0x1f, 0x8b]) {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let mut extracted = Vec::new();
+        let dec = GzDecoder::new(std::io::Cursor::new(&file_bytes));
+        let mut ar = tar::Archive::new(dec);
+        if let Ok(entries) = ar.entries() {
+            for ent in entries.flatten() {
+                if let Ok(p) = ent.path() {
+                    if p.file_name().and_then(|s| s.to_str()) == Some("fleet.db") {
+                        let mut e = ent;
+                        let _ = e.read_to_end(&mut extracted);
+                        break;
+                    }
+                }
+            }
+        }
+        if !extracted.starts_with(b"SQLite format 3\0") {
+            return json_err(StatusCode::BAD_REQUEST, "الأرشيف لا يحتوي على قاعدة بيانات fleet.db صالحة");
+        }
+        extracted
+    } else {
+        return json_err(StatusCode::BAD_REQUEST, "صيغة ملف غير مدعومة (المقبول .db أو .tar.gz)");
+    };
+
+    let tmp_path = state.cfg.base_dir.join("restore_incoming.db");
+    if let Err(e) = fs::write(&tmp_path, &db_bytes) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل حفظ الملف: {}", e));
+    }
+    let dst = std::path::PathBuf::from(state.db.db_path());
+    if let Err(e) = fs::copy(&tmp_path, &dst) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل استبدال القاعدة: {}", e));
+    }
+    let _ = fs::remove_file(&tmp_path);
+    Json(json!({"ok": true, "message": "تمت استعادة قاعدة البيانات بنجاح — أعد تشغيل الخدمة لتطبيقها بالكامل"})).into_response()
 }
 
 // ===================== CORE PANEL & NOC APIs =====================
@@ -1529,6 +1683,9 @@ async fn api_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
     }
     let j = state.job.lock().unwrap();
     let logs = if is_root(&sess) { j.logs.clone() } else { j.clean_logs.clone() };
+    let lp = state.last_plan.lock().unwrap();
+    let lp_cnt = lp.get("rules_summary").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let lp_ts = lp.get("created_at").and_then(|v| v.as_str()).unwrap_or("").to_string();
     Json(json!({
         "ok": true,
         "job": {
@@ -1544,7 +1701,7 @@ async fn api_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
             "clean_logs": j.clean_logs,
             "wizard_items": j.wizard_items
         },
-        "plan_meta": {"has_plan": false, "rules_count": 0, "created_at": ""}
+        "plan_meta": {"has_plan": lp_cnt > 0, "rules_count": lp_cnt, "created_at": lp_ts}
     }))
     .into_response()
 }
@@ -1577,7 +1734,8 @@ async fn api_device_detail(State(state): State<Arc<AppState>>, headers: HeaderMa
     if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
     match state.db.get_device(&ip) {
         Some(d) => {
-            let payload = json!({"ok": true, "device": d, "audit": Value::Null});
+            let audit: Value = serde_json::from_str(&d.last_audit_json).unwrap_or(Value::Null);
+            let payload = json!({"ok": true, "device": d, "audit": audit});
             Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
         }
         None => json_err(StatusCode::NOT_FOUND, "not found"),
@@ -1755,7 +1913,8 @@ async fn api_reports(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
     let reps = state.db.list_reports(100);
-    Json(json!({"ok": true, "reports": reps, "backups": []})).into_response()
+    let bkps = state.db.list_device_backups(is_root(&sess), 100);
+    Json(json!({"ok": true, "reports": reps, "backups": bkps})).into_response()
 }
 
 async fn api_reports_full_fleet(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1814,25 +1973,735 @@ async fn api_remediate_history(State(state): State<Arc<AppState>>, headers: Head
 async fn api_remediate_plan(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
-    Json(json!({"ok": true, "plan": {"wave": "custom", "plans": [], "rules_summary": []}})).into_response()
+    let snap = state.last_plan.lock().unwrap().clone();
+    Json(json!({"ok": true, "plan": if is_root(&sess) { snap } else { sanitize::sanitize_json(snap) }})).into_response()
 }
 
-async fn api_phase2_notice(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn api_remediate_waves(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
-    json_err(StatusCode::NOT_IMPLEMENTED, "هذه العملية ستُضاف في المرحلة 2 من نسخة Rust (المرحلة 1 مخصّصة لاختبار المراقبة والمايكروتيك والمعالج على KT-9200TI)")
+    let cc = state.db.get_setting("target_country", config::DEFAULT_COUNTRY);
+    if !is_root(&sess) {
+        return Json(json!({"ok": true, "waves": {}, "rules_catalog": {}, "target_country": cc})).into_response();
+    }
+    Json(json!({
+        "ok": true,
+        "waves": {"pilot": [], "wave1": [], "wave2": [], "wave3": []},
+        "rules_catalog": remediate::rule_catalog_json(),
+        "target_country": cc
+    }))
+    .into_response()
+}
+
+async fn api_provision_start(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let mut ips: Vec<String> = body
+        .get("ips")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| validate_ipv4(s)).collect())
+        .unwrap_or_default();
+    if ips.is_empty() {
+        ips = state.db.list_devices().into_iter()
+            .filter(|d| matches!(d.status.as_str(), "ready_to_patch" | "unmatched"))
+            .map(|d| d.ip)
+            .collect();
+    }
+    if ips.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "لا توجد أجهزة OpenWrt جاهزة للتفعيل — حدّد جهازاً أو شغّل المسح أولاً");
+    }
+    let delay = body.get("delay").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.1, 10.0);
+    if let Err(e) = init_bg_job(
+        &state, "provision", "ssh_snmp", &ips,
+        &format!("بدء تفعيل المنفذ والمراقبة (SSH/ubus + Strategy Pack) على {} جهاز...", ips.len()),
+    ) {
+        return json_err(StatusCode::CONFLICT, &e);
+    }
+
+    let st = state.clone();
+    let ips_c = ips.clone();
+    tokio::spawn(async move {
+        let creds = st.db.get_ap_credentials(true);
+        let comm = st.monitor_key();
+        for (idx, ip) in ips_c.iter().enumerate() {
+            if st.stop_flag.load(Ordering::SeqCst) { break; }
+            { st.job.lock().unwrap().current_ip = ip.clone(); }
+            let mut log_fn = |msg: &str| st.take_job_logs(msg.to_string(), true);
+            let (res, ek_opt) = provision::provision_single_ap(
+                &st.cfg, &st.db, ip, &creds, &comm, 8, "ssh_snmp", Some(&st.stop_flag), &mut log_fn,
+            ).await;
+            let ts = st.now_str();
+            let (st_lbl, nt) = match res {
+                Ok(ref v) => {
+                    let opened = v.get("opened_by_us").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let strat = v.get("strategy_used").and_then(|x| x.as_str()).unwrap_or("");
+                    let bkp = v.get("backup_file").and_then(|x| x.as_str()).unwrap_or("");
+                    let snmp_raw = v.get("snmp_raw").and_then(|x| x.as_str()).unwrap_or("");
+                    if let Some(ref ek) = ek_opt {
+                        st.ephem_keys.lock().unwrap().insert(ip.clone(), ek.clone());
+                    }
+                    if opened {
+                        let exp = (chrono::Utc::now() + chrono::Duration::minutes(15)).format("%Y-%m-%d %H:%M:%S").to_string();
+                        let now_utc = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                        st.db.record_temp_ssh(ip, true, strat, "ssh_snmp", bkp, &now_utc, &exp);
+                    }
+                    if let Ok(tree) = provision::capture_hardware_tree(ip, &creds, ek_opt.as_ref(), strat).await {
+                        st.db.upsert_captured_profile(
+                            ip,
+                            tree.get("board_name").and_then(|x| x.as_str()).unwrap_or(""),
+                            tree.get("model").and_then(|x| x.as_str()).unwrap_or(""),
+                            tree.get("distribution").and_then(|x| x.as_str()).unwrap_or(""),
+                            tree.get("fw_version").and_then(|x| x.as_str()).unwrap_or(""),
+                            tree.get("kernel").and_then(|x| x.as_str()).unwrap_or(""),
+                            tree.get("target").and_then(|x| x.as_str()).unwrap_or(""),
+                            strat,
+                            tree.get("overlay_free_kb").and_then(|x| x.as_i64()),
+                            tree.get("dts_info").unwrap_or(&json!({})),
+                            &ts,
+                        );
+                    }
+                    let mut f = serde_json::Map::new();
+                    f.insert("status".into(), json!("provisioned"));
+                    f.insert("ssh_open".into(), json!(1));
+                    f.insert("strategy_used".into(), json!(strat));
+                    if !snmp_raw.is_empty() {
+                        f.insert("has_snmpd".into(), json!(1));
+                        f.insert("has_stats".into(), json!(1));
+                        f.insert("snmp_raw".into(), json!(snmp_raw));
+                    }
+                    let n = format!("تم التفعيل ({}) ✓", strat);
+                    f.insert("last_note".into(), json!(n));
+                    st.db.upsert_device_map(ip, &f, &ts);
+                    ("done", n)
+                }
+                Err(ref e) => {
+                    st.take_job_logs(format!("[{}] فشل التفعيل: {}", ip, e), true);
+                    ("error", e.clone())
+                }
+            };
+            let mut j = st.job.lock().unwrap();
+            j.done = idx + 1;
+            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                *it = json!({"ip": ip, "status": st_lbl, "label": ip, "note": nt});
+            }
+            drop(j);
+            if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
+        }
+        let mut j = st.job.lock().unwrap();
+        j.running = false;
+        j.current_ip.clear();
+        j.finished_at = st.now_str();
+        j.clean_logs.push("انتهى التفعيل ✓".into());
+        st.poll_notify.notify_one();
+    });
+    Json(json!({"ok": true, "message": "started", "count": ips.len()})).into_response()
+}
+
+async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let mut ips: Vec<String> = body
+        .get("ips")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| validate_ipv4(s)).collect())
+        .unwrap_or_default();
+    if ips.is_empty() {
+        let custom = body.get("custom_ips").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !custom.is_empty() {
+            let inp: Vec<String> = custom.split(|c: char| c.is_whitespace() || c == ',' || c == ';').map(|s| s.to_string()).collect();
+            if let Ok(exp) = expand_targets(&inp, &HashSet::new()) { ips = exp; }
+        }
+    }
+    if ips.is_empty() {
+        ips = state.db.list_devices().into_iter()
+            .filter(|d| d.ssh_open == 1 || matches!(d.status.as_str(), "provisioned" | "ready_to_patch" | "unmatched"))
+            .map(|d| d.ip)
+            .collect();
+    }
+    if ips.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "لا توجد أجهزة OpenWrt/SSH للفحص — حدّد جهازاً أو شغّل المسح أولاً");
+    }
+    let do_scan = body.get("do_scan").and_then(|v| v.as_bool()).unwrap_or(false);
+    let inc_reboot = body.get("include_reboot_checks").and_then(|v| v.as_bool()).unwrap_or(false);
+    let delay = body.get("delay").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.1, 10.0);
+
+    if let Err(e) = init_bg_job(
+        &state, "audit", if do_scan { "deep_rf" } else { "safe_audit" }, &ips,
+        &format!("بدء الفحص الشامل واستخراج شجرة العتاد على {} جهاز...", ips.len()),
+    ) {
+        return json_err(StatusCode::CONFLICT, &e);
+    }
+
+    let st = state.clone();
+    let ips_c = ips.clone();
+    tokio::spawn(async move {
+        let creds = st.db.get_ap_credentials(true);
+        let comm = st.monitor_key();
+        let sw_ips = st.known_switch_ips();
+        let (mut ok_cnt, mut warn_cnt, mut crit_cnt) = (0i64, 0i64, 0i64);
+
+        for (idx, ip) in ips_c.iter().enumerate() {
+            if st.stop_flag.load(Ordering::SeqCst) { break; }
+            { st.job.lock().unwrap().current_ip = ip.clone(); }
+            let mut log_fn = |msg: &str| st.take_job_logs(msg.to_string(), true);
+
+            // Auto-unlock SSH temporarily if closed (Waterfall + Universal Ephemeral Key)
+            let mut opened_temp = false;
+            let mut temp_strat = String::new();
+            let mut ek_opt = st.ephem_keys.lock().unwrap().get(ip).cloned();
+            if ubus::check_ssh_banner(ip, 2500, 1).await.is_empty() {
+                let (pres, p_ek) = provision::provision_single_ap(
+                    &st.cfg, &st.db, ip, &creds, &comm, 6, "ssh_only", Some(&st.stop_flag), &mut log_fn,
+                ).await;
+                if let Ok(pv) = pres {
+                    opened_temp = pv.get("opened_by_us").and_then(|x| x.as_bool()).unwrap_or(false);
+                    temp_strat = pv.get("strategy_used").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if let Some(ek) = p_ek {
+                        st.ephem_keys.lock().unwrap().insert(ip.clone(), ek.clone());
+                        ek_opt = Some(ek);
+                    }
+                    if opened_temp {
+                        let exp = (chrono::Utc::now() + chrono::Duration::minutes(15)).format("%Y-%m-%d %H:%M:%S").to_string();
+                        let now_utc = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                        st.db.record_temp_ssh(ip, true, &temp_strat, "audit_only", "", &now_utc, &exp);
+                    }
+                }
+            }
+
+            let ts = st.now_str();
+            let audit_res = provision::ssh_deep_audit(
+                ip, &creds, &comm, ek_opt.as_ref(), do_scan, inc_reboot, 8, &sw_ips, Some(&st.stop_flag), &mut log_fn,
+            ).await;
+
+            // Capture hardware tree into root archive while SSH is accessible
+            if let Ok(tree) = provision::capture_hardware_tree(ip, &creds, ek_opt.as_ref(), &temp_strat).await {
+                st.db.upsert_captured_profile(
+                    ip,
+                    tree.get("board_name").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("model").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("distribution").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("fw_version").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("kernel").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("target").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("strategy_used").and_then(|x| x.as_str()).unwrap_or(""),
+                    tree.get("overlay_free_kb").and_then(|x| x.as_i64()),
+                    tree.get("dts_info").unwrap_or(&json!({})),
+                    &ts,
+                );
+            }
+
+            if opened_temp {
+                let _ = provision::close_temporary_ssh(ip, &creds, &temp_strat, "audit_only", ek_opt.as_ref(), &mut log_fn).await;
+                st.db.mark_temp_ssh_closed(ip, "closed");
+                st.ephem_keys.lock().unwrap().remove(ip);
+            }
+
+            let (st_lbl, note) = match audit_res {
+                Ok(aud) => {
+                    let health = aud.get("health").and_then(|v| v.as_str()).unwrap_or("healthy").to_string();
+                    match health.as_str() {
+                        "critical" => crit_cnt += 1,
+                        "warning" => warn_cnt += 1,
+                        _ => ok_cnt += 1,
+                    }
+                    let fcnt = aud.get("findings").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+                    let nt = format!("فحص شامل: {} (ملاحظات: {})", health, fcnt);
+                    let mut f = serde_json::Map::new();
+                    f.insert("health".into(), json!(health));
+                    f.insert("last_note".into(), json!(nt));
+                    f.insert("last_audit_json".into(), json!(serde_json::to_string(&aud).unwrap_or_default()));
+                    if let Some(id) = aud.get("identity") {
+                        if let Some(hn) = id.get("hostname").and_then(|v| v.as_str()) { if !hn.is_empty() { f.insert("hostname".into(), json!(hn)); } }
+                        if let Some(mg) = id.get("model_group").and_then(|v| v.as_str()) { f.insert("model_group".into(), json!(mg)); }
+                        if let Some(fg) = id.get("fw_subgroup").and_then(|v| v.as_str()) { f.insert("fw_subgroup".into(), json!(fg)); }
+                    }
+                    if aud.get("is_switch").and_then(|v| v.as_bool()) == Some(true) {
+                        f.insert("is_switch".into(), json!(1));
+                    }
+                    st.db.upsert_device_map(ip, &f, &ts);
+                    ("done", nt)
+                }
+                Err(e) => {
+                    crit_cnt += 1;
+                    st.take_job_logs(format!("[{}] تعذر الفحص: {}", ip, e), true);
+                    ("error", e)
+                }
+            };
+            let mut j = st.job.lock().unwrap();
+            j.done = idx + 1;
+            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                *it = json!({"ip": ip, "status": st_lbl, "label": ip, "note": note});
+            }
+            drop(j);
+            if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
+        }
+
+        let ts = st.now_str();
+        st.db.add_report(&ts, &format!("تقرير الفحص الشامل ({} جهاز) — {}", ips_c.len(), ts), ips_c.len() as i64, ok_cnt, warn_cnt, crit_cnt, "audit");
+        let mut j = st.job.lock().unwrap();
+        j.running = false;
+        j.current_ip.clear();
+        j.finished_at = ts;
+        j.clean_logs.push("انتهى الفحص الشامل بنجاح ✓".into());
+        st.poll_notify.notify_one();
+    });
+    Json(json!({"ok": true, "message": "started", "count": ips.len()})).into_response()
+}
+
+async fn api_remediate_preview(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let ips: Vec<String> = body
+        .get("ips")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| validate_ipv4(s)).collect())
+        .unwrap_or_default();
+    if ips.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "يرجى تحديد جهاز واحد على الأقل للمعاينة");
+    }
+    let opts = body.get("options").cloned().unwrap_or_else(|| json!({}));
+    if let Some(cc) = opts.get("target_country").and_then(|v| v.as_str()) {
+        state.db.set_setting("target_country", &cc.trim().to_uppercase());
+    }
+    let delay = body.get("delay").and_then(|v| v.as_f64()).unwrap_or(0.6).clamp(0.1, 10.0);
+
+    if let Err(e) = init_bg_job(
+        &state, "remediate_preview", "preview", &ips,
+        &format!("بناء خطة المعاينة (قراءة فقط 100%) على {} جهاز...", ips.len()),
+    ) {
+        return json_err(StatusCode::CONFLICT, &e);
+    }
+
+    let st = state.clone();
+    let ips_c = ips.clone();
+    tokio::spawn(async move {
+        let creds = st.db.get_ap_credentials(true);
+        let sw_ips = st.known_switch_ips();
+        let mut plans = Vec::new();
+        for (idx, ip) in ips_c.iter().enumerate() {
+            if st.stop_flag.load(Ordering::SeqCst) { break; }
+            { st.job.lock().unwrap().current_ip = ip.clone(); }
+            let ek = st.ephem_keys.lock().unwrap().get(ip).cloned();
+            let mut log_fn = |msg: &str| st.take_job_logs(msg.to_string(), true);
+            let p = remediate::preview_single_ap(&st.db, ip, &creds, ek.as_ref(), &sw_ips, &opts, 8, Some(&st.stop_flag), &mut log_fn).await;
+            let cnt = p.get("items").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+            plans.push(p);
+            let mut j = st.job.lock().unwrap();
+            j.done = idx + 1;
+            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                *it = json!({"ip": ip, "status": "done", "label": ip, "note": format!("{} مقترح", cnt)});
+            }
+            drop(j);
+            if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
+        }
+        let rules_summary = remediate::aggregate_plan_rules(&plans);
+        *st.last_plan.lock().unwrap() = json!({
+            "wave": "custom",
+            "options": opts,
+            "created_at": st.now_str(),
+            "plans": plans,
+            "rules_summary": rules_summary,
+        });
+        let mut j = st.job.lock().unwrap();
+        j.running = false;
+        j.current_ip.clear();
+        j.finished_at = st.now_str();
+        j.clean_logs.push("اكتمل بناء خطة المعاينة ✓".into());
+    });
+    Json(json!({"ok": true, "message": "started", "count": ips.len()})).into_response()
+}
+
+async fn api_remediate_apply(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let ips: Vec<String> = body
+        .get("ips")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| validate_ipv4(s)).collect())
+        .unwrap_or_default();
+    if ips.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "حدّد جهازاً واحداً على الأقل قبل التنفيذ");
+    }
+    let enabled_rules: Option<Vec<String>> = body.get("enabled_rules").and_then(|v| v.as_array()).map(|a| {
+        a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
+    });
+    let disabled_items: Vec<String> = body.get("disabled_items").and_then(|v| v.as_array()).map(|a| {
+        a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
+    }).unwrap_or_default();
+    let opts = body.get("options").cloned().unwrap_or_else(|| json!({}));
+    let delay = body.get("delay").and_then(|v| v.as_f64()).unwrap_or(1.5).clamp(0.1, 10.0);
+
+    if let Err(e) = init_bg_job(
+        &state, "remediate_apply", "apply", &ips,
+        &format!("تنفيذ الإصلاحات المعتمدة على {} جهاز (مع النسخ الاحتياطي والتحقق الحي)...", ips.len()),
+    ) {
+        return json_err(StatusCode::CONFLICT, &e);
+    }
+
+    let st = state.clone();
+    let ips_c = ips.clone();
+    tokio::spawn(async move {
+        let creds = st.db.get_ap_credentials(true);
+        let sw_ips = st.known_switch_ips();
+        for (idx, ip) in ips_c.iter().enumerate() {
+            if st.stop_flag.load(Ordering::SeqCst) { break; }
+            { st.job.lock().unwrap().current_ip = ip.clone(); }
+            let ek = st.ephem_keys.lock().unwrap().get(ip).cloned();
+            let mut log_fn = |msg: &str| st.take_job_logs(msg.to_string(), true);
+            let res = remediate::apply_single_ap(
+                &st.cfg, &st.db, ip, &creds, ek.as_ref(), &sw_ips, &opts,
+                enabled_rules.as_deref(), &disabled_items, &json!({}), 8, Some(&st.stop_flag), &mut log_fn,
+            ).await;
+            let ts = st.now_str();
+            let ok_r = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let status_s = res.get("status").and_then(|v| v.as_str()).unwrap_or("failed");
+            let sum_s = res.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+            let bkp_s = res.get("backup_file").and_then(|v| v.as_str()).unwrap_or("");
+            let rb = res.get("rolled_back").and_then(|v| v.as_i64()).unwrap_or(0);
+            st.db.add_remediation(
+                &ts, ip, "custom", status_s, sum_s, bkp_s,
+                res.get("commands").unwrap_or(&json!([])),
+                res.get("verify").unwrap_or(&json!({})),
+                rb,
+            );
+            let mut j = st.job.lock().unwrap();
+            j.done = idx + 1;
+            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                *it = json!({"ip": ip, "status": if ok_r { "done" } else { "error" }, "label": ip, "note": sum_s});
+            }
+            drop(j);
+            if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
+        }
+        let mut j = st.job.lock().unwrap();
+        j.running = false;
+        j.current_ip.clear();
+        j.finished_at = st.now_str();
+        j.clean_logs.push("انتهى تنفيذ الإصلاحات ✓".into());
+        st.poll_notify.notify_one();
+    });
+    Json(json!({"ok": true, "message": "started", "count": ips.len()})).into_response()
+}
+
+async fn api_remediate_rollback(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let ip = body.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let backup_file = body.get("backup_file").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "عنوان IP غير صالح"); }
+
+    let creds = state.db.get_ap_credentials(true);
+    let mut logs = Vec::new();
+    let mut log_fn = |msg: &str| logs.push(msg.to_string());
+    match remediate::rollback_single_ap(&state.cfg, &ip, &creds, &backup_file, 8, &mut log_fn).await {
+        Ok(msg) => Json(json!({"ok": true, "message": msg})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_noc_device_fix_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(ip): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+
+    let data = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let do_rf_scan = data.get("do_rf_scan").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dev = state.db.get_device(&ip);
+    let is_sw = dev.as_ref().map(|d| d.is_switch == 1).unwrap_or(false);
+
+    if let Some(ref d) = dev {
+        if d.status == "other_device" && !d.model_group.to_lowercase().contains("openwrt") {
+            return Json(json!({
+                "ok": true, "ip": ip, "non_openwrt": true, "is_switch": is_sw,
+                "hostname": d.hostname, "fw_subgroup": d.fw_subgroup,
+                "plan": {"ok": true, "ip": ip, "items": [], "needs_apply": false},
+                "rf_rec": {"has_scan": false},
+                "advisories": ["هذا الجهاز يعمل بسوفت الوكالة (غير OpenWrt) — يمكن ضبطه من صفحة الجهاز."],
+                "opened_by_us": false, "logs": []
+            })).into_response();
+        }
+    }
+
+    let creds = state.db.get_ap_credentials(true);
+    let comm = state.monitor_key();
+    let sw_ips = state.known_switch_ips();
+    let mut logs = Vec::new();
+    let mut log_fn = |msg: &str| logs.push(msg.to_string());
+
+    let mut opened_by_us = false;
+    let mut ek_opt = state.ephem_keys.lock().unwrap().get(&ip).cloned();
+    if ubus::check_ssh_banner(&ip, 3000, 1).await.is_empty() {
+        let (pres, p_ek) = provision::provision_single_ap(
+            &state.cfg, &state.db, &ip, &creds, &comm, 8, "ssh_only", None, &mut log_fn,
+        ).await;
+        match pres {
+            Ok(pv) => {
+                opened_by_us = pv.get("opened_by_us").and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Some(ek) = p_ek {
+                    state.ephem_keys.lock().unwrap().insert(ip.clone(), ek.clone());
+                    ek_opt = Some(ek);
+                }
+                if opened_by_us {
+                    let strat = pv.get("strategy_used").and_then(|v| v.as_str()).unwrap_or("ubus_live");
+                    let bkp = pv.get("backup_file").and_then(|v| v.as_str()).unwrap_or("");
+                    let exp = (chrono::Utc::now() + chrono::Duration::minutes(15)).format("%Y-%m-%d %H:%M:%S").to_string();
+                    let now_utc = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                    state.db.record_temp_ssh(&ip, true, strat, "noc_smart_fix", bkp, &now_utc, &exp);
+                }
+            }
+            Err(e) => {
+                return Json(json!({"ok": false, "error": format!("تعذر فتح SSH للمعاينة: {}", e), "logs": if is_root(&sess) { logs } else { vec![] }})).into_response();
+            }
+        }
+    }
+
+    let mut rf_rec = json!({"has_scan": false});
+    if do_rf_scan {
+        if let Ok(aud) = provision::ssh_deep_audit(&ip, &creds, &comm, ek_opt.as_ref(), true, false, 8, &sw_ips, None, &mut log_fn).await {
+            if let Some(r) = aud.get("rf_recommendations") { rf_rec = r.clone(); }
+            let mut f = serde_json::Map::new();
+            f.insert("last_audit_json".into(), json!(serde_json::to_string(&aud).unwrap_or_default()));
+            state.db.upsert_device_map(&ip, &f, &state.now_str());
+        }
+    }
+
+    let opts = data.get("options").cloned().unwrap_or_else(|| json!({}));
+    let plan = remediate::preview_single_ap(&state.db, &ip, &creds, ek_opt.as_ref(), &sw_ips, &opts, 8, None, &mut log_fn).await;
+    if plan.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Json(json!({"ok": false, "error": plan.get("error").and_then(|v| v.as_str()).unwrap_or("تعذر بناء المعاينة"), "logs": if is_root(&sess) { logs } else { vec![] }})).into_response();
+    }
+
+    if rf_rec.get("has_scan").and_then(|v| v.as_bool()) != Some(true) {
+        if let Some(ref d) = dev {
+            if let Ok(aud) = serde_json::from_str::<Value>(&d.last_audit_json) {
+                if let Some(cached) = aud.get("rf_recommendations") { rf_rec = cached.clone(); }
+            }
+        }
+    }
+
+    Json(json!({
+        "ok": true,
+        "ip": ip,
+        "is_switch": is_sw || plan.get("is_switch").and_then(|v| v.as_bool()).unwrap_or(false),
+        "hostname": plan.get("hostname").and_then(|v| v.as_str()).unwrap_or(&ip),
+        "fw_subgroup": plan.get("fw_subgroup").and_then(|v| v.as_str()).unwrap_or(""),
+        "plan": plan,
+        "rf_rec": rf_rec,
+        "advisories": [],
+        "opened_by_us": opened_by_us,
+        "logs": if is_root(&sess) { logs } else { vec![] }
+    })).into_response()
+}
+
+async fn api_noc_device_fix_apply(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(ip): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+
+    let ip_lock = {
+        let mut map = state.noc_fix_locks.lock().unwrap();
+        map.entry(ip.clone()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    };
+    let Ok(_guard) = ip_lock.try_lock() else {
+        return json_err(StatusCode::CONFLICT, &format!("يوجد تعديل قيد التنفيذ حالياً على الجهاز {}", ip));
+    };
+
+    let data = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let enabled_rules: Option<Vec<String>> = data.get("enabled_rules").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect());
+    let disabled_items: Vec<String> = data.get("disabled_items").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let custom_overrides = data.get("custom_overrides").cloned().unwrap_or_else(|| json!({}));
+    let mut opts = data.get("options").cloned().unwrap_or_else(|| json!({}));
+    if enabled_rules.as_ref().map(|r| r.iter().any(|x| x == "optional_reboot_ap")).unwrap_or(false) {
+        if let Some(o) = opts.as_object_mut() { o.insert("include_reboot".into(), json!(true)); }
+    }
+
+    let creds = state.db.get_ap_credentials(true);
+    let comm = state.monitor_key();
+    let sw_ips = state.known_switch_ips();
+    let ek = state.ephem_keys.lock().unwrap().get(&ip).cloned();
+    let mut logs = Vec::new();
+    let mut log_fn = |msg: &str| logs.push(msg.to_string());
+
+    let res = remediate::apply_single_ap(
+        &state.cfg, &state.db, &ip, &creds, ek.as_ref(), &sw_ips, &opts,
+        enabled_rules.as_deref(), &disabled_items, &custom_overrides, 8, None, &mut log_fn,
+    ).await;
+    let ts = state.now_str();
+    state.db.add_remediation(
+        &ts, &ip, "noc_smart_fix",
+        res.get("status").and_then(|v| v.as_str()).unwrap_or("failed"),
+        res.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
+        res.get("backup_file").and_then(|v| v.as_str()).unwrap_or(""),
+        res.get("commands").unwrap_or(&json!([])),
+        res.get("verify").unwrap_or(&json!({})),
+        res.get("rolled_back").and_then(|v| v.as_i64()).unwrap_or(0),
+    );
+
+    let hn = state.db.get_device(&ip).map(|d| d.hostname).unwrap_or_default();
+    let mut new_sample = snmp::poll_single_ap(&ip, &hn, &comm, None, None, 0.0, &ts).await;
+    if new_sample.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 0 {
+        let pms = new_sample.get("ping_ms").and_then(|v| v.as_f64());
+        if let Some(ub) = ubus::poll_single_ap_ubus(&ip, &hn, &creds, pms, &ts).await {
+            new_sample = ub;
+        }
+    }
+    state.db.save_snmp_sample(&new_sample, "", 0, 3000);
+
+    // Policy A1 auto-close temp SSH if opened by us
+    let mut ssh_closed = false;
+    let open_sess = state.db.list_open_temp_ssh();
+    if let Some(s) = open_sess.into_iter().find(|x| x.get("ip").and_then(|v| v.as_str()) == Some(&ip) && x.get("opened_by_us").and_then(|v| v.as_bool()) == Some(true)) {
+        let strat = s.get("strategy_used").and_then(|v| v.as_str()).unwrap_or("");
+        let md = s.get("mode").and_then(|v| v.as_str()).unwrap_or("noc_smart_fix");
+        if provision::close_temporary_ssh(&ip, &creds, strat, md, ek.as_ref(), &mut log_fn).await.is_ok() {
+            state.db.mark_temp_ssh_closed(&ip, "closed");
+            state.ephem_keys.lock().unwrap().remove(&ip);
+            ssh_closed = true;
+        }
+    }
+
+    Json(json!({
+        "ok": res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+        "result": res,
+        "new_sample": new_sample,
+        "ssh_closed": ssh_closed,
+        "logs": if is_root(&sess) { logs } else { vec![] }
+    })).into_response()
+}
+
+async fn api_noc_device_fix_rollback(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(ip): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+
+    let backup_file = body
+        .and_then(|b| b.0.get("backup_file").and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
+        .unwrap_or_default();
+    let creds = state.db.get_ap_credentials(true);
+    let comm = state.monitor_key();
+    let mut logs = Vec::new();
+    let mut log_fn = |msg: &str| logs.push(msg.to_string());
+
+    match remediate::rollback_single_ap(&state.cfg, &ip, &creds, &backup_file, 8, &mut log_fn).await {
+        Ok(msg) => {
+            let ts = state.now_str();
+            let hn = state.db.get_device(&ip).map(|d| d.hostname).unwrap_or_default();
+            let mut new_sample = snmp::poll_single_ap(&ip, &hn, &comm, None, None, 0.0, &ts).await;
+            if new_sample.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 0 {
+                let pms = new_sample.get("ping_ms").and_then(|v| v.as_f64());
+                if let Some(ub) = ubus::poll_single_ap_ubus(&ip, &hn, &creds, pms, &ts).await {
+                    new_sample = ub;
+                }
+            }
+            state.db.save_snmp_sample(&new_sample, "", 0, 3000);
+            Json(json!({"ok": true, "message": msg, "new_sample": new_sample})).into_response()
+        }
+        Err(e) => Json(json!({"ok": false, "message": e})).into_response(),
+    }
 }
 
 async fn api_root_watchdog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_root_api(&sess) { return e; }
-    Json(json!({"ok": true, "open_sessions": state.db.list_open_temp_ssh(), "patches": [], "platforms": []})).into_response()
+    Json(json!({
+        "ok": true,
+        "open_sessions": state.db.list_open_temp_ssh(),
+        "patches": state.cfg.list_available_patches(),
+        "platforms": packs::platforms_summary_json(&state.cfg)
+    })).into_response()
+}
+
+async fn api_root_watchdog_close(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let ip = body.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
+
+    let creds = state.db.get_ap_credentials(true);
+    let ek = state.ephem_keys.lock().unwrap().get(&ip).cloned();
+    let sess_info = state.db.list_open_temp_ssh().into_iter().find(|s| s.get("ip").and_then(|v| v.as_str()) == Some(&ip));
+    let strat = sess_info.as_ref().and_then(|s| s.get("strategy_used").and_then(|v| v.as_str())).unwrap_or("");
+    let md = sess_info.as_ref().and_then(|s| s.get("mode").and_then(|v| v.as_str())).unwrap_or("audit_only");
+    let mut noop = |_s: &str| {};
+    match provision::close_temporary_ssh(&ip, &creds, strat, md, ek.as_ref(), &mut noop).await {
+        Ok(msg) => {
+            state.db.mark_temp_ssh_closed(&ip, "closed");
+            state.ephem_keys.lock().unwrap().remove(&ip);
+            let mut f = serde_json::Map::new();
+            f.insert("ssh_open".into(), json!(0));
+            state.db.upsert_device_map(&ip, &f, &state.now_str());
+            Json(json!({"ok": true, "message": msg})).into_response()
+        }
+        Err(e) => Json(json!({"ok": false, "message": e})).into_response(),
+    }
 }
 
 async fn api_root_profiles(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_root_api(&sess) { return e; }
-    Json(json!({"ok": true, "profiles": state.db.list_captured_profiles(100)})).into_response()
+    Json(json!({"ok": true, "profiles": state.db.list_captured_profiles(150)})).into_response()
+}
+
+async fn api_root_profile_detail(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    match state.db.get_captured_profile(id) {
+        Some(p) => Json(json!({"ok": true, "profile": p})).into_response(),
+        None => json_err(StatusCode::NOT_FOUND, "غير موجود"),
+    }
+}
+
+async fn api_root_packs_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(json!({"ok": true, "packs": packs::load_all_packs(&state.cfg)})).into_response()
+}
+
+async fn api_root_packs_post(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let Ok(pack) = serde_json::from_value::<packs::StrategyPack>(body.clone()) else {
+        return json_err(StatusCode::BAD_REQUEST, "بنية Strategy Pack غير صالحة");
+    };
+    let clean_id: String = pack.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+    if clean_id.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "معرّف الحزمة غير صالح");
+    }
+    let fp = state.cfg.packs_dir.join(format!("{}.json", clean_id));
+    let raw = serde_json::to_string_pretty(&body).unwrap_or_default();
+    if let Err(e) = fs::write(&fp, raw) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل حفظ الحزمة: {}", e));
+    }
+    Json(json!({"ok": true, "id": clean_id, "packs": packs::load_all_packs(&state.cfg)})).into_response()
 }
 
 async fn api_snmp_setup_info(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1863,10 +2732,21 @@ async fn api_download_backup(State(state): State<Arc<AppState>>, headers: Header
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
     let safe = PathBuf::from(&filename).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    if safe.is_empty() { return json_err(StatusCode::BAD_REQUEST, "اسم ملف غير صالح"); }
     if !is_root(&sess) && !state.db.is_baseline_backup(&safe) {
         return json_err(StatusCode::FORBIDDEN, "يُسمح لمدير الشبكة بتنزيل النسخة الاحتياطية الأولية فقط");
     }
-    json_err(StatusCode::NOT_FOUND, "النسخة غير موجودة في بيئة المختبر")
+    let fp = state.cfg.backup_dir.join(&safe);
+    match fs::read(&fp) {
+        Ok(bytes) => {
+            let mut resp = ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{}\"", safe)) {
+                resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+            }
+            resp
+        }
+        Err(_) => json_err(StatusCode::NOT_FOUND, "النسخة غير موجودة"),
+    }
 }
 
 #[tokio::main]
@@ -1906,6 +2786,9 @@ async fn main() {
             mt_payload: json!({"enabled": false, "waiting": true}),
         }),
         poll_notify: Notify::new(),
+        last_plan: Mutex::new(json!({"wave": "custom", "options": {}, "created_at": "", "plans": [], "rules_summary": []})),
+        noc_fix_locks: Mutex::new(HashMap::new()),
+        ephem_keys: Mutex::new(HashMap::new()),
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
@@ -1925,7 +2808,7 @@ async fn main() {
         .route("/api/health", get(api_health))
         .route("/api/setup/state", get(api_setup_state))
         .route("/api/setup/brand", post(api_setup_brand))
-        .route("/api/setup/restore", post(api_setup_restore_stub))
+        .route("/api/setup/restore", post(api_setup_restore))
         .route("/api/setup/admin", post(api_setup_admin))
         .route("/api/setup/mikrotik/prep", post(api_setup_mt_prep))
         .route("/api/setup/mikrotik/monitoring_script", post(api_setup_mt_mon_script))
@@ -1940,20 +2823,21 @@ async fn main() {
         .route("/api/devices", get(api_devices))
         .route("/api/device/:ip", get(api_device_detail))
         .route("/api/scan/start", post(api_scan_start))
-        .route("/api/provision/start", post(api_phase2_notice))
-        .route("/api/audit/start", post(api_phase2_notice))
-        .route("/api/remediate/preview", post(api_phase2_notice))
-        .route("/api/remediate/apply", post(api_phase2_notice))
-        .route("/api/remediate/rollback", post(api_phase2_notice))
+        .route("/api/provision/start", post(api_provision_start))
+        .route("/api/audit/start", post(api_audit_start))
+        .route("/api/remediate/waves", get(api_remediate_waves))
+        .route("/api/remediate/preview", post(api_remediate_preview))
+        .route("/api/remediate/apply", post(api_remediate_apply))
+        .route("/api/remediate/rollback", post(api_remediate_rollback))
         .route("/api/remediate/plan", get(api_remediate_plan))
         .route("/api/remediate/history", get(api_remediate_history))
         .route("/api/settings", get(api_settings_get).post(api_settings_post))
         .route("/api/noc/live", get(api_noc_live))
         .route("/api/noc/device/:ip", get(api_noc_device))
         .route("/api/noc/device/:ip/rename", post(api_noc_rename))
-        .route("/api/noc/device/:ip/fix_preview", post(api_phase2_notice))
-        .route("/api/noc/device/:ip/fix_apply", post(api_phase2_notice))
-        .route("/api/noc/device/:ip/fix_rollback", post(api_phase2_notice))
+        .route("/api/noc/device/:ip/fix_preview", post(api_noc_device_fix_preview))
+        .route("/api/noc/device/:ip/fix_apply", post(api_noc_device_fix_apply))
+        .route("/api/noc/device/:ip/fix_rollback", post(api_noc_device_fix_rollback))
         .route("/api/noc/poll_now", post(api_noc_poll_now))
         .route("/api/noc/control", post(api_noc_control))
         .route("/noc/report/preview", get(page_report_preview))
@@ -1974,7 +2858,10 @@ async fn main() {
         .route("/manual/engineer/pdf", get(page_manual_engineer))
         .route("/download/backup/:filename", get(api_download_backup))
         .route("/api/root/watchdog", get(api_root_watchdog))
+        .route("/api/root/watchdog/close", post(api_root_watchdog_close))
         .route("/api/root/profiles", get(api_root_profiles))
+        .route("/api/root/profile/:id", get(api_root_profile_detail))
+        .route("/api/root/packs", get(api_root_packs_get).post(api_root_packs_post))
         .route("/api/snmp/setup_info", get(api_snmp_setup_info))
         .layer(middleware::from_fn(security_headers_mw))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))

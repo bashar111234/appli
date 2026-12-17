@@ -385,6 +385,51 @@ pub async fn ping_quick(ip: &str) -> (bool, Option<f64>) {
     (false, None)
 }
 
+pub async fn wake_host(
+    ip: &str,
+    max_wait_sec: u64,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> (bool, Option<f64>, u64) {
+    let deadline = Instant::now() + Duration::from_secs(max_wait_sec.max(1));
+    let mut tries = 0u64;
+    loop {
+        if let Some(sf) = stop {
+            if sf.load(std::sync::atomic::Ordering::SeqCst) {
+                return (false, None, tries);
+            }
+        }
+        tries += 1;
+        let (ok, ms) = ping_quick(ip).await;
+        if ok {
+            return (true, ms, tries);
+        }
+        if Instant::now() >= deadline {
+            return (false, None, tries);
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+}
+
+pub async fn check_snmp_alqanas(ip: &str, community: &str) -> String {
+    let res = snmp_get(ip, community, &[OID_ALQANAS, OID_SYS_UPTIME], 1500).await;
+    if let Some(v) = res.get(OID_ALQANAS).and_then(|x| x.as_string()) {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    if let Some(u) = res.get(OID_SYS_UPTIME).and_then(|x| x.as_u64()) {
+        return format!("sysUpTime={}", u);
+    }
+    String::new()
+}
+
+pub async fn check_snmp_sysdescr(ip: &str, community: &str) -> String {
+    let res = snmp_get(ip, community, &[OID_SYS_DESCR], 1500).await;
+    res.get(OID_SYS_DESCR)
+        .and_then(|x| x.as_string())
+        .unwrap_or_default()
+}
+
 pub fn format_uptime(sec: Option<i64>) -> String {
     let Some(s) = sec else { return "—".to_string() };
     if s < 0 {
