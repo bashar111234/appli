@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod config;
 mod db;
 mod mikrotik;
@@ -541,7 +543,6 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             "flash_pct": smp.get("flash_pct"),
             "rx_mbps": eff_rx,
             "tx_mbps": eff_tx,
-            "bw_source": bw_source,
             "eth_iface": smp.get("eth_iface").and_then(|v| v.as_str()).unwrap_or(""),
             "eth_speed_mbps": smp.get("eth_speed_mbps"),
             "eth_errors": smp.get("eth_errors"),
@@ -554,12 +555,15 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             "note": note_str,
             "down_since": st.map(|x| x.3.as_str()).unwrap_or(""),
             "last_ts": st.map(|x| x.0.as_str()).unwrap_or(""),
-            "mikrotik_ap": mt_ap,
         });
-        if let (Some(dst), Some(src)) = (dev_obj.as_object_mut(), mt_ap.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
+        if let Some(dst) = dev_obj.as_object_mut() {
+            dst.insert("bw_source".to_string(), json!(bw_source));
+            if let Some(src) = mt_ap.as_object() {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
             }
+            dst.insert("mikrotik_ap".to_string(), mt_ap);
         }
         rows.push(dev_obj);
     }
