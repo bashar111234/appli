@@ -232,8 +232,60 @@ impl Db {
                 wan_up INTEGER DEFAULT 0,
                 wan_total INTEGER DEFAULT 0,
                 loss_mbps REAL DEFAULT 0,
-                loss_pct REAL DEFAULT 0
+                loss_pct REAL DEFAULT 0,
+                admin_online INTEGER DEFAULT 0,
+                admin_dl_mbps REAL DEFAULT 0,
+                admin_ul_mbps REAL DEFAULT 0,
+                admin_delta_dl_bytes INTEGER DEFAULT 0,
+                admin_delta_ul_bytes INTEGER DEFAULT 0,
+                admin_outside_delta_dl_bytes INTEGER DEFAULT 0,
+                admin_outside_delta_ul_bytes INTEGER DEFAULT 0,
+                pool172_active INTEGER DEFAULT 0,
+                pool172_hosts INTEGER DEFAULT 0,
+                pool172_dl_mbps REAL DEFAULT 0,
+                pool172_ul_mbps REAL DEFAULT 0,
+                pool172_delta_dl_bytes INTEGER DEFAULT 0,
+                pool172_delta_ul_bytes INTEGER DEFAULT 0
             );
+            CREATE INDEX IF NOT EXISTS idx_mt_samples_role_ts ON mikrotik_samples(role, ts);
+            CREATE TABLE IF NOT EXISTS mikrotik_wan_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                router_ip TEXT NOT NULL DEFAULT '',
+                iface_name TEXT NOT NULL,
+                running INTEGER NOT NULL DEFAULT 0,
+                dl_mbps REAL DEFAULT 0,
+                ul_mbps REAL DEFAULT 0,
+                delta_dl_bytes INTEGER DEFAULT 0,
+                delta_ul_bytes INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_mt_wan_ts ON mikrotik_wan_samples(iface_name, ts);
+            CREATE TABLE IF NOT EXISTS mikrotik_admin_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                mac TEXT NOT NULL,
+                label TEXT DEFAULT '',
+                online INTEGER NOT NULL DEFAULT 0,
+                ip TEXT DEFAULT '',
+                ap_ip TEXT DEFAULT '',
+                in_vlan INTEGER DEFAULT 0,
+                dl_mbps REAL DEFAULT 0,
+                ul_mbps REAL DEFAULT 0,
+                delta_dl_bytes INTEGER DEFAULT 0,
+                delta_ul_bytes INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_mt_admin_ts ON mikrotik_admin_samples(mac, ts);
+            CREATE TABLE IF NOT EXISTS mikrotik_wan_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                router_role TEXT NOT NULL,
+                router_ip TEXT DEFAULT '',
+                iface_name TEXT DEFAULT '',
+                event_type TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'warn',
+                message TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_mt_events_ts ON mikrotik_wan_events(ts);
             CREATE TABLE IF NOT EXISTS reports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL,
@@ -293,6 +345,25 @@ impl Db {
                 status TEXT NOT NULL DEFAULT 'open'
             );"
         ).map_err(|e| format!("init_schema error: {}", e))?;
+        // Idempotent migrations for existing fleet.db created by earlier Rust lab build
+        let migrations = [
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_online INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_dl_mbps REAL DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_ul_mbps REAL DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_delta_dl_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_delta_ul_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_outside_delta_dl_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN admin_outside_delta_ul_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN pool172_active INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN pool172_hosts INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN pool172_dl_mbps REAL DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN pool172_ul_mbps REAL DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN pool172_delta_dl_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE mikrotik_samples ADD COLUMN pool172_delta_ul_bytes INTEGER DEFAULT 0",
+        ];
+        for sql in migrations {
+            let _ = conn.execute(sql, []);
+        }
         Ok(())
     }
 
@@ -926,8 +997,10 @@ impl Db {
         ts: &str,
         role: &str,
         ip: &str,
+        online: bool,
         cpu_pct: Option<i64>,
         ram_pct: Option<i64>,
+        ram_total_mb: Option<f64>,
         uptime_sec: Option<i64>,
         temp_c: Option<f64>,
         voltage: Option<f64>,
@@ -937,35 +1010,158 @@ impl Db {
         delta_ul: i64,
         active_users: i64,
         unauth_hosts: i64,
+        vlan_dl_mbps: f64,
+        vlan_ul_mbps: f64,
+        vlan_delta_dl: i64,
+        vlan_delta_ul: i64,
         est_dl_mbps: f64,
         est_ul_mbps: f64,
         est_delta_dl: i64,
         est_delta_ul: i64,
         wan_up: i64,
         wan_total: i64,
+        loss_mbps: f64,
+        loss_pct: f64,
+        admin_online: i64,
+        admin_dl_mbps: f64,
+        admin_ul_mbps: f64,
+        admin_delta_dl: i64,
+        admin_delta_ul: i64,
+        admin_outside_delta_dl: i64,
+        admin_outside_delta_ul: i64,
+        pool172_active: i64,
+        pool172_hosts: i64,
+        pool172_dl_mbps: f64,
+        pool172_ul_mbps: f64,
+        pool172_delta_dl: i64,
+        pool172_delta_ul: i64,
+        max_rows: i64,
     ) {
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
             "INSERT INTO mikrotik_samples (
-                ts, role, ip, online, uptime_sec, cpu_pct, ram_used_pct, temp_c, voltage,
+                ts, role, ip, online, uptime_sec, cpu_pct, ram_used_pct, ram_total_mb, temp_c, voltage,
                 dl_mbps, ul_mbps, delta_dl_bytes, delta_ul_bytes, active_users, unauth_hosts,
+                vlan_dl_mbps, vlan_ul_mbps, vlan_delta_dl_bytes, vlan_delta_ul_bytes,
                 estiraha_dl_mbps, estiraha_ul_mbps, estiraha_delta_dl_bytes, estiraha_delta_ul_bytes,
-                wan_up, wan_total
-             ) VALUES (?1,?2,?3,1,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                wan_up, wan_total, loss_mbps, loss_pct,
+                admin_online, admin_dl_mbps, admin_ul_mbps, admin_delta_dl_bytes, admin_delta_ul_bytes,
+                admin_outside_delta_dl_bytes, admin_outside_delta_ul_bytes,
+                pool172_active, pool172_hosts, pool172_dl_mbps, pool172_ul_mbps,
+                pool172_delta_dl_bytes, pool172_delta_ul_bytes
+             ) VALUES (
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,
+                ?11,?12,?13,?14,?15,?16,
+                ?17,?18,?19,?20,
+                ?21,?22,?23,?24,
+                ?25,?26,?27,?28,
+                ?29,?30,?31,?32,?33,
+                ?34,?35,
+                ?36,?37,?38,?39,
+                ?40,?41
+             )",
             params![
-                ts, role, ip, uptime_sec, cpu_pct, ram_pct, temp_c, voltage,
+                ts, role, ip, if online { 1i64 } else { 0i64 }, uptime_sec, cpu_pct, ram_pct, ram_total_mb, temp_c, voltage,
                 dl_mbps, ul_mbps, delta_dl, delta_ul, active_users, unauth_hosts,
-                est_dl_mbps, est_ul_mbps, est_delta_dl, est_delta_ul, wan_up, wan_total
+                vlan_dl_mbps, vlan_ul_mbps, vlan_delta_dl, vlan_delta_ul,
+                est_dl_mbps, est_ul_mbps, est_delta_dl, est_delta_ul,
+                wan_up, wan_total, loss_mbps, loss_pct,
+                admin_online, admin_dl_mbps, admin_ul_mbps, admin_delta_dl, admin_delta_ul,
+                admin_outside_delta_dl, admin_outside_delta_ul,
+                pool172_active, pool172_hosts, pool172_dl_mbps, pool172_ul_mbps,
+                pool172_delta_dl, pool172_delta_ul
             ],
         );
+        if max_rows > 0 {
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_samples WHERE id NOT IN (SELECT id FROM mikrotik_samples ORDER BY id DESC LIMIT ?1)",
+                params![max_rows],
+            );
+        }
+    }
+
+    pub fn add_mikrotik_wan_samples(
+        &self,
+        ts: &str,
+        router_ip: &str,
+        rows: &[(String, bool, f64, f64, i64, i64)],
+        max_rows: i64,
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        let conn = self.conn.lock().unwrap();
+        for (iface, running, dl, ul, d_dl, d_ul) in rows {
+            let _ = conn.execute(
+                "INSERT INTO mikrotik_wan_samples (ts, router_ip, iface_name, running, dl_mbps, ul_mbps, delta_dl_bytes, delta_ul_bytes)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![ts, router_ip, iface, if *running { 1i64 } else { 0i64 }, dl, ul, d_dl, d_ul],
+            );
+        }
+        if max_rows > 0 {
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_wan_samples WHERE id NOT IN (SELECT id FROM mikrotik_wan_samples ORDER BY id DESC LIMIT ?1)",
+                params![max_rows],
+            );
+        }
+    }
+
+    pub fn add_mikrotik_admin_samples(
+        &self,
+        ts: &str,
+        rows: &[(String, String, bool, String, String, bool, f64, f64, i64, i64)],
+        max_rows: i64,
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        let conn = self.conn.lock().unwrap();
+        for (mac, label, online, ip, ap_ip, in_vlan, dl, ul, d_dl, d_ul) in rows {
+            let _ = conn.execute(
+                "INSERT INTO mikrotik_admin_samples (ts, mac, label, online, ip, ap_ip, in_vlan, dl_mbps, ul_mbps, delta_dl_bytes, delta_ul_bytes)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![
+                    ts, mac, label, if *online { 1i64 } else { 0i64 }, ip, ap_ip,
+                    if *in_vlan { 1i64 } else { 0i64 }, dl, ul, d_dl, d_ul
+                ],
+            );
+        }
+        if max_rows > 0 {
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_admin_samples WHERE id NOT IN (SELECT id FROM mikrotik_admin_samples ORDER BY id DESC LIMIT ?1)",
+                params![max_rows],
+            );
+        }
+    }
+
+    pub fn add_mikrotik_wan_event(
+        &self,
+        ts: &str,
+        role: &str,
+        router_ip: &str,
+        iface_name: &str,
+        event_type: &str,
+        severity: &str,
+        message: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
-            "DELETE FROM mikrotik_samples WHERE id NOT IN (SELECT id FROM mikrotik_samples ORDER BY id DESC LIMIT 4000)",
+            "INSERT INTO mikrotik_wan_events (ts, router_role, router_ip, iface_name, event_type, severity, message)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![ts, role, router_ip, iface_name, event_type, severity, message],
+        );
+        let _ = conn.execute(
+            "DELETE FROM mikrotik_wan_events WHERE id NOT IN (SELECT id FROM mikrotik_wan_events ORDER BY id DESC LIMIT 400)",
             [],
         );
     }
 
-    pub fn mikrotik_period_summary(&self, start_ts: &str, end_ts: &str) -> Value {
+    pub fn mikrotik_period_summary(&self, period: &str, label: &str, start_ts: &str, end_ts: &str) -> Value {
         let conn = self.conn.lock().unwrap();
+        let to_gb = |b: f64| ((b / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0;
+        let round2 = |x: f64| (x * 100.0).round() / 100.0;
+        let round1 = |x: f64| (x * 10.0).round() / 10.0;
+
         let (lb_dl, lb_ul): (f64, f64) = conn
             .query_row(
                 "SELECT COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0)
@@ -974,33 +1170,164 @@ impl Db {
                 |r| Ok((r.get::<_, i64>(0)? as f64, r.get::<_, i64>(1)? as f64)),
             )
             .unwrap_or((0.0, 0.0));
-        let (dist_dl, dist_ul, est_dl, est_ul): (f64, f64, f64, f64) = conn
+
+        let (vlan_dl, vlan_ul, est_dl, est_ul, adm_dl, adm_ul, adm_out_dl, adm_out_ul, p172_dl, p172_ul): (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) = conn
             .query_row(
-                "SELECT COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0),
-                        COALESCE(SUM(estiraha_delta_dl_bytes),0), COALESCE(SUM(estiraha_delta_ul_bytes),0)
+                "SELECT COALESCE(SUM(vlan_delta_dl_bytes),0), COALESCE(SUM(vlan_delta_ul_bytes),0),
+                        COALESCE(SUM(estiraha_delta_dl_bytes),0), COALESCE(SUM(estiraha_delta_ul_bytes),0),
+                        COALESCE(SUM(admin_delta_dl_bytes),0), COALESCE(SUM(admin_delta_ul_bytes),0),
+                        COALESCE(SUM(admin_outside_delta_dl_bytes),0), COALESCE(SUM(admin_outside_delta_ul_bytes),0),
+                        COALESCE(SUM(pool172_delta_dl_bytes),0), COALESCE(SUM(pool172_delta_ul_bytes),0)
                  FROM mikrotik_samples WHERE role='distribution' AND ts BETWEEN ?1 AND ?2",
                 params![start_ts, end_ts],
                 |r| {
                     Ok((
-                        r.get::<_, i64>(0)? as f64,
-                        r.get::<_, i64>(1)? as f64,
-                        r.get::<_, i64>(2)? as f64,
-                        r.get::<_, i64>(3)? as f64,
+                        r.get::<_, i64>(0)? as f64, r.get::<_, i64>(1)? as f64,
+                        r.get::<_, i64>(2)? as f64, r.get::<_, i64>(3)? as f64,
+                        r.get::<_, i64>(4)? as f64, r.get::<_, i64>(5)? as f64,
+                        r.get::<_, i64>(6)? as f64, r.get::<_, i64>(7)? as f64,
+                        r.get::<_, i64>(8)? as f64, r.get::<_, i64>(9)? as f64,
                     ))
                 },
             )
-            .unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let to_gb = |b: f64| ((b / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0;
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+
+        // Per-WAN breakdown + uptime% + drop counts
+        let mut wan_lines = Vec::new();
+        let mut wan_drop_map: HashMap<String, i64> = HashMap::new();
+        let mut total_wan_drops = 0i64;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT iface_name, COUNT(*) FROM mikrotik_wan_events
+             WHERE event_type='line_down' AND ts BETWEEN ?1 AND ?2 GROUP BY iface_name",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![start_ts, end_ts], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                for (ifc, cnt) in rows.flatten() {
+                    total_wan_drops += cnt;
+                    wan_drop_map.insert(ifc, cnt);
+                }
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT iface_name, COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0),
+                    COALESCE(AVG(dl_mbps),0), COALESCE(MAX(dl_mbps),0),
+                    COUNT(*), COALESCE(SUM(running),0)
+             FROM mikrotik_wan_samples WHERE ts BETWEEN ?1 AND ?2
+             GROUP BY iface_name ORDER BY iface_name ASC",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![start_ts, end_ts], |r| {
+                let ifc: String = r.get(0)?;
+                let dl_b = r.get::<_, i64>(1)? as f64;
+                let ul_b = r.get::<_, i64>(2)? as f64;
+                let avg_dl = r.get::<_, f64>(3)?;
+                let max_dl = r.get::<_, f64>(4)?;
+                let cnt = r.get::<_, i64>(5)?;
+                let up_cnt = r.get::<_, i64>(6)?;
+                let up_pct = if cnt > 0 { round1(up_cnt as f64 * 100.0 / cnt as f64) } else { 100.0 };
+                let drops = *wan_drop_map.get(&ifc).unwrap_or(&0);
+                Ok(serde_json::json!({
+                    "iface_name": ifc,
+                    "dl_gb": to_gb(dl_b),
+                    "ul_gb": to_gb(ul_b),
+                    "total_gb": to_gb(dl_b + ul_b),
+                    "avg_dl_mbps": round2(avg_dl),
+                    "max_dl_mbps": round2(max_dl),
+                    "drops": drops,
+                    "uptime_pct": up_pct,
+                }))
+            }) {
+                wan_lines = rows.flatten().collect();
+            }
+        }
+
+        // Per-Admin device period breakdown
+        let mut admin_devices = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT mac, MAX(COALESCE(label,'')), COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0)
+             FROM mikrotik_admin_samples WHERE ts BETWEEN ?1 AND ?2
+             GROUP BY mac ORDER BY (SUM(delta_dl_bytes) + SUM(delta_ul_bytes)) DESC",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![start_ts, end_ts], |r| {
+                let mac: String = r.get(0)?;
+                let lbl: String = r.get(1)?;
+                let dl_b = r.get::<_, i64>(2)? as f64;
+                let ul_b = r.get::<_, i64>(3)? as f64;
+                Ok(serde_json::json!({
+                    "mac": mac,
+                    "label": if lbl.is_empty() { mac.clone() } else { lbl },
+                    "dl_gb": to_gb(dl_b),
+                    "ul_gb": to_gb(ul_b),
+                    "total_gb": to_gb(dl_b + ul_b),
+                }))
+            }) {
+                admin_devices = rows.flatten().collect();
+            }
+        }
+
+        // Recent events in range
+        let mut events = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ts, router_role, COALESCE(router_ip,''), COALESCE(iface_name,''), event_type, severity, message
+             FROM mikrotik_wan_events WHERE ts BETWEEN ?1 AND ?2
+             ORDER BY id DESC LIMIT 40",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![start_ts, end_ts], |r| {
+                Ok(serde_json::json!({
+                    "ts": r.get::<_, String>(0)?,
+                    "router_role": r.get::<_, String>(1)?,
+                    "router_ip": r.get::<_, String>(2)?,
+                    "iface_name": r.get::<_, String>(3)?,
+                    "event_type": r.get::<_, String>(4)?,
+                    "severity": r.get::<_, String>(5)?,
+                    "message": r.get::<_, String>(6)?,
+                }))
+            }) {
+                events = rows.flatten().collect();
+            }
+        }
+
+        let lb_tot = lb_dl + lb_ul;
+        let vlan_tot = vlan_dl + vlan_ul;
+        let est_tot = est_dl + est_ul;
+        let net_vlan_tot = (vlan_tot - est_tot).max(0.0);
+        let p172_tot = p172_dl + p172_ul;
+        let adm_tot = adm_dl + adm_ul;
+        let adm_out_tot = adm_out_dl + adm_out_ul;
+        let accounted_tot = net_vlan_tot + p172_tot + adm_out_tot;
+        let loss_bytes = (lb_tot - accounted_tot).max(0.0);
+        let loss_pct = if lb_tot > 20.0 * 1024.0 * 1024.0 {
+            round1((loss_bytes * 100.0 / lb_tot).min(100.0))
+        } else {
+            0.0
+        };
+
         serde_json::json!({
-            "lb_dl_gb": to_gb(lb_dl),
-            "lb_ul_gb": to_gb(lb_ul),
-            "lb_total_gb": to_gb(lb_dl + lb_ul),
-            "dist_dl_gb": to_gb(dist_dl),
-            "dist_ul_gb": to_gb(dist_ul),
-            "estiraha_gb": to_gb(est_dl + est_ul),
-            "net_dist_gb": to_gb((dist_dl + dist_ul - est_dl - est_ul).max(0.0)),
+            "period": period,
+            "label": label,
             "start_ts": start_ts,
             "end_ts": end_ts,
+            "lb_dl_gb": to_gb(lb_dl),
+            "lb_ul_gb": to_gb(lb_ul),
+            "lb_total_gb": to_gb(lb_tot),
+            "dist_dl_gb": to_gb(vlan_dl),
+            "dist_ul_gb": to_gb(vlan_ul),
+            "dist_total_gb": to_gb(vlan_tot),
+            "vlan_total_gb": to_gb(vlan_tot),
+            "estiraha_gb": to_gb(est_tot),
+            "estiraha_total_gb": to_gb(est_tot),
+            "vlan_net_internet_gb": to_gb(net_vlan_tot),
+            "net_dist_gb": to_gb(net_vlan_tot),
+            "pool172_total_gb": to_gb(p172_tot),
+            "admin_total_gb": to_gb(adm_tot),
+            "admin_outside_gb": to_gb(adm_out_tot),
+            "accounted_total_gb": to_gb(accounted_tot),
+            "loss_gb": to_gb(loss_bytes),
+            "loss_pct": loss_pct,
+            "total_wan_drops": total_wan_drops,
+            "wan_lines": wan_lines,
+            "admin_devices": admin_devices,
+            "events": events,
         })
     }
 
@@ -1357,7 +1684,10 @@ impl Db {
         let _ = conn.execute_batch(
             "DELETE FROM snmp_samples;
              DELETE FROM snmp_events;
-             DELETE FROM mikrotik_samples;",
+             DELETE FROM mikrotik_samples;
+             DELETE FROM mikrotik_wan_samples;
+             DELETE FROM mikrotik_admin_samples;
+             DELETE FROM mikrotik_wan_events;",
         );
     }
 

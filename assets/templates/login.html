@@ -9,48 +9,62 @@
 <style>
   body {
     margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    padding: 18px;
+    padding: 20px 14px;
   }
   .custom-bg-layer {
     position: fixed; inset: 0; z-index: -1; background-size: cover; background-position: center;
-    filter: brightness(0.45); pointer-events: none;
+    filter: brightness(0.42); pointer-events: none;
   }
   .login-card {
-    width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--border-strong);
-    border-radius: var(--radius-xl); padding: 28px 26px; box-shadow: var(--shadow-modal);
+    width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border-strong);
+    border-top: 3px solid var(--ok-solid);
+    border-radius: var(--radius-xl); padding: 28px 26px 22px; box-shadow: var(--shadow-modal);
     position: relative;
   }
   .login-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px;
+    padding-bottom: 14px; border-bottom: 1px solid var(--border);
   }
-  .brand-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-row { display: flex; align-items: center; gap: 11px; min-width: 0; }
   .brand-logo {
-    width: 42px; height: 42px; border-radius: 10px; object-fit: cover;
-    border: 1px solid var(--border-strong); background: var(--surface-inset);
+    width: 44px; height: 44px; border-radius: 11px; object-fit: cover;
+    border: 1px solid var(--border-strong); outline: 1px solid var(--logo-outline); outline-offset: -1px;
+    background: var(--surface-inset); flex-shrink: 0;
   }
-  h1 { margin: 0; font-size: 18px; color: var(--text); }
+  h1 { margin: 0; font-size: 18px; font-weight: 800; color: var(--text); text-wrap: balance; }
+  .brand-meta { display: flex; align-items: center; gap: 7px; margin-top: 4px; flex-wrap: wrap; }
   .ver {
-    font-size: 11px; background: var(--surface-inset); border: 1px solid var(--border);
-    color: var(--muted); padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; background: var(--info-bg); border: 1px solid var(--info-border);
+    color: var(--info-fg); padding: 1px 8px; border-radius: 999px; font-variant-numeric: tabular-nums;
   }
-  .sub { margin: 0 0 18px; font-size: 12.8px; color: var(--muted); line-height: 1.65; }
-  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text-2); }
+  .live-chip {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700;
+    color: var(--ok-fg);
+  }
+  .sub { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.65; }
+  .login-panel {
+    background: var(--surface-inset); border: 1px solid var(--border); border-radius: 13px; padding: 16px;
+  }
+  label { display: block; font-size: 12.5px; font-weight: 700; margin-bottom: 6px; color: var(--text-2); }
   input[type="text"], input[type="password"] {
-    width: 100%; padding: 11px 12px; margin-bottom: 14px; font-size: 14px;
+    width: 100%; min-height: 42px; padding: 10px 12px; margin-bottom: 14px; font-size: 14px;
     direction: ltr; text-align: left;
   }
   .submit-btn {
-    width: 100%; padding: 12px; font-size: 15px; font-weight: 700; margin-top: 4px;
+    width: 100%; min-height: 44px; padding: 11px; font-size: 15px; font-weight: 800; margin-top: 2px;
+    box-shadow: 0 6px 18px rgba(5, 150, 105, 0.28);
   }
   .err {
     background: var(--crit-bg); color: var(--crit-fg); padding: 10px 12px; border-radius: var(--radius-sm);
-    margin-bottom: 14px; font-size: 13px; border: 1px solid var(--crit-border);
+    margin-bottom: 14px; font-size: 13px; font-weight: 600; border: 1px solid var(--crit-border);
+    border-right: 3px solid var(--crit-solid);
   }
   .support-line {
-    margin-top: 14px; text-align: center; font-size: 12px; color: var(--brand-fg); font-weight: 600;
+    margin-top: 14px; text-align: center; font-size: 12px; color: var(--brand-fg); font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
   .ftr {
-    margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border);
+    margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);
     text-align: center; font-size: 11.5px; color: var(--muted);
   }
 </style>
@@ -76,7 +90,10 @@
         {% endif %}
         <div>
           <h1>{{ brand.network_name if brand and brand.network_name else 'منظومة القناص للشبكات' }}</h1>
-          <span class="ver">v{{ app_version }}</span>
+          <div class="brand-meta">
+            <span class="ver">v{{ app_version }}</span>
+            <span class="live-chip"><span class="aq-pulse" aria-hidden="true" style="width:7px;height:7px;"></span>جاهز للتشغيل</span>
+          </div>
         </div>
       </div>
       <button type="button" class="aq-theme-btn" data-theme-toggle>
@@ -91,16 +108,18 @@
     <p class="sub">لوحة الإدارة والمراقبة الحية للشبكة والأكسسات والتقارير الفورية</p>
     {% if error %}<div class="err">{{ error }}</div>{% endif %}
 
-    <form method="post" id="loginForm" autocomplete="on">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label for="inpUser">اسم المستخدم</label>
-      <input type="text" name="username" id="inpUser" value="{{ last_username or 'admin' }}" required autocomplete="username">
+    <div class="login-panel">
+      <form method="post" id="loginForm" autocomplete="on">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="inpUser">اسم المستخدم</label>
+        <input type="text" name="username" id="inpUser" value="{{ last_username or 'admin' }}" required autocomplete="username">
 
-      <label for="inpPass">كلمة المرور</label>
-      <input type="password" name="password" id="inpPass" placeholder="أدخل كلمة المرور" required autocomplete="current-password" autofocus>
+        <label for="inpPass">كلمة المرور</label>
+        <input type="password" name="password" id="inpPass" placeholder="أدخل كلمة المرور" required autocomplete="current-password" autofocus>
 
-      <button type="submit" class="btn btn-emerald submit-btn">تسجيل الدخول</button>
-    </form>
+        <button type="submit" class="btn btn-emerald submit-btn">تسجيل الدخول</button>
+      </form>
+    </div>
 
     {% if brand and brand.support_phone %}
       <div class="support-line">الدعم الفني: {{ brand.support_phone }}</div>

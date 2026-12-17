@@ -123,6 +123,7 @@ struct AppState {
     last_plan: Mutex<Value>,
     noc_fix_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     ephem_keys: Mutex<HashMap<String, ssh::EphemeralSshKey>>,
+    mt_runtime: Mutex<mikrotik::MtRuntime>,
 }
 
 impl AppState {
@@ -501,7 +502,24 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             .map(|x| x.4.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "بانتظار أول دورة قراءة...".to_string());
-        rows.push(json!({
+        let mt_ap = state.mt_runtime.lock().unwrap().get_ap_enrichment(&d.ip);
+        let mt_vlan_name = mt_ap.get("mt_vlan_name").and_then(|v| v.as_str()).unwrap_or("");
+        let mt_dl = mt_ap.get("mt_dl_mbps").and_then(|v| v.as_f64());
+        let mt_ul = mt_ap.get("mt_ul_mbps").and_then(|v| v.as_f64());
+        let snmp_rx = smp.get("rx_mbps").and_then(|v| v.as_f64());
+        let snmp_tx = smp.get("tx_mbps").and_then(|v| v.as_f64());
+        let use_mt_bw = !mt_vlan_name.is_empty()
+            && mt_dl.is_some()
+            && (snmp_rx.is_none() || (snmp_rx == Some(0.0) && mt_dl.unwrap_or(0.0) > 0.0));
+        let eff_rx = if use_mt_bw { json!(mt_dl) } else { smp.get("rx_mbps").cloned().unwrap_or(Value::Null) };
+        let eff_tx = if use_mt_bw { json!(mt_ul) } else { smp.get("tx_mbps").cloned().unwrap_or(Value::Null) };
+        let bw_source = if use_mt_bw || (!mt_vlan_name.is_empty() && snmp_rx.is_some() && mt_dl.unwrap_or(0.0) > 0.0) {
+            "mikrotik_vlan"
+        } else {
+            let _ = snmp_tx;
+            "snmp"
+        };
+        let mut dev_obj = json!({
             "ip": d.ip,
             "hostname": smp.get("hostname").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&d.hostname),
             "custom_name": d.custom_name,
@@ -521,8 +539,9 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             "ram_used_pct": smp.get("ram_used_pct"),
             "mem_pct": smp.get("ram_used_pct"),
             "flash_pct": smp.get("flash_pct"),
-            "rx_mbps": smp.get("rx_mbps"),
-            "tx_mbps": smp.get("tx_mbps"),
+            "rx_mbps": eff_rx,
+            "tx_mbps": eff_tx,
+            "bw_source": bw_source,
             "eth_iface": smp.get("eth_iface").and_then(|v| v.as_str()).unwrap_or(""),
             "eth_speed_mbps": smp.get("eth_speed_mbps"),
             "eth_errors": smp.get("eth_errors"),
@@ -535,7 +554,14 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             "note": note_str,
             "down_since": st.map(|x| x.3.as_str()).unwrap_or(""),
             "last_ts": st.map(|x| x.0.as_str()).unwrap_or(""),
-        }));
+            "mikrotik_ap": mt_ap,
+        });
+        if let (Some(dst), Some(src)) = (dev_obj.as_object_mut(), mt_ap.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        rows.push(dev_obj);
     }
 
     let pm = state.poll_meta.lock().unwrap();
@@ -545,7 +571,7 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
 
     let mut mt_val = pm.mt_payload.clone();
     let today = today_date_tz(&state.tz());
-    let t_sum = state.db.mikrotik_period_summary(&format!("{} 00:00:00", today), &format!("{} 23:59:59", today));
+    let t_sum = state.db.mikrotik_period_summary("today", "اليوم", &format!("{} 00:00:00", today), &format!("{} 23:59:59", today));
     if let Some(obj) = mt_val.as_object_mut() {
         obj.insert("today_summary".to_string(), t_sum);
     }
@@ -599,6 +625,7 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
 
 async fn run_poll_cycle(state: Arc<AppState>) {
     let devs: Vec<db::DeviceRow> = state.db.list_devices().into_iter().filter(|d| d.status != "empty").collect();
+    let known_ap_ips: HashSet<String> = devs.iter().map(|d| d.ip.clone()).collect();
     let comm = state.monitor_key();
     let tz_now = state.now_str();
     let start = Instant::now();
@@ -707,58 +734,34 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         }
     }
 
-    // Poll MikroTik dist & multi-LB routers via SNMP
+    // Poll MikroTik dist & multi-LB routers via SNMP + lightweight read-only RouterOS API
     let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
     let mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
-    let mt_enabled = mt_cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-    let mt_payload = if mt_enabled {
-        let dist_ip = mt_cfg.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let lbs = state.db.get_lb_routers(true);
-        let dist_res = if validate_ipv4(&dist_ip) {
-            mikrotik::poll_router_health_snmp(&dist_ip, &comm).await
-        } else {
-            json!({"online": false})
-        };
-        let mut lb_results = Vec::new();
-        for lb in &lbs {
-            if validate_ipv4(&lb.ip) {
-                let mut r = mikrotik::poll_router_health_snmp(&lb.ip, &comm).await;
-                if let Some(o) = r.as_object_mut() {
-                    o.insert("id".to_string(), json!(lb.id));
-                    o.insert("label".to_string(), json!(lb.name));
-                }
-                lb_results.push(r);
+    let lbs = state.db.get_lb_routers(true);
+    let max_mt_rows = if state.cfg.storage_mode == "usb" { 40000 } else { 4000 };
+    let mt_out = mikrotik::poll_mikrotik_cycle(
+        &state.db,
+        &state.mt_runtime,
+        &mt_cfg,
+        &lbs,
+        &comm,
+        &known_ap_ips,
+        &tz_now,
+        max_mt_rows,
+    )
+    .await;
+    if !mt_out.alerts.is_empty() {
+        let tg_tok = state.db.get_telegram_token();
+        let tg_chat = state.db.get_setting("telegram_chat_id", "");
+        let brand_name = state.db.get_setting("brand_network_name", "");
+        if !tg_tok.is_empty() && !tg_chat.is_empty() {
+            for (kind, key, _sev, msg) in &mt_out.alerts {
+                let cd = if kind.ends_with("_up") { 300 } else { 900 };
+                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, kind, key, msg, cd);
             }
         }
-        let lb_main = lb_results.first().cloned().unwrap_or_else(|| json!({"online": false}));
-        if dist_res.get("online").and_then(|v| v.as_bool()) == Some(true) {
-            state.db.add_mikrotik_sample(
-                &tz_now, "distribution", &dist_ip,
-                dist_res.get("cpu_pct").and_then(|v| v.as_i64()),
-                None,
-                dist_res.get("uptime_sec").and_then(|v| v.as_i64()),
-                dist_res.get("temp_c").and_then(|v| v.as_f64()),
-                dist_res.get("voltage").and_then(|v| v.as_f64()),
-                0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0,
-            );
-        }
-        json!({
-            "enabled": true,
-            "ts": tz_now,
-            "dist": dist_res,
-            "lb": lb_main,
-            "lbs": lb_results,
-            "estiraha_vlans": state.db.get_estiraha_vlans(),
-            "live_reconcile": {
-                "lb_dl_mbps": 0.0, "lb_ul_mbps": 0.0, "lb_total_mbps": 0.0,
-                "vlan_total_mbps": 0.0, "pool172_total_mbps": 0.0,
-                "admin_total_mbps": 0.0, "accounted_total_mbps": 0.0,
-                "loss_mbps": 0.0, "diff_mbps": 0.0, "loss_pct": 0.0
-            }
-        })
-    } else {
-        json!({"enabled": false, "waiting": false})
-    };
+    }
+    let mt_payload = mt_out.payload;
 
     // Policy A1 Watchdog: auto-close any temporary SSH opened by us after TTL (15m)
     let utc_now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -1526,7 +1529,10 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         state.db.set_setting("snmp_community", &mon_key);
     }
 
-    let vlans_loaded = body.get("vlans_loaded").and_then(|v| v.as_bool()).unwrap_or(true);
+    let vlans_loaded = body
+        .get("vlans_loaded")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| body.get("estiraha_vlans").is_some());
     let clean_est = if vlans_loaded {
         let est_in: Vec<String> = body
             .get("estiraha_vlans")
@@ -1538,7 +1544,10 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         state.db.get_estiraha_vlans()
     };
 
-    let wans_loaded = body.get("wans_loaded").and_then(|v| v.as_bool()).unwrap_or(true);
+    let wans_loaded = body
+        .get("wans_loaded")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| body.get("selected_wans").is_some());
     let saved_wans_val: Value = if wans_loaded {
         let sel_wans = body.get("selected_wans").cloned().unwrap_or_else(|| json!([]));
         state.db.set_setting("setup_selected_wans", &serde_json::to_string(&sel_wans).unwrap_or_else(|_| "[]".into()));
@@ -1547,7 +1556,10 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         serde_json::from_str(&state.db.get_setting("setup_selected_wans", "[]")).unwrap_or_else(|_| json!([]))
     };
 
-    let bypass_loaded = body.get("bypass_loaded").and_then(|v| v.as_bool()).unwrap_or(true);
+    let bypass_loaded = body
+        .get("bypass_loaded")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| body.get("admin_bypass_devices").is_some());
     let saved_bypass: Value = if bypass_loaded {
         body.get("admin_bypass_devices").cloned().unwrap_or_else(|| json!([]))
     } else {
@@ -1622,6 +1634,27 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         .or_else(|| prev_mt.get("vlan_noise_floor_mbps").and_then(|v| v.as_f64()))
         .unwrap_or(0.05)
         .clamp(0.0, 5.0);
+    let vlan_tracking = body
+        .get("vlan_tracking_enabled")
+        .and_then(|v| v.as_bool())
+        .or_else(|| prev_mt.get("vlan_tracking_enabled").and_then(|v| v.as_bool()))
+        .unwrap_or(true);
+    let vlan_prefix = body
+        .get("vlan_subnet_prefix")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| prev_mt.get("vlan_subnet_prefix").and_then(|v| v.as_str()))
+        .unwrap_or("10.50.")
+        .trim()
+        .to_string();
+    let ap_prefix = body
+        .get("ap_subnet_prefix")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| prev_mt.get("ap_subnet_prefix").and_then(|v| v.as_str()))
+        .unwrap_or("10.0.2.")
+        .trim()
+        .to_string();
     let mt_obj = json!({
         "enabled": mt_enabled,
         "dist_ip": dist_ip,
@@ -1631,6 +1664,9 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         "api_user": api_user,
         "api_pass_enc": api_pass_enc,
         "estiraha_vlan_name": clean_est.first().cloned().unwrap_or_default(),
+        "vlan_tracking_enabled": vlan_tracking,
+        "vlan_subnet_prefix": vlan_prefix,
+        "ap_subnet_prefix": ap_prefix,
         "vlan_noise_floor_mbps": vlan_noise,
         "admin_bypass_devices": saved_bypass,
     });
@@ -1999,6 +2035,7 @@ async fn api_noc_device(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     let st = states.get(&ip).map(|(ts, on, streak, ds, note, smp)| {
         json!({"last_ts": ts, "online": on, "fail_streak": streak, "down_since": ds, "last_note": note, "last_sample": smp})
     }).unwrap_or_else(|| json!({}));
+    let mt_ap = state.mt_runtime.lock().unwrap().get_ap_enrichment(&ip);
     let payload = json!({
         "ok": true,
         "ip": ip,
@@ -2009,7 +2046,7 @@ async fn api_noc_device(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         "state": st,
         "samples": state.db.recent_snmp_samples_for_ip(&ip, 25),
         "events": state.db.list_snmp_events(25, Some(&ip)),
-        "mikrotik_ap": {}
+        "mikrotik_ap": mt_ap
     });
     Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
 }
@@ -2061,6 +2098,13 @@ async fn api_mt_settings_get(State(state): State<Arc<AppState>>, headers: Header
     if let Some(o) = cfg.as_object_mut() {
         let has_enc = o.get("api_pass_enc").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
         let has_plain = o.get("api_pass").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+        o.entry("dist_ip").or_insert_with(|| json!(""));
+        o.entry("lb_ip").or_insert_with(|| json!(""));
+        o.entry("api_port").or_insert_with(|| json!(8728));
+        o.entry("api_user").or_insert_with(|| json!(""));
+        o.entry("snmp_community").or_insert_with(|| json!(state.monitor_key()));
+        o.entry("vlan_noise_floor_mbps").or_insert_with(|| json!(0.05));
+        o.entry("admin_bypass_devices").or_insert_with(|| json!([]));
         o.insert("has_api_pass".to_string(), json!(has_enc || has_plain));
         o.insert("api_pass".to_string(), json!(""));
         o.remove("api_pass_enc");
@@ -2079,10 +2123,29 @@ async fn api_mt_settings_post(State(state): State<Arc<AppState>>, headers: Heade
 async fn api_mt_reconciliation(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
-    let today = today_date_tz(&state.tz());
-    let start = q.get("start").cloned().unwrap_or_else(|| format!("{} 00:00:00", today));
-    let end = q.get("end").cloned().unwrap_or_else(|| format!("{} 23:59:59", today));
-    Json(json!({"ok": true, "report": state.db.mikrotik_period_summary(&start, &end)})).into_response()
+    let today_s = today_date_tz(&state.tz());
+    let today_d = chrono::NaiveDate::parse_from_str(&today_s, "%Y-%m-%d")
+        .unwrap_or_else(|_| chrono::Utc::now().date_naive());
+    let period = q.get("period").map(|s| s.trim().to_lowercase()).unwrap_or_else(|| "today".into());
+    let (label, start, end) = match period.as_str() {
+        "7d" => {
+            let sd = today_d - chrono::Duration::days(6);
+            ("آخر 7 أيام", format!("{} 00:00:00", sd.format("%Y-%m-%d")), format!("{} 23:59:59", today_s))
+        }
+        "30d" => {
+            let sd = today_d - chrono::Duration::days(29);
+            ("آخر 30 يوماً", format!("{} 00:00:00", sd.format("%Y-%m-%d")), format!("{} 23:59:59", today_s))
+        }
+        "custom" => {
+            let s_in = q.get("start").map(|s| s.trim()).unwrap_or("");
+            let e_in = q.get("end").map(|s| s.trim()).unwrap_or("");
+            let s_ok = if chrono::NaiveDate::parse_from_str(s_in, "%Y-%m-%d").is_ok() { s_in } else { today_s.as_str() };
+            let e_ok = if chrono::NaiveDate::parse_from_str(e_in, "%Y-%m-%d").is_ok() { e_in } else { today_s.as_str() };
+            ("فترة مخصصة", format!("{} 00:00:00", s_ok), format!("{} 23:59:59", e_ok))
+        }
+        _ => ("اليوم", format!("{} 00:00:00", today_s), format!("{} 23:59:59", today_s)),
+    };
+    Json(json!({"ok": true, "report": state.db.mikrotik_period_summary(&period, label, &start, &end)})).into_response()
 }
 
 async fn api_reports(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -2972,6 +3035,7 @@ async fn main() {
         last_plan: Mutex::new(json!({"wave": "custom", "options": {}, "created_at": "", "plans": [], "rules_summary": []})),
         noc_fix_locks: Mutex::new(HashMap::new()),
         ephem_keys: Mutex::new(HashMap::new()),
+        mt_runtime: Mutex::new(mikrotik::MtRuntime::default()),
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {

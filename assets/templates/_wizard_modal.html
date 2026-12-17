@@ -7,22 +7,34 @@
   .rc-backdrop.open { display: flex; }
   .rc-modal {
     width: 100%; max-width: 960px; max-height: 90vh; background: var(--modal-bg);
-    border: 1px solid var(--border-strong); border-radius: var(--radius-lg); display: flex; flex-direction: column;
+    border: 1px solid var(--border-strong); border-top: 3px solid var(--gold-solid);
+    border-radius: 16px; display: flex; flex-direction: column;
     overflow: hidden; box-shadow: var(--shadow-modal); color: var(--text);
   }
   .rc-hdr {
     display: flex; align-items: center; justify-content: space-between; padding: 14px 20px;
     background: var(--root-hdr-bg); border-bottom: 1px solid var(--border-strong);
   }
-  .rc-hdr h2 { margin: 0; font-size: 16px; color: var(--root-hdr-fg); }
-  .rc-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 18px; background: var(--surface-inset); border-bottom: 1px solid var(--border); }
-  .rc-tab { padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--btn-tonal-bg); color: var(--text-2); cursor: pointer; font-size: 12.5px; font-weight: 700; }
+  .rc-hdr h2 { margin: 0; font-size: 16px; font-weight: 800; color: var(--root-hdr-fg); }
+  .rc-tabs { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 18px; background: var(--surface-inset); border-bottom: 1px solid var(--border); }
+  .rc-tab {
+    padding: 7px 12px; border-radius: 9px; border: 1px solid var(--border-strong);
+    background: var(--btn-tonal-bg); color: var(--text-2); cursor: pointer;
+    font-size: 12.5px; font-weight: 700;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms var(--ease-press);
+  }
+  .rc-tab:hover { border-color: var(--gold-solid); }
+  .rc-tab:active { transform: scale(0.96); }
   .rc-tab.active { background: var(--gold-solid); border-color: var(--gold-solid); color: #fff; }
-  .rc-body { padding: 18px 20px; overflow-y: auto; flex: 1; }
+  .rc-body { padding: 18px 20px; overflow-y: auto; flex: 1; font-variant-numeric: tabular-nums; }
   .rc-pane { display: none; }
   .rc-pane.active { display: block; }
-  .rc-card { background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
-  .rc-card h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--gold-fg); }
+  .rc-card {
+    background: var(--surface-inset); border: 1px solid var(--border-strong);
+    border-right: 3px solid var(--gold-solid); border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 14px;
+  }
+  .rc-card h3 { margin: 0 0 8px; font-size: 14.5px; font-weight: 800; color: var(--gold-fg); }
 </style>
 <div class="rc-backdrop" id="rootConsoleBackdrop">
   <div class="rc-modal">

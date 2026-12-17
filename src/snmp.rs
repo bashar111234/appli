@@ -34,6 +34,8 @@ pub const OID_HR_STORAGE_USED: &str = "1.3.6.1.2.1.25.2.3.1.6";
 pub const OID_MT_VOLT_V6: &str = "1.3.6.1.4.1.14988.1.1.3.8.0";
 pub const OID_MT_TEMP_V6: &str = "1.3.6.1.4.1.14988.1.1.3.10.0";
 pub const OID_MT_PROC_TEMP_V6: &str = "1.3.6.1.4.1.14988.1.1.3.11.0";
+pub const OID_MT_GAUGE_NAME: &str = "1.3.6.1.4.1.14988.1.1.3.100.1.2";
+pub const OID_MT_GAUGE_VAL: &str = "1.3.6.1.4.1.14988.1.1.3.100.1.3";
 
 #[derive(Clone, Debug)]
 pub enum SnmpValue {
