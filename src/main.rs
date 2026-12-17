@@ -14,7 +14,7 @@ mod ubus;
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -159,7 +159,7 @@ impl AppState {
             if j.clean_logs.len() > 800 {
                 j.clean_logs.drain(0..200);
             }
-            line = sanitize::sanitize_text_for_admin(&line);
+            line = sanitize::sanitize_text(&line);
             j.clean_logs.push(line);
         }
     }
@@ -895,7 +895,7 @@ fn init_bg_job(state: &Arc<AppState>, kind: &str, mode: &str, targets: &[String]
         started_at: state.now_str(),
         finished_at: String::new(),
         logs: vec![start_msg.to_string()],
-        clean_logs: vec![sanitize::sanitize_text_for_admin(start_msg)],
+        clean_logs: vec![sanitize::sanitize_text(start_msg)],
         wizard_items: items,
     };
     Ok(())
@@ -968,7 +968,7 @@ fn spawn_discovery_job(state: Arc<AppState>, targets: Vec<String>, kind: &str, m
                 }
                 if is_found {
                     j.logs.push(format!("[{}] {} — {}", ip, item_st, note));
-                    j.clean_logs.push(sanitize::sanitize_text_for_admin(&format!("تم اكتشاف {} — {}", ip, note)));
+                    j.clean_logs.push(sanitize::sanitize_text(&format!("تم اكتشاف {} — {}", ip, note)));
                 }
             }));
         }
@@ -2242,12 +2242,13 @@ async fn api_provision_start(State(state): State<Arc<AppState>>, headers: Header
                     ("error", e.clone())
                 }
             };
-            let mut j = st.job.lock().unwrap();
-            j.done = idx + 1;
-            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
-                *it = json!({"ip": ip, "status": st_lbl, "label": ip, "note": nt});
+            {
+                let mut j = st.job.lock().unwrap();
+                j.done = idx + 1;
+                if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                    *it = json!({"ip": ip, "status": st_lbl, "label": ip, "note": nt});
+                }
             }
-            drop(j);
             if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
         }
         let mut j = st.job.lock().unwrap();
@@ -2392,12 +2393,13 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
                     ("error", e)
                 }
             };
-            let mut j = st.job.lock().unwrap();
-            j.done = idx + 1;
-            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
-                *it = json!({"ip": ip, "status": st_lbl, "label": ip, "note": note});
+            {
+                let mut j = st.job.lock().unwrap();
+                j.done = idx + 1;
+                if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                    *it = json!({"ip": ip, "status": st_lbl, "label": ip, "note": note});
+                }
             }
-            drop(j);
             if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
         }
 
@@ -2453,12 +2455,13 @@ async fn api_remediate_preview(State(state): State<Arc<AppState>>, headers: Head
             let p = remediate::preview_single_ap(&st.db, ip, &creds, ek.as_ref(), &sw_ips, &opts, 8, Some(&st.stop_flag), &mut log_fn).await;
             let cnt = p.get("items").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
             plans.push(p);
-            let mut j = st.job.lock().unwrap();
-            j.done = idx + 1;
-            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
-                *it = json!({"ip": ip, "status": "done", "label": ip, "note": format!("{} مقترح", cnt)});
+            {
+                let mut j = st.job.lock().unwrap();
+                j.done = idx + 1;
+                if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                    *it = json!({"ip": ip, "status": "done", "label": ip, "note": format!("{} مقترح", cnt)});
+                }
             }
-            drop(j);
             if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
         }
         let rules_summary = remediate::aggregate_plan_rules(&plans);
@@ -2533,12 +2536,13 @@ async fn api_remediate_apply(State(state): State<Arc<AppState>>, headers: Header
                 res.get("verify").unwrap_or(&json!({})),
                 rb,
             );
-            let mut j = st.job.lock().unwrap();
-            j.done = idx + 1;
-            if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
-                *it = json!({"ip": ip, "status": if ok_r { "done" } else { "error" }, "label": ip, "note": sum_s});
+            {
+                let mut j = st.job.lock().unwrap();
+                j.done = idx + 1;
+                if let Some(it) = j.wizard_items.iter_mut().find(|v| v.get("ip").and_then(|x| x.as_str()) == Some(ip)) {
+                    *it = json!({"ip": ip, "status": if ok_r { "done" } else { "error" }, "label": ip, "note": sum_s});
+                }
             }
-            drop(j);
             if idx + 1 < ips_c.len() { tokio::time::sleep(Duration::from_secs_f64(delay)).await; }
         }
         let mut j = st.job.lock().unwrap();
