@@ -234,10 +234,11 @@ fn decode_uint(bytes: &[u8]) -> u64 {
 
 fn parse_response(buf: &[u8], expected_req_id: i32) -> Option<Vec<(String, SnmpValue)>> {
     let mut p = 0;
-    let (tag, _, m_end) = read_tlv(buf, &mut p)?;
+    let (tag, m_start, m_end) = read_tlv(buf, &mut p)?;
     if tag != 0x30 {
         return None;
     }
+    p = m_start;
     let msg = &buf[..m_end];
     // version
     let (_, _, _) = read_tlv(msg, &mut p)?;

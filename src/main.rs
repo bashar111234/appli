@@ -1516,7 +1516,11 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
     if !dist_ip.is_empty() && !validate_ipv4(&dist_ip) {
         return json_err(StatusCode::BAD_REQUEST, "عنوان IP راوتر التوزيع غير صالح");
     }
-    let mon_key_raw = body.get("monitor_key").and_then(|v| v.as_str()).unwrap_or("");
+    let mon_key_raw = body
+        .get("monitor_key")
+        .or_else(|| body.get("snmp_community"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let mon_key: String = mon_key_raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect();
     if !mon_key.is_empty() {
         state.db.set_setting("snmp_community", &mon_key);
@@ -1608,8 +1612,18 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
     } else {
         lb_saved.len()
     };
+    let mt_enabled = body
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let vlan_noise = body
+        .get("vlan_noise_floor_mbps")
+        .and_then(|v| v.as_f64())
+        .or_else(|| prev_mt.get("vlan_noise_floor_mbps").and_then(|v| v.as_f64()))
+        .unwrap_or(0.05)
+        .clamp(0.0, 5.0);
     let mt_obj = json!({
-        "enabled": true,
+        "enabled": mt_enabled,
         "dist_ip": dist_ip,
         "lb_ip": lb_saved.first().map(|r| r.ip.clone()).unwrap_or(lb_ip),
         "snmp_community": state.monitor_key(),
@@ -1617,6 +1631,7 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         "api_user": api_user,
         "api_pass_enc": api_pass_enc,
         "estiraha_vlan_name": clean_est.first().cloned().unwrap_or_default(),
+        "vlan_noise_floor_mbps": vlan_noise,
         "admin_bypass_devices": saved_bypass,
     });
     state.db.set_setting("mikrotik_settings", &mt_obj.to_string());
