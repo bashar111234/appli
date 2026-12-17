@@ -779,8 +779,9 @@ async function refreshPrepScripts(){
   const p = document.getElementById('prepPass').value.trim() || 'Mon@2026!';
   const port = parseInt(document.getElementById('prepPort').value || '8728', 10);
   document.getElementById('mtApiUser').value = u;
-  if(!STATE.mikrotik || !STATE.mikrotik.has_api_pass){
-    document.getElementById('mtApiPass').value = p;
+  const mtPassEl = document.getElementById('mtApiPass');
+  if((!STATE.mikrotik || !STATE.mikrotik.has_api_pass) && !mtPassEl.value){
+    mtPassEl.value = p;
   }
   document.getElementById('mtApiPort').value = port;
   const r = await apiFetch('/api/setup/mikrotik/prep', {
@@ -936,10 +937,13 @@ async function saveStep3(){
     api_user: apiUser,
     api_pass: apiPass,
     api_port: apiPort,
-    monitor_key: document.getElementById('mtMonKey').value.trim() || 'net_mon_ro',
+    monitor_key: document.getElementById('mtMonKey').value.trim(),
     selected_wans: wans,
     estiraha_vlans: estVlans,
     admin_bypass_devices: bypass,
+    wans_loaded: DISCOVERED_WANS.length > 0,
+    vlans_loaded: DISCOVERED_VLANS.length > 0 || !document.getElementById('hasEstirahaChk').checked,
+    bypass_loaded: DISCOVERED_BYPASS.length > 0,
   };
   const r = await apiFetch('/api/setup/mikrotik/save', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
@@ -947,10 +951,16 @@ async function saveStep3(){
   const j = await r.json();
   if(!j.ok){ showMsg('step3Msg', j.error || 'تعذر حفظ إعدادات المايكروتك', 'err'); return; }
   STATE.topology = SELECTED_TOPO;
-  STATE.selected_wans = wans;
+  STATE.selected_wans = Array.isArray(j.selected_wans) ? j.selected_wans : (payload.wans_loaded ? wans : (STATE.selected_wans || []));
   STATE.estiraha_vlans = j.estiraha_vlans || estVlans;
-  STATE.mikrotik = Object.assign({}, STATE.mikrotik || {}, {dist_ip: distIp, lb_ip: primaryLbIp});
-  STATE.lb_routers = lbRouters;
+  const prevHasPw = !!(STATE.mikrotik && STATE.mikrotik.has_api_pass);
+  STATE.mikrotik = Object.assign({}, STATE.mikrotik || {}, {
+    dist_ip: distIp || (STATE.mikrotik && STATE.mikrotik.dist_ip) || '',
+    lb_ip: primaryLbIp || (STATE.mikrotik && STATE.mikrotik.lb_ip) || '',
+    has_api_pass: (typeof j.has_api_pass === 'boolean') ? j.has_api_pass : (prevHasPw || !!apiPass),
+    admin_bypass_devices: Array.isArray(j.admin_bypass_devices) ? j.admin_bypass_devices : (payload.bypass_loaded ? bypass : ((STATE.mikrotik && STATE.mikrotik.admin_bypass_devices) || []))
+  });
+  if(lbRouters.length) STATE.lb_routers = lbRouters;
   goStep(4);
 }
 
@@ -1180,14 +1190,24 @@ async function initWizard(){
   try{
     document.getElementById('brandTz').value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Aden';
   }catch(e){}
-  const r = await apiFetch('/api/setup/state');
-  const j = await r.json();
-  if(!j.ok) return;
+  let j;
+  try{
+    const r = await apiFetch('/api/setup/state');
+    j = await r.json();
+  }catch(e){
+    showMsg('step1Msg', 'تعذر تحميل الإعدادات المحفوظة — يرجى تحديث الصفحة أو التأكد من تسجيل الدخول.', 'err');
+    return;
+  }
+  if(!j || !j.ok){
+    showMsg('step1Msg', (j && j.error) ? j.error : 'تعذر تحميل الإعدادات المحفوظة.', 'err');
+    return;
+  }
   STATE = j;
 
   if(j.setup_completed){
     document.getElementById('restorePwWrap').style.display = 'block';
     document.getElementById('admCurPwWrap').style.display = 'block';
+    document.querySelectorAll('.step-pill').forEach(p => p.classList.add('done'));
   }
 
   if(j.brand){
@@ -1232,6 +1252,21 @@ async function initWizard(){
     j.lb_routers.slice(1).forEach(lb => addLbRow(lb.name || '', lb.ip || ''));
   }
 
+  // Pre-seed saved WANs, VLANs, and bypassed devices so reopening /setup shows them immediately
+  if(Array.isArray(j.selected_wans) && j.selected_wans.length){
+    DISCOVERED_WANS = j.selected_wans.map(n => ({name: n, type: 'محفوظة', recommended: true}));
+  }
+  if(Array.isArray(j.estiraha_vlans) && j.estiraha_vlans.length){
+    DISCOVERED_VLANS = j.estiraha_vlans.map(n => ({name: n}));
+  }
+  if(j.mikrotik && Array.isArray(j.mikrotik.admin_bypass_devices) && j.mikrotik.admin_bypass_devices.length){
+    DISCOVERED_BYPASS = j.mikrotik.admin_bypass_devices.slice();
+  }
+  if(DISCOVERED_WANS.length || DISCOVERED_VLANS.length || DISCOVERED_BYPASS.length){
+    document.getElementById('mtDiscoveryBox').style.display = 'block';
+    renderDiscoveryChecklists();
+  }
+
   selectTopo(j.topology || 'lb_dist');
   refreshPrepScripts();
   refreshMonScripts();
@@ -1242,7 +1277,10 @@ async function initWizard(){
   if(j.ap_credentials_count > 0){
     const h = document.getElementById('credSavedHint');
     h.style.display = 'block';
-    h.textContent = `✓ يوجد ${j.ap_credentials_count} كلمة مرور محفوظة ومشفّرة مسبقاً — يمكنك الإضافة فوقها أو البدء مباشرة.`;
+    const userSummary = Array.isArray(j.ap_credentials_users) && j.ap_credentials_users.length
+      ? ' (' + j.ap_credentials_users.map(u => `${u.username}: ${u.count}`).join('، ') + ')'
+      : '';
+    h.textContent = `✓ يوجد ${j.ap_credentials_count} كلمة مرور محفوظة ومشفّرة مسبقاً${userSummary} — إضافة كلمات جديدة تُدمج مع المحفوظة ولا تحذفها.`;
   }
   addCredRow('root', ['']);
 

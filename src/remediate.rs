@@ -1150,7 +1150,7 @@ pub async fn preview_single_ap(
     options: &Value,
     wake_timeout: u64,
     stop_flag: Option<&AtomicBool>,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> Value {
     let (alive, _, _) = snmp::wake_host(ip, wake_timeout, stop_flag).await;
     if !alive {
@@ -1190,7 +1190,7 @@ pub async fn apply_single_ap(
     custom_overrides: &Value,
     wake_timeout: u64,
     stop_flag: Option<&AtomicBool>,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> Value {
     let (alive, _, _) = snmp::wake_host(ip, wake_timeout, stop_flag).await;
     if !alive {
@@ -1502,7 +1502,7 @@ pub async fn rollback_single_ap(
     creds: &[CredGroup],
     backup_file: &str,
     wake_timeout: u64,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> Result<String, String> {
     let _ = snmp::wake_host(ip, wake_timeout, None).await;
     let conn = SshConn::connect(ip, creds, 10, true, true, None).await?;

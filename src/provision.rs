@@ -830,7 +830,7 @@ async fn deploy_tar_over_ssh_zero_reboot(
     patch_bytes: &[u8],
     min_overlay_kb: i64,
     stop_flag: Option<&AtomicBool>,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> Result<String, String> {
     let conn = SshConn::connect(ip, creds, 10, true, false, ephem).await?;
     let ssh_lbl = conn.auth_label.clone();
@@ -916,7 +916,7 @@ pub async fn provision_single_ap(
     wake_timeout: u64,
     mode: &str,
     stop_flag: Option<&AtomicBool>,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> (Result<Value, String>, Option<EphemeralSshKey>) {
     let (alive, _, _) = snmp::wake_host(ip, wake_timeout, stop_flag).await;
     if !alive {
@@ -1332,7 +1332,7 @@ pub async fn close_temporary_ssh(
     strategy_used: &str,
     mode: &str,
     ephem: Option<&EphemeralSshKey>,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> Result<String, String> {
     if strategy_used.contains("ubus_live") && ephem.is_none() {
         let (sid_opt, _, _) = ubus::login_ubus(ip, creds, true).await;
@@ -1591,7 +1591,7 @@ pub async fn ssh_deep_audit(
     wake_timeout: u64,
     known_switch_ips: &HashSet<String>,
     stop_flag: Option<&AtomicBool>,
-    log: &mut dyn FnMut(&str),
+    log: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Value, String> {
     let ts_now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let (alive, rtt, _) = snmp::wake_host(ip, wake_timeout, stop_flag).await;

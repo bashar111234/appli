@@ -319,6 +319,24 @@ impl Db {
         );
     }
 
+    pub fn encrypt_value(&self, plain: &str) -> String {
+        let p = plain.trim();
+        if p.is_empty() {
+            String::new()
+        } else {
+            encrypt_secret(&self.enc_key, p)
+        }
+    }
+
+    pub fn decrypt_value(&self, val: &str) -> String {
+        let v = val.trim();
+        if v.is_empty() {
+            String::new()
+        } else {
+            decrypt_secret(&self.enc_key, v)
+        }
+    }
+
     pub fn get_telegram_token(&self) -> String {
         let raw = self.get_setting("telegram_bot_token", "");
         decrypt_secret(&self.enc_key, raw.trim()).trim().to_string()
@@ -401,6 +419,8 @@ impl Db {
     }
 
     pub fn set_lb_routers(&self, routers: Vec<LbRouter>) -> Vec<LbRouter> {
+        let prev_raw = self.get_setting("lb_routers_enc", "");
+        let prev_list: Vec<LbRouter> = serde_json::from_str(&prev_raw).unwrap_or_default();
         let mut saved = Vec::new();
         for (i, mut r) in routers.into_iter().enumerate() {
             r.ip = r.ip.trim().to_string();
@@ -414,8 +434,22 @@ impl Db {
                 r.name = format!("راوتر دمج {}", i + 1);
             }
             r.api_port = validate_port(Some(r.api_port as i64), 8728);
-            if !r.api_pass.is_empty() && !r.api_pass.starts_with("••") {
+            let prev_match = prev_list
+                .iter()
+                .find(|p| (!r.id.is_empty() && p.id == r.id) || p.ip == r.ip);
+            if r.api_pass.is_empty() || r.api_pass.starts_with("••") {
+                r.api_pass = prev_match
+                    .map(|p| p.api_pass.clone())
+                    .unwrap_or_default();
+            } else {
                 r.api_pass = encrypt_secret(&self.enc_key, &r.api_pass);
+            }
+            if r.selected_wans.is_empty() {
+                if let Some(pm) = prev_match {
+                    if !pm.selected_wans.is_empty() {
+                        r.selected_wans = pm.selected_wans.clone();
+                    }
+                }
             }
             saved.push(r);
         }
@@ -460,6 +494,53 @@ impl Db {
             }
         }
         if let Ok(j) = serde_json::to_string(&out) {
+            self.set_setting("ap_credentials_enc", &j);
+        }
+    }
+
+    pub fn merge_ap_credentials(&self, groups: Vec<CredGroup>) {
+        let raw = self.get_setting("ap_credentials_enc", "");
+        let mut existing: Vec<CredGroup> = serde_json::from_str(&raw).unwrap_or_default();
+        for g in groups {
+            let u_raw = g.username.trim();
+            let user = if u_raw.is_empty() { "root" } else { u_raw };
+            let incoming: Vec<String> = g
+                .passwords
+                .into_iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty() && !p.starts_with("••"))
+                .collect();
+            if incoming.is_empty() {
+                continue;
+            }
+            if let Some(pos) = existing.iter().position(|e| e.username.eq_ignore_ascii_case(user)) {
+                let mut seen: std::collections::HashSet<String> = existing[pos]
+                    .passwords
+                    .iter()
+                    .map(|ep| decrypt_secret(&self.enc_key, ep))
+                    .collect();
+                for pw in incoming {
+                    if seen.insert(pw.clone()) {
+                        existing[pos].passwords.push(encrypt_secret(&self.enc_key, &pw));
+                    }
+                }
+            } else {
+                let mut seen = std::collections::HashSet::new();
+                let mut enc_pws = Vec::new();
+                for pw in incoming {
+                    if seen.insert(pw.clone()) {
+                        enc_pws.push(encrypt_secret(&self.enc_key, &pw));
+                    }
+                }
+                if !enc_pws.is_empty() {
+                    existing.push(CredGroup {
+                        username: user.to_string(),
+                        passwords: enc_pws,
+                    });
+                }
+            }
+        }
+        if let Ok(j) = serde_json::to_string(&existing) {
             self.set_setting("ap_credentials_enc", &j);
         }
     }

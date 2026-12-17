@@ -4,10 +4,11 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use md5::{Digest as Md5Digest, Md5};
+use rand::RngCore;
 use russh::client::{self, AuthResult, Config, Handler};
-use russh::keys::{Algorithm, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use russh::ChannelMsg;
-use russh::{cipher, kex, mac, negotiation::Preferred};
+use russh::{cipher, kex, mac, Preferred};
 use sha2::{Sha256, Sha512};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -25,9 +26,10 @@ pub struct EphemeralSshKey {
 }
 
 pub fn generate_ephemeral_ed25519() -> Result<EphemeralSshKey, String> {
-    let mut rng = russh::keys::safe_rng();
-    let priv_key = PrivateKey::random(&mut rng, Algorithm::Ed25519)
-        .map_err(|e| format!("Ed25519 keygen err: {}", e))?;
+    let mut seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut seed);
+    let kp = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&seed);
+    let priv_key = PrivateKey::from(kp);
     let pub_raw = priv_key
         .public_key()
         .to_openssh()
@@ -441,7 +443,7 @@ fn crypt_sha256_or_512(key: &[u8], salt_part: &str, is_512: bool) -> Option<Stri
         }
     };
 
-    let mut alt = digest_slice(&[key, salt, key]);
+    let alt = digest_slice(&[key, salt, key]);
     let mut ctx_buf = Vec::new();
     ctx_buf.extend_from_slice(key);
     ctx_buf.extend_from_slice(salt);

@@ -104,6 +104,9 @@ struct PollMeta {
     poll_total: usize,
     last_poll_ts: String,
     last_duration_ms: u64,
+    last_poll_instant: Option<Instant>,
+    cycle_count: u64,
+    last_error: String,
     mt_payload: Value,
 }
 
@@ -547,6 +550,16 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
         obj.insert("today_summary".to_string(), t_sum);
     }
 
+    let next_in_sec = if pm.enabled {
+        match pm.last_poll_instant {
+            Some(inst) => pm.interval.saturating_sub(inst.elapsed().as_secs()),
+            None => pm.interval,
+        }
+    } else {
+        0
+    };
+    let last_cycle_dur = ((pm.last_duration_ms as f64) / 1000.0 * 10.0).round() / 10.0;
+
     let payload = json!({
         "ok": true,
         "meta": {
@@ -556,7 +569,12 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             "poll_done": pm.poll_done,
             "poll_total": pm.poll_total,
             "last_poll_ts": pm.last_poll_ts,
-            "last_duration_ms": pm.last_duration_ms
+            "last_duration_ms": pm.last_duration_ms,
+            "last_cycle_at": pm.last_poll_ts,
+            "last_cycle_dur": last_cycle_dur,
+            "next_in_sec": next_in_sec,
+            "cycle_count": pm.cycle_count,
+            "last_error": pm.last_error
         },
         "kpi": {
             "total": total,
@@ -677,10 +695,16 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             }
             let mut pm = st.poll_meta.lock().unwrap();
             pm.poll_done += 1;
+            (is_on == 1, sample.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 1)
         }));
     }
+    let mut online_cnt = 0usize;
+    let mut snmp_ok_cnt = 0usize;
     for h in handles {
-        let _ = h.await;
+        if let Ok((on, sok)) = h.await {
+            if on { online_cnt += 1; }
+            if sok { snmp_ok_cnt += 1; }
+        }
     }
 
     // Poll MikroTik dist & multi-LB routers via SNMP
@@ -754,11 +778,31 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         }
     }
 
+    let mt_any_ok = mt_payload
+        .get("dist")
+        .and_then(|d| d.get("online"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || mt_payload
+            .get("lbs")
+            .and_then(|a| a.as_array())
+            .map(|arr| arr.iter().any(|r| r.get("online").and_then(|v| v.as_bool()).unwrap_or(false)))
+            .unwrap_or(false);
     let dur = start.elapsed().as_millis() as u64;
     let mut pm = state.poll_meta.lock().unwrap();
     pm.polling = false;
     pm.last_poll_ts = tz_now;
     pm.last_duration_ms = dur;
+    pm.last_poll_instant = Some(Instant::now());
+    pm.cycle_count += 1;
+    if online_cnt > 0 && snmp_ok_cnt == 0 && !mt_any_ok {
+        pm.last_error = format!(
+            "لا توجد استجابة SNMP من أي جهاز ({} جهاز متصل عبر Ping) — تأكد من مطابقة مفتاح المراقبة (Community) والسماح بعنوان IP لهذا الجهاز في المايكروتك والأكسسات.",
+            online_cnt
+        );
+    } else {
+        pm.last_error.clear();
+    }
     pm.mt_payload = mt_payload;
 }
 
@@ -1169,14 +1213,19 @@ async fn api_setup_state(State(state): State<Arc<AppState>>, headers: HeaderMap)
     let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
     let mut mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
     if let Some(o) = mt_cfg.as_object_mut() {
-        let has_pw = o.get("api_pass").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
-        o.insert("has_api_pass".to_string(), json!(has_pw));
+        let has_enc = o.get("api_pass_enc").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+        let has_plain = o.get("api_pass").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+        o.insert("has_api_pass".to_string(), json!(has_enc || has_plain));
         o.insert("api_pass".to_string(), json!(""));
+        o.remove("api_pass_enc");
     }
     let tg_tok = state.db.get_telegram_token();
-    let tg_masked = if tg_tok.len() > 12 {
-        format!("{}••••{}", &tg_tok[..6], &tg_tok[tg_tok.len() - 4..])
-    } else if !tg_tok.is_empty() {
+    let tg_chars: Vec<char> = tg_tok.chars().collect();
+    let tg_masked = if tg_chars.len() > 12 {
+        let head: String = tg_chars.iter().take(6).collect();
+        let tail: String = tg_chars.iter().skip(tg_chars.len() - 4).collect();
+        format!("{}••••{}", head, tail)
+    } else if !tg_chars.is_empty() {
         "••••••".to_string()
     } else {
         String::new()
@@ -1201,6 +1250,10 @@ async fn api_setup_state(State(state): State<Arc<AppState>>, headers: HeaderMap)
         })
         .collect();
     let cred_cnt: usize = creds.iter().map(|c| c.passwords.len()).sum();
+    let cred_users: Vec<Value> = creds
+        .iter()
+        .map(|c| json!({"username": c.username, "count": c.passwords.len()}))
+        .collect();
 
     Json(json!({
         "ok": true,
@@ -1217,6 +1270,7 @@ async fn api_setup_state(State(state): State<Arc<AppState>>, headers: HeaderMap)
         "estiraha_vlans": state.db.get_estiraha_vlans(),
         "ap_subnets": ap_subs,
         "ap_credentials_masked": creds,
+        "ap_credentials_users": cred_users,
         "ap_credentials_count": cred_cnt,
         "usb_drives": detect_usb_drives(),
         "db_on_usb": state.db.get_setting("db_on_usb", "0") == "1",
@@ -1396,15 +1450,37 @@ async fn api_setup_mt_verify(State(state): State<Arc<AppState>>, headers: Header
     let net = detect_server_net_info();
     let ip = body.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim();
     let port = validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728);
-    let user = body.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let pass = body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("");
+    let mut user = body.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mut pass = body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let role = body.get("role").and_then(|v| v.as_str()).unwrap_or("distribution");
+    if pass.is_empty() || pass.starts_with("••") {
+        let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+        let prev_mt: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+        if let Some(lb_match) = state.db.get_lb_routers(true).into_iter().find(|r| r.ip == ip) {
+            if !lb_match.api_pass.is_empty() {
+                pass = lb_match.api_pass;
+            }
+            if user.is_empty() && !lb_match.api_user.is_empty() {
+                user = lb_match.api_user;
+            }
+        }
+        if pass.is_empty() {
+            if let Some(enc) = prev_mt.get("api_pass_enc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                pass = state.db.decrypt_value(enc);
+            } else if let Some(pl) = prev_mt.get("api_pass").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                pass = pl.to_string();
+            }
+        }
+        if user.is_empty() {
+            user = prev_mt.get("api_user").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+    }
     let mac = net.get("mac").and_then(|v| v.as_str()).unwrap_or("");
     let fb = net.get("ip").and_then(|v| v.as_str()).unwrap_or("");
     if user.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال اسم المستخدم للمايكروتك");
     }
-    match mikrotik::verify_and_locate(ip, port, user, pass, mac, fb, role).await {
+    match mikrotik::verify_and_locate(ip, port, &user, &pass, mac, fb, role).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
     }
@@ -1418,13 +1494,25 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
     if let Err(e) = require_setup_api(&state, &sess) {
         return e;
     }
+    let prev_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let prev_mt: Value = serde_json::from_str(&prev_raw).unwrap_or_else(|_| json!({}));
+
     let topo = body.get("topology").and_then(|v| v.as_str()).unwrap_or("lb_dist");
     state.db.set_setting("setup_topology", topo);
     if topo == "none" {
-        state.db.set_setting("mikrotik_settings", r#"{"enabled":false}"#);
+        let mut disabled_mt = prev_mt.clone();
+        if let Some(o) = disabled_mt.as_object_mut() {
+            o.insert("enabled".to_string(), json!(false));
+        }
+        state.db.set_setting("mikrotik_settings", &disabled_mt.to_string());
         return Json(json!({"ok": true, "skipped": true})).into_response();
     }
-    let dist_ip = body.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_in = body.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_ip = if dist_in.is_empty() {
+        prev_mt.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    } else {
+        dist_in
+    };
     if !dist_ip.is_empty() && !validate_ipv4(&dist_ip) {
         return json_err(StatusCode::BAD_REQUEST, "عنوان IP راوتر التوزيع غير صالح");
     }
@@ -1433,21 +1521,64 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
     if !mon_key.is_empty() {
         state.db.set_setting("snmp_community", &mon_key);
     }
-    let est_in: Vec<String> = body
-        .get("estiraha_vlans")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-        .unwrap_or_default();
-    let clean_est = state.db.set_estiraha_vlans(&est_in);
 
-    let sel_wans = body.get("selected_wans").cloned().unwrap_or_else(|| json!([]));
-    state.db.set_setting("setup_selected_wans", &serde_json::to_string(&sel_wans).unwrap_or_else(|_| "[]".into()));
+    let vlans_loaded = body.get("vlans_loaded").and_then(|v| v.as_bool()).unwrap_or(true);
+    let clean_est = if vlans_loaded {
+        let est_in: Vec<String> = body
+            .get("estiraha_vlans")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        state.db.set_estiraha_vlans(&est_in)
+    } else {
+        state.db.get_estiraha_vlans()
+    };
+
+    let wans_loaded = body.get("wans_loaded").and_then(|v| v.as_bool()).unwrap_or(true);
+    let saved_wans_val: Value = if wans_loaded {
+        let sel_wans = body.get("selected_wans").cloned().unwrap_or_else(|| json!([]));
+        state.db.set_setting("setup_selected_wans", &serde_json::to_string(&sel_wans).unwrap_or_else(|_| "[]".into()));
+        sel_wans
+    } else {
+        serde_json::from_str(&state.db.get_setting("setup_selected_wans", "[]")).unwrap_or_else(|_| json!([]))
+    };
+
+    let bypass_loaded = body.get("bypass_loaded").and_then(|v| v.as_bool()).unwrap_or(true);
+    let saved_bypass: Value = if bypass_loaded {
+        body.get("admin_bypass_devices").cloned().unwrap_or_else(|| json!([]))
+    } else {
+        prev_mt.get("admin_bypass_devices").cloned().unwrap_or_else(|| json!([]))
+    };
+
+    let api_port = validate_port(
+        body.get("api_port").and_then(|v| v.as_i64()).or_else(|| prev_mt.get("api_port").and_then(|v| v.as_i64())),
+        8728,
+    );
+    let api_user_in = body.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let api_user = if api_user_in.is_empty() {
+        prev_mt.get("api_user").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    } else {
+        api_user_in
+    };
+    let api_pass_in = body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let api_pass_enc = if !api_pass_in.is_empty() && !api_pass_in.starts_with("••") {
+        state.db.encrypt_value(&api_pass_in)
+    } else if let Some(enc) = prev_mt.get("api_pass_enc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        enc.to_string()
+    } else if let Some(pl) = prev_mt.get("api_pass").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        state.db.encrypt_value(pl)
+    } else {
+        String::new()
+    };
 
     let mut lb_saved = Vec::new();
     if let Some(arr) = body.get("lb_routers").and_then(|v| v.as_array()) {
         let mut parsed = Vec::new();
         for item in arr {
-            if let Ok(r) = serde_json::from_value::<LbRouter>(item.clone()) {
+            if let Ok(mut r) = serde_json::from_value::<LbRouter>(item.clone()) {
+                if !wans_loaded && r.id == "lb1" {
+                    r.selected_wans.clear();
+                }
                 parsed.push(r);
             }
         }
@@ -1455,30 +1586,49 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
             lb_saved = state.db.set_lb_routers(parsed);
         }
     }
-    let lb_ip = body.get("lb_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    if lb_saved.is_empty() && validate_ipv4(&lb_ip) {
+    let lb_ip_in = body.get("lb_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let lb_ip = if lb_ip_in.is_empty() {
+        prev_mt.get("lb_ip").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    } else {
+        lb_ip_in
+    };
+    if lb_saved.is_empty() && validate_ipv4(&lb_ip) && (topo == "lb_dist" || topo == "multi_lb") {
         lb_saved = state.db.set_lb_routers(vec![LbRouter {
             id: "lb1".into(),
             name: "راوتر الدمج الرئيسي".into(),
             ip: lb_ip.clone(),
-            api_port: validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728),
-            api_user: body.get("api_user").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            api_pass: body.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            api_port,
+            api_user: api_user.clone(),
+            api_pass: api_pass_in.clone(),
             selected_wans: Vec::new(),
         }]);
     }
+    let existing_lb_count = if lb_saved.is_empty() {
+        state.db.get_lb_routers(false).len()
+    } else {
+        lb_saved.len()
+    };
     let mt_obj = json!({
         "enabled": true,
         "dist_ip": dist_ip,
         "lb_ip": lb_saved.first().map(|r| r.ip.clone()).unwrap_or(lb_ip),
         "snmp_community": state.monitor_key(),
-        "api_port": validate_port(body.get("api_port").and_then(|v| v.as_i64()), 8728),
-        "api_user": body.get("api_user").and_then(|v| v.as_str()).unwrap_or(""),
+        "api_port": api_port,
+        "api_user": api_user,
+        "api_pass_enc": api_pass_enc,
         "estiraha_vlan_name": clean_est.first().cloned().unwrap_or_default(),
+        "admin_bypass_devices": saved_bypass,
     });
     state.db.set_setting("mikrotik_settings", &mt_obj.to_string());
     state.poll_notify.notify_one();
-    Json(json!({"ok": true, "estiraha_vlans": clean_est, "lb_count": lb_saved.len()})).into_response()
+    Json(json!({
+        "ok": true,
+        "estiraha_vlans": clean_est,
+        "selected_wans": saved_wans_val,
+        "admin_bypass_devices": saved_bypass,
+        "has_api_pass": !api_pass_enc.is_empty(),
+        "lb_count": existing_lb_count
+    })).into_response()
 }
 
 async fn api_setup_aps_discover(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -1506,7 +1656,12 @@ async fn api_setup_aps_discover(State(state): State<Arc<AppState>>, headers: Hea
             }
         }
         if !groups.is_empty() {
-            state.db.set_ap_credentials(groups);
+            let replace = body.get("replace_credentials").and_then(|v| v.as_bool()).unwrap_or(false);
+            if replace {
+                state.db.set_ap_credentials(groups);
+            } else {
+                state.db.merge_ap_credentials(groups);
+            }
         }
     }
     let mut excl = HashSet::new();
@@ -1667,6 +1822,8 @@ async fn api_setup_restore(State(state): State<Arc<AppState>>, headers: HeaderMa
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل حفظ الملف: {}", e));
     }
     let dst = std::path::PathBuf::from(state.db.db_path());
+    let _ = fs::remove_file(format!("{}-wal", dst.display()));
+    let _ = fs::remove_file(format!("{}-shm", dst.display()));
     if let Err(e) = fs::copy(&tmp_path, &dst) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل استبدال القاعدة: {}", e));
     }
@@ -1887,7 +2044,11 @@ async fn api_mt_settings_get(State(state): State<Arc<AppState>>, headers: Header
     let raw = state.db.get_setting("mikrotik_settings", "{}");
     let mut cfg: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({"enabled": false}));
     if let Some(o) = cfg.as_object_mut() {
+        let has_enc = o.get("api_pass_enc").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+        let has_plain = o.get("api_pass").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+        o.insert("has_api_pass".to_string(), json!(has_enc || has_plain));
         o.insert("api_pass".to_string(), json!(""));
+        o.remove("api_pass_enc");
         o.insert("lb_routers".to_string(), json!(state.db.get_lb_routers(false)));
     }
     Json(json!({"ok": true, "settings": cfg})).into_response()
@@ -2783,6 +2944,9 @@ async fn main() {
             poll_total: 0,
             last_poll_ts: String::new(),
             last_duration_ms: 0,
+            last_poll_instant: None,
+            cycle_count: 0,
+            last_error: String::new(),
             mt_payload: json!({"enabled": false, "waiting": true}),
         }),
         poll_notify: Notify::new(),
