@@ -2,10 +2,19 @@
 name = "alqanas-rs"
 version = "0.1.0"
 edition = "2021"
+default-run = "alqanas-rs"
 description = "ALQANAS Network Appliance - Rust Lab MVP (kt,kt9200ti / IPQ4019)"
 
+[[bin]]
+name = "alqanas-rs"
+path = "src/main.rs"
+
+[[bin]]
+name = "alqanas-sign"
+path = "src/bin/alqanas_sign.rs"
+
 [dependencies]
-axum = { version = "0.7", features = ["multipart"] }
+axum = { version = "0.7", features = ["multipart", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "process", "sync", "fs", "signal", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

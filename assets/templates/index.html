@@ -398,7 +398,7 @@ tbody tr:hover td{background:var(--row-hover)}
       <div class="sub-box" style="border-right:4px solid var(--warn)">
         <div style="font-weight:700;color:var(--warn-fg);margin-bottom:4px">عنوان IP الإنقاذ الثابت (Rescue Static IP)</div>
         <div style="font-size:.82rem;color:var(--muted);line-height:1.6">
-          العنوان الاحتياطي القياسي للوصول المباشر للجهاز عند تغيّر DHCP: <strong class="mono" style="color:var(--text)">{{ rescue_ip or '192.168.88.250' }}</strong>
+          العنوان الاحتياطي القياسي للوصول المباشر للجهاز عند تغيّر DHCP: <strong class="mono" style="color:var(--text)">{{ rescue_ip or '192.168.99.1' }}</strong>
           (مُوثّق للمطوّر/المالك فقط — لا يُعدّل على واجهة الشبكة الحية تلقائياً دون أمر صريح).
         </div>
       </div>
@@ -410,17 +410,39 @@ tbody tr:hover td{background:var(--row-hover)}
       </div>
     </div>
 
-    <!-- Root Tab 2: Platforms & Patches -->
+    <!-- Root Tab 2: Platforms, Patch Upload & Signed Strategy Packs -->
     <div class="rpanel" id="rtab-2">
-      <div class="sub-box">
-        <div style="font-weight:700;margin-bottom:8px">الباتشات المثبّتة حالياً ({{ patches|length }}):</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <div class="sub-box" style="margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-weight:700">الباتشات المثبّتة حالياً (<span id="patchesCount">{{ patches|length }}</span>):</div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <input type="file" id="patchUploadFile" accept=".gz,.tgz" style="font-size:.78rem;max-width:230px">
+            <button class="btn btn-emerald btn-sm" type="button" onclick="uploadRootPatch()">⬆ رفع باتش جديد</button>
+          </div>
+        </div>
+        <div id="patchesListWrap" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
           {% for p in patches %}
-          <span class="badge b-info mono">{{ p }}</span>
+          <span class="badge b-info mono">{{ p }} <button type="button" onclick="deleteRootPatch('{{ p }}')" style="background:none;border:0;color:inherit;cursor:pointer;font-weight:900;margin-right:4px" title="حذف">×</button></span>
           {% else %}
           <span style="color:var(--muted);font-size:.82rem">لا توجد ملفات باتش في المجلد</span>
           {% endfor %}
         </div>
+        <div id="patchUploadMsg" style="font-size:.78rem;color:var(--muted)"></div>
+      </div>
+      <div class="sub-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-weight:700">حزم الاستراتيجيات الموقّعة (Signed Strategy Packs — Ed25519):</div>
+          <button class="btn btn-sm" type="button" onclick="loadRootPacks()">🔄 تحديث الحزم</button>
+        </div>
+        <div id="packsListWrap" style="margin-bottom:10px;font-size:.82rem;color:var(--muted)">اضغط تحديث لعرض الحزم...</div>
+        <details style="margin-top:6px">
+          <summary style="cursor:pointer;font-weight:700;font-size:.84rem;color:var(--info-fg)">➕ إضافة حزمة Strategy Pack موقّعة (JSON)</summary>
+          <textarea id="packJsonInput" rows="6" dir="ltr" placeholder='{"id":"custom_ap","name":"...","signature_hex":"..."}' style="width:100%;margin-top:8px;font-family:monospace;font-size:.78rem"></textarea>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+            <button class="btn btn-emerald btn-sm" type="button" onclick="uploadRootPack()">حفظ والتحقق من توقيع Ed25519</button>
+            <span id="packUploadMsg" style="font-size:.78rem;color:var(--muted)"></span>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -451,9 +473,37 @@ tbody tr:hover td{background:var(--row-hover)}
           <button class="btn btn-danger btn-sm" type="button" id="btnSshClose" onclick="toggleRootSsh(false)">🔒 إغلاق وتعطيل SSH</button>
         </div>
       </div>
-      <div class="stub-grid">
-        <button class="btn" type="button" onclick="toast('تحديث OTA — جاهز لمرحلة القفل التجاري')">تحديث النظام OTA</button>
-        <button class="btn" type="button" onclick="toast('سجل الرام الحي — متاح عبر /api/health')">عرض سجل الرام الحي</button>
+      <!-- Interactive Web SSH Terminal (Coupled to Dropbear SSH toggle) -->
+      <div class="sub-box" style="margin-bottom:12px;border-right:4px solid var(--ok-solid)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <div style="font-weight:700">تيرمينال SSH التفاعلي المدمج (مربوط بزر فتح/إغلاق SSH)</div>
+            <div style="font-size:.78rem;color:var(--muted)">يُمنع فتح الجلسة وتُغلق تلقائياً فور إيقاف خدمة SSH أعلاه.</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <span id="webTermBadge" class="badge b-muted">غير متصل</span>
+            <button class="btn btn-emerald btn-sm" type="button" id="btnTermConnect" onclick="connectWebTerminal()">▶ فتح التيرمينال</button>
+            <button class="btn btn-danger btn-sm" type="button" id="btnTermDisconnect" onclick="disconnectWebTerminal()" style="display:none">■ قطع الاتصال</button>
+            <button class="btn btn-sm" type="button" onclick="document.getElementById('webTermOut').textContent=''">مسح</button>
+          </div>
+        </div>
+        <pre id="webTermOut" dir="ltr" style="background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:10px;height:210px;overflow:auto;font-size:.78rem;text-align:left;margin:0 0 8px;white-space:pre-wrap">جاهز — افتح خدمة SSH أعلاه ثم اضغط «فتح التيرمينال».</pre>
+        <div style="display:flex;gap:6px" dir="ltr">
+          <input type="text" id="webTermCmd" placeholder="أدخل أمراً واضغط Enter (مثال: free -m; df -h; logread | tail -n 20)" style="flex:1;font-family:monospace;font-size:.82rem" onkeydown="if(event.key==='Enter'){sendWebTermCmd();}">
+          <button class="btn btn-sm" type="button" onclick="sendWebTermCmd()">إرسال ↵</button>
+        </div>
+      </div>
+
+      <!-- Live RAM & Storage Monitor + OTA placeholder -->
+      <div class="sub-box" style="margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-weight:700">📊 سجل الرام والموارد والتخزين الحي</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-sm" type="button" onclick="loadRootSysMetrics()">🔄 تحديث الموارد الحية</button>
+            <button class="btn btn-sm" type="button" onclick="toast('تحديث OTA الموقّع — جاهز لمرحلة الأمان الـ 7 طبقات')">تحديث النظام OTA</button>
+          </div>
+        </div>
+        <div id="sysMetricsPanel" style="font-size:.82rem;color:var(--muted)">اضغط «تحديث الموارد الحية» لعرض استهلاك الرام والتخزين وسجل الـ 60 دقيقة الأخيرة...</div>
       </div>
     </div>
 
@@ -1175,9 +1225,156 @@ function switchRootTab(n, btn){
   btn.classList.add('active');
   const p = document.getElementById('rtab-' + n);
   if(p) p.classList.add('active');
+  if(n === 2) loadRootPacks();
   if(n === 3) loadRootProfiles();
-  if(n === 4) loadRootSshStatus();
+  if(n === 4){ loadRootSshStatus(); loadRootSysMetrics(); }
   if(n === 5) loadRootWatchdog();
+}
+function renderPatchesList(patches){
+  const cnt = document.getElementById('patchesCount');
+  const wrap = document.getElementById('patchesListWrap');
+  if(cnt) cnt.textContent = String((patches || []).length);
+  if(!wrap) return;
+  wrap.innerHTML = (patches && patches.length)
+    ? patches.map(p => `<span class="badge b-info mono">${esc(p)} <button type="button" onclick="deleteRootPatch('${esc(p)}')" style="background:none;border:0;color:inherit;cursor:pointer;font-weight:900;margin-right:4px" title="حذف">×</button></span>`).join('')
+    : '<span style="color:var(--muted);font-size:.82rem">لا توجد ملفات باتش في المجلد</span>';
+}
+async function uploadRootPatch(){
+  const inp = document.getElementById('patchUploadFile');
+  const msg = document.getElementById('patchUploadMsg');
+  if(!inp || !inp.files || !inp.files.length){ toast('اختر ملف باتش (.tar.gz) أولاً'); return; }
+  const fd = new FormData();
+  fd.append('file', inp.files[0]);
+  if(msg) msg.textContent = 'جاري رفع الباتش...';
+  const r = await apiFetch('/api/root/patches/upload', {method:'POST', body: fd});
+  const j = await r.json();
+  if(j.ok){
+    renderPatchesList(j.patches);
+    inp.value = '';
+    if(msg){ msg.style.color = 'var(--ok-fg)'; msg.textContent = j.message || 'تم الرفع ✓'; }
+    toast(j.message || 'تم رفع الباتش ✓');
+  } else {
+    if(msg){ msg.style.color = 'var(--crit-fg)'; msg.textContent = j.error || 'فشل الرفع'; }
+    toast(j.error || 'فشل الرفع');
+  }
+}
+async function deleteRootPatch(name){
+  if(!confirm(`تأكيد حذف الباتش ${name}؟`)) return;
+  const r = await apiFetch(`/api/root/patches/${encodeURIComponent(name)}`, {method:'DELETE'});
+  const j = await r.json();
+  if(j.ok){ renderPatchesList(j.patches); toast('تم حذف الباتش ✓'); }
+  else toast(j.error || 'تعذر الحذف');
+}
+async function loadRootPacks(){
+  const wrap = document.getElementById('packsListWrap');
+  if(!wrap) return;
+  const r = await apiFetch('/api/root/packs');
+  const j = await r.json();
+  const packs = j.packs || [];
+  wrap.innerHTML = packs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${packs.map(pk => {
+    const srcCls = pk.source === 'signed_pack' ? 'b-ok' : (pk.source === 'builtin' ? 'b-info' : 'b-warn');
+    const delBtn = pk.source !== 'builtin' ? ` <button type="button" onclick="deleteRootPack('${esc(pk.id)}')" style="background:none;border:0;color:inherit;cursor:pointer;font-weight:900">×</button>` : '';
+    return `<span class="badge ${srcCls}">${esc(pk.name || pk.id)} <small class="mono">(${esc(pk.source || 'builtin')})</small>${delBtn}</span>`;
+  }).join('')}</div>` : '<span style="color:var(--muted)">لا توجد حزم</span>';
+}
+async function uploadRootPack(){
+  const ta = document.getElementById('packJsonInput');
+  const msg = document.getElementById('packUploadMsg');
+  if(!ta || !ta.value.trim()){ toast('أدخل JSON الحزمة أولاً'); return; }
+  let parsed;
+  try { parsed = JSON.parse(ta.value); } catch(e){ toast('صيغة JSON غير صالحة'); return; }
+  const r = await apiFetch('/api/root/packs', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(parsed)
+  });
+  const j = await r.json();
+  if(j.ok){
+    ta.value = '';
+    if(msg){ msg.style.color = 'var(--ok-fg)'; msg.textContent = `تم التحقق والحفظ (${j.source}) ✓`; }
+    toast('تم حفظ حزمة Strategy Pack ✓');
+    loadRootPacks();
+  } else {
+    if(msg){ msg.style.color = 'var(--crit-fg)'; msg.textContent = j.error || 'مرفوض'; }
+    toast(j.error || 'فشل التحقق من التوقيع');
+  }
+}
+async function deleteRootPack(id){
+  if(!confirm(`تأكيد حذف الحزمة ${id}؟`)) return;
+  const r = await apiFetch(`/api/root/packs/${encodeURIComponent(id)}`, {method:'DELETE'});
+  const j = await r.json();
+  if(j.ok){ toast('تم حذف الحزمة ✓'); loadRootPacks(); }
+  else toast(j.error || 'تعذر الحذف');
+}
+let webTermWs = null;
+function setTermUiState(connected){
+  const bdg = document.getElementById('webTermBadge');
+  const bCon = document.getElementById('btnTermConnect');
+  const bDis = document.getElementById('btnTermDisconnect');
+  if(bdg){ bdg.className = 'badge ' + (connected ? 'b-ok' : 'b-muted'); bdg.textContent = connected ? 'متصل ●' : 'غير متصل'; }
+  if(bCon) bCon.style.display = connected ? 'none' : '';
+  if(bDis) bDis.style.display = connected ? '' : 'none';
+}
+function connectWebTerminal(){
+  if(webTermWs && webTermWs.readyState === WebSocket.OPEN) return;
+  const out = document.getElementById('webTermOut');
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/api/root/terminal/ws`);
+  webTermWs = ws;
+  ws.onopen = () => {
+    setTermUiState(true);
+    if(out) out.textContent = '';
+  };
+  ws.onmessage = (ev) => {
+    if(!out) return;
+    out.textContent += ev.data;
+    if(out.textContent.length > 60000) out.textContent = out.textContent.slice(-45000);
+    out.scrollTop = out.scrollHeight;
+  };
+  ws.onerror = () => {
+    if(out) out.textContent += '\n[تعذر الاتصال بالتيرمينال — تأكد أن خدمة SSH مفتوحة أولاً]\n';
+    setTermUiState(false);
+  };
+  ws.onclose = () => {
+    setTermUiState(false);
+    webTermWs = null;
+  };
+}
+function disconnectWebTerminal(){
+  if(webTermWs){
+    try { webTermWs.send(JSON.stringify({type:'close'})); } catch(_){}
+    webTermWs.close();
+    webTermWs = null;
+  }
+  setTermUiState(false);
+}
+function sendWebTermCmd(){
+  const inp = document.getElementById('webTermCmd');
+  if(!inp) return;
+  const cmd = inp.value;
+  if(!webTermWs || webTermWs.readyState !== WebSocket.OPEN){
+    toast('افتح التيرمينال أولاً (وتأكد أن SSH مفعّل)');
+    return;
+  }
+  webTermWs.send(JSON.stringify({type:'input', data: cmd + '\n'}));
+  inp.value = '';
+}
+async function loadRootSysMetrics(){
+  const box = document.getElementById('sysMetricsPanel');
+  if(!box) return;
+  const r = await apiFetch('/api/root/sys_metrics');
+  const j = await r.json();
+  if(!j.ok){ box.textContent = j.error || 'تعذر قراءة الموارد'; return; }
+  const hist = (j.history || []).slice(-10).reverse();
+  const rows = hist.map(h => `<tr><td class="mono">${esc(h.ts)}</td><td class="mono">${h.rss_mb} MB</td><td class="mono">${h.mem_avail_mb} MB</td><td class="mono">${h.mem_used_pct}%</td><td class="mono">${esc(h.load1)}</td></tr>`).join('');
+  box.innerHTML = `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="badge b-info mono">RSS: ${j.process_rss_mb} MB</span>
+      <span class="badge ${j.sys_mem_used_pct>=85?'b-crit':'b-ok'} mono">RAM: ${j.sys_mem_avail_mb} / ${j.sys_mem_total_mb} MB متاح (${j.sys_mem_used_pct}%)</span>
+      <span class="badge b-muted mono">Load: ${esc(j.loadavg)}</span>
+      <span class="badge ${j.usb_fallback?'b-warn':'b-ok'} mono">التخزين: ${esc(j.storage_mode)}${j.usb_fallback?' (تراجع آمن للرام!)':''}</span>
+    </div>
+    ${j.df_overlay ? `<div class="mono" style="font-size:.74rem;color:var(--muted);margin-bottom:4px" dir="ltr">/overlay: ${esc(j.df_overlay)}</div>` : ''}
+    ${j.df_tmp ? `<div class="mono" style="font-size:.74rem;color:var(--muted);margin-bottom:8px" dir="ltr">/tmp: ${esc(j.df_tmp)}</div>` : ''}
+    ${rows ? `<div class="tbl-wrap"><table><thead><tr><th>الوقت</th><th>RSS</th><th>الرام المتاح</th><th>الاستهلاك</th><th>Load</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
 }
 async function loadRootSshStatus(){
   const txtEl = document.getElementById('rootSshStatusTxt');

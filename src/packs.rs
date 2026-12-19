@@ -218,6 +218,26 @@ pub fn builtin_packs() -> Vec<StrategyPack> {
     ]
 }
 
+pub fn verify_pack_json(raw_json: &str, cfg: &AppConfig) -> Result<StrategyPack, String> {
+    let mut pack: StrategyPack = serde_json::from_str(raw_json)
+        .map_err(|e| format!("بنية Strategy Pack غير صالحة: {}", e))?;
+    if pack.id.trim().is_empty() {
+        return Err("معرّف الحزمة (id) مطلوب".to_string());
+    }
+    if !verify_pack_sig(raw_json, cfg, &pack.signature_hex) {
+        if cfg.packs_pubkey_hex.is_empty() {
+            return Err("التوقيع الرقمي Ed25519 مطلوب — اضبط PACKS_PUBKEY_HEX أو فعّل ALLOW_UNSIGNED_PACKS=1 للمختبر فقط".to_string());
+        }
+        return Err("توقيع الحزمة الرقمي (Ed25519) غير صالح أو مفقود — تم رفض الحزمة".to_string());
+    }
+    pack.source = if pack.signature_hex.trim().is_empty() {
+        "external_lab".into()
+    } else {
+        "signed_pack".into()
+    };
+    Ok(pack)
+}
+
 fn verify_pack_sig(raw_json: &str, cfg: &AppConfig, sig_hex: &str) -> bool {
     if !cfg.packs_pubkey_hex.is_empty() {
         let Ok(pk) = hex::decode(cfg.packs_pubkey_hex.trim()) else {

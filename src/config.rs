@@ -17,7 +17,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const APP_VERSION: &str = "0.1.0-rs-lab";
 pub const FIXED_REPORT_FOOTER: &str = "نظام القناص لإدارة الشبكات - للتواصل 772432226";
-pub const RESCUE_IP_DEFAULT: &str = "192.168.88.250";
+pub const RESCUE_IP_DEFAULT: &str = "192.168.99.1";
 pub const DEFAULT_MONITOR_COMMUNITY: &str = "net_mon_ro";
 pub const DEFAULT_TIMEZONE: &str = "Asia/Aden";
 pub const DEFAULT_COUNTRY: &str = "PA";
@@ -173,9 +173,9 @@ impl AppConfig {
         let rescue_ip = get("RESCUE_IP").unwrap_or_else(|| RESCUE_IP_DEFAULT.to_string());
         let trust_proxy = get("TRUST_PROXY").map(|v| v.trim() == "1").unwrap_or(false);
         let packs_pubkey_hex = get("PACKS_PUBKEY_HEX").unwrap_or_default();
-        let allow_unsigned_packs = get("ALLOW_UNSIGNED_PACKS").map(|v| v.trim() == "1").unwrap_or(true);
+        let allow_unsigned_packs = get("ALLOW_UNSIGNED_PACKS").map(|v| v.trim() == "1").unwrap_or(false);
 
-        let default_subnet = get("DEFAULT_SUBNET").unwrap_or_else(|| "10.0.2".to_string());
+        let default_subnet = get("DEFAULT_SUBNET").unwrap_or_default();
         let default_start = get("DEFAULT_START").and_then(|v| v.parse().ok()).unwrap_or(2);
         let default_end = get("DEFAULT_END").and_then(|v| v.parse().ok()).unwrap_or(115);
         let default_community = get("SNMP_COMMUNITY")

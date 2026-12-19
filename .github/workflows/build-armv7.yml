@@ -36,19 +36,33 @@ jobs:
           AR_armv7_unknown_linux_musleabihf: ${{ github.workspace }}/scripts/zig-ar-arm.sh
           CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: ${{ github.workspace }}/scripts/zig-cc-arm.sh
         run: |
-          cargo build --release --target armv7-unknown-linux-musleabihf
+          cargo build --release --bin alqanas-rs --target armv7-unknown-linux-musleabihf
           file target/armv7-unknown-linux-musleabihf/release/alqanas-rs
           ls -lh target/armv7-unknown-linux-musleabihf/release/alqanas-rs
 
-      - name: Package release tarball
+      - name: Build offline signing CLI (linux x86_64)
         run: |
-          mkdir -p dist
+          cargo build --release --bin alqanas-sign
+          ls -lh target/release/alqanas-sign
+
+      - name: Package release artifacts
+        run: |
+          mkdir -p dist dist-cli
           cp target/armv7-unknown-linux-musleabihf/release/alqanas-rs dist/alqanas-rs
           chmod +x dist/alqanas-rs
           sha256sum dist/alqanas-rs > dist/alqanas-rs.sha256
+          cp target/release/alqanas-sign dist-cli/alqanas-sign
+          chmod +x dist-cli/alqanas-sign
+          sha256sum dist-cli/alqanas-sign > dist-cli/alqanas-sign.sha256
 
       - name: Upload ARMv7 binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: alqanas-rs-armv7-musl
           path: dist/
+
+      - name: Upload offline signing CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alqanas-sign-linux-x64
+          path: dist-cli/

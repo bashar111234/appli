@@ -15,11 +15,14 @@ mod ubus;
 
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Multipart, Path, Query, State,
+    },
     http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -34,7 +37,7 @@ use ipnet::Ipv4Net;
 use minijinja::{context, Environment};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -45,7 +48,8 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Notify, Semaphore};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{broadcast, mpsc, Notify, Semaphore};
 use url::Url;
 
 const TPL_LOGIN: &str = include_str!("../assets/templates/login.html");
@@ -166,6 +170,8 @@ struct AppState {
     ephem_keys: Mutex<HashMap<String, ssh::EphemeralSshKey>>,
     mt_runtime: Mutex<mikrotik::MtRuntime>,
     alert_runtime: Mutex<AlertRuntime>,
+    ram_history: Mutex<VecDeque<Value>>,
+    ssh_kill_tx: broadcast::Sender<()>,
 }
 
 impl AppState {
@@ -1045,15 +1051,57 @@ async fn run_poll_cycle(state: Arc<AppState>) {
     pm.mt_payload = mt_payload;
 }
 
+fn record_ram_snapshot(state: &AppState) {
+    let rss_kb = read_process_rss_kb();
+    let (mem_tot_kb, mem_avail_kb) = read_sys_mem_info();
+    let rss_mb = (rss_kb as f64 / 1024.0 * 10.0).round() / 10.0;
+    let tot_mb = (mem_tot_kb as f64 / 1024.0 * 10.0).round() / 10.0;
+    let avail_mb = (mem_avail_kb as f64 / 1024.0 * 10.0).round() / 10.0;
+    let used_pct = if mem_tot_kb > 0 {
+        (((mem_tot_kb.saturating_sub(mem_avail_kb)) as f64 / mem_tot_kb as f64) * 100.0).round()
+    } else {
+        0.0
+    };
+    let load1 = fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|txt| txt.split_whitespace().next().map(|x| x.to_string()))
+        .unwrap_or_else(|| "0.00".to_string());
+    let snap = json!({
+        "ts": state.now_str(),
+        "rss_mb": rss_mb,
+        "mem_total_mb": tot_mb,
+        "mem_avail_mb": avail_mb,
+        "mem_used_pct": used_pct,
+        "load1": load1,
+    });
+    if let Ok(mut hist) = state.ram_history.lock() {
+        hist.push_back(snap);
+        while hist.len() > 60 {
+            hist.pop_front();
+        }
+    }
+}
+
 async fn bg_poller_loop(state: Arc<AppState>) {
     tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut tick: u64 = 0;
     loop {
+        tick = tick.wrapping_add(1);
+        record_ram_snapshot(&state);
         let (enabled, interval) = {
             let pm = state.poll_meta.lock().unwrap();
             (pm.enabled, pm.interval)
         };
         if enabled {
             run_poll_cycle(state.clone()).await;
+        }
+        // Run tiered storage rollup & USB health check every 5 cycles (~5 min)
+        if tick % 5 == 0 {
+            let st_clone = state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = st_clone.db.run_storage_maintenance();
+            })
+            .await;
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(interval.max(20))) => {}
@@ -1433,6 +1481,7 @@ async fn api_health(State(state): State<Arc<AppState>>) -> Response {
         "sys_mem_total_mb": (mem_tot_kb as f64 / 1024.0 * 10.0).round() / 10.0,
         "sys_mem_avail_mb": (mem_avail_kb as f64 / 1024.0 * 10.0).round() / 10.0,
         "storage_mode": state.cfg.storage_mode,
+        "usb_fallback": state.db.is_usb_fallback(),
         "db_path": state.db.db_path(),
         "devices_count": state.db.count_active_devices(),
         "polling": pm.polling,
@@ -2627,6 +2676,53 @@ fn enrich_fleet_devices_with_audit(state: &AppState, devs: Vec<Value>) -> Vec<Va
         .collect()
 }
 
+async fn page_promo_report(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) {
+        return Redirect::to("/login").into_response();
+    }
+    let brand = state.db.get_brand_settings();
+    let payload = build_noc_payload(&state, false);
+    let devs = payload.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let total_aps = devs.len() as u64;
+    let mut online_aps = 0u64;
+    let mut healthy_aps = 0u64;
+    let mut active_clients = 0u64;
+    let mut total_dl_mbps = 0.0f64;
+    for d in &devs {
+        if d.get("online").and_then(|v| v.as_bool()) == Some(true) {
+            online_aps += 1;
+        }
+        let sev = d.get("severity").and_then(|v| v.as_str()).unwrap_or("ok");
+        if sev == "ok" {
+            healthy_aps += 1;
+        }
+        active_clients += d.get("clients_total").and_then(|v| v.as_u64()).unwrap_or(0);
+        total_dl_mbps += d.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    }
+    if let Some(mt) = payload.get("mikrotik") {
+        if let Some(mt_dl) = mt.get("lb_total_dl_mbps").and_then(|v| v.as_f64()) {
+            if mt_dl > total_dl_mbps {
+                total_dl_mbps = mt_dl;
+            }
+        }
+        if let Some(mt_act) = mt.get("dist_active").and_then(|v| v.as_u64()) {
+            if mt_act > active_clients {
+                active_clients = mt_act;
+            }
+        }
+    }
+    let stats = json!({
+        "total_aps": total_aps,
+        "online_aps": online_aps,
+        "healthy_aps": healthy_aps,
+        "active_clients": active_clients,
+        "total_dl_mbps": total_dl_mbps,
+    });
+    let ts = state.now_str();
+    Html(reports::build_promo_html(&brand, &ts, &stats)).into_response()
+}
+
 async fn page_report_preview(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if !is_logged_in(&sess) { return Redirect::to("/login").into_response(); }
@@ -3543,10 +3639,44 @@ fn read_dropbear_status() -> Value {
     })
 }
 
+fn is_root_ssh_allowed(state: &AppState) -> Result<(), String> {
+    let st = read_dropbear_status();
+    let installed = st.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
+    if installed {
+        let active = st.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+        let uci_en = st.get("uci_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        if active && uci_en {
+            Ok(())
+        } else {
+            Err("خدمة SSH (المنفذ 22) مغلقة حالياً — فعّلها أولاً من زر الفتح لتشغيل التيرمينال التفاعلي".to_string())
+        }
+    } else if state.db.get_setting("dev_web_ssh_enabled", "0") == "1" {
+        Ok(())
+    } else {
+        Err("التيرمينال التفاعلي مغلق — فعّله أولاً من زر فتح SSH أعلاه".to_string())
+    }
+}
+
 async fn api_root_ssh_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_root_api(&sess) { return e; }
-    Json(read_dropbear_status()).into_response()
+    let mut st = read_dropbear_status();
+    let web_allowed = is_root_ssh_allowed(&state).is_ok();
+    if let Some(o) = st.as_object_mut() {
+        o.insert("web_terminal_allowed".into(), json!(web_allowed));
+        if o.get("installed").and_then(|v| v.as_bool()) != Some(true) {
+            o.insert("active".into(), json!(web_allowed));
+            o.insert(
+                "summary".into(),
+                json!(if web_allowed {
+                    "وضع التطوير (غير OpenWrt) — التيرمينال التفاعلي مفتوح"
+                } else {
+                    "وضع التطوير (غير OpenWrt) — التيرمينال التفاعلي مغلق"
+                }),
+            );
+        }
+    }
+    Json(st).into_response()
 }
 
 async fn api_root_ssh_toggle(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -3556,7 +3686,21 @@ async fn api_root_ssh_toggle(State(state): State<Arc<AppState>>, headers: Header
     let want_on = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let st = read_dropbear_status();
     if st.get("installed").and_then(|v| v.as_bool()) != Some(true) {
-        return json_err(StatusCode::BAD_REQUEST, "خدمة Dropbear SSH غير موجودة على هذا النظام (أو الخادم ليس OpenWrt)");
+        state.db.set_setting("dev_web_ssh_enabled", if want_on { "1" } else { "0" });
+        if !want_on {
+            let _ = state.ssh_kill_tx.send(());
+        }
+        return Json(json!({
+            "ok": true,
+            "installed": false,
+            "active": want_on,
+            "web_terminal_allowed": want_on,
+            "message": if want_on {
+                "تم فتح التيرمينال التفاعلي (بيئة تطوير) ✓"
+            } else {
+                "تم إغلاق التيرمينال التفاعلي وإيقاف أي جلسة نشطة 🔒"
+            }
+        })).into_response();
     }
     let sec = st.get("section").and_then(|v| v.as_str()).unwrap_or("dropbear.@dropbear[0]");
     let en_val = if want_on { "1" } else { "0" };
@@ -3568,15 +3712,221 @@ async fn api_root_ssh_toggle(State(state): State<Arc<AppState>>, headers: Header
     } else {
         let _ = Command::new("/etc/init.d/dropbear").arg("disable").status();
         let _ = Command::new("/etc/init.d/dropbear").arg("stop").status();
+        // Immediately terminate any active embedded Web Terminal sessions
+        let _ = state.ssh_kill_tx.send(());
     }
     let mut after = read_dropbear_status();
+    let web_allowed = is_root_ssh_allowed(&state).is_ok();
     if let Some(o) = after.as_object_mut() {
+        o.insert("web_terminal_allowed".into(), json!(web_allowed));
         o.insert(
             "message".into(),
-            json!(if want_on { "تم تفعيل وتشغيل Dropbear SSH على المنفذ 22 ✓" } else { "تم إيقاف وتعطيل Dropbear SSH (المنفذ 22 مغلق) 🔒" }),
+            json!(if want_on {
+                "تم تفعيل وتشغيل Dropbear SSH على المنفذ 22 + التيرمينال التفاعلي ✓"
+            } else {
+                "تم إيقاف وتعطيل Dropbear SSH (المنفذ 22 مغلق) وإغلاق التيرمينال التفاعلي 🔒"
+            }),
         );
     }
     Json(after).into_response()
+}
+
+async fn api_root_terminal_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) {
+        return e;
+    }
+    if let Err(msg) = is_root_ssh_allowed(&state) {
+        return json_err(StatusCode::FORBIDDEN, &msg);
+    }
+    ws.on_upgrade(move |socket| handle_root_terminal_ws(socket, state))
+}
+
+async fn handle_root_terminal_ws(mut socket: WebSocket, state: Arc<AppState>) {
+    let mut kill_rx = state.ssh_kill_tx.subscribe();
+    let child_res = tokio::process::Command::new("/bin/sh")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env("TERM", "xterm")
+        .spawn();
+
+    let mut child = match child_res {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = socket
+                .send(Message::Text(format!("تعذر فتح الجلسة الطرفية: {}
+", e)))
+                .await;
+            return;
+        }
+    };
+
+    let mut stdin = match child.stdin.take() {
+        Some(s) => s,
+        None => return,
+    };
+    let stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => return,
+    };
+    let stderr = match child.stderr.take() {
+        Some(s) => s,
+        None => return,
+    };
+
+    let (tx, mut rx) = mpsc::channel::<String>(128);
+    let tx_out = tx.clone();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        while let Ok(n) = reader.read_line(&mut line).await {
+            if n == 0 {
+                break;
+            }
+            if tx_out.send(line.clone()).await.is_err() {
+                break;
+            }
+            line.clear();
+        }
+    });
+    let tx_err = tx.clone();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        while let Ok(n) = reader.read_line(&mut line).await {
+            if n == 0 {
+                break;
+            }
+            if tx_err.send(line.clone()).await.is_err() {
+                break;
+            }
+            line.clear();
+        }
+    });
+
+    let _ = socket
+        .send(Message::Text(
+            "=== ALQANAS Root Interactive Shell (متصل ومربوط بحالة SSH) ===
+".to_string(),
+        ))
+        .await;
+    let _ = stdin.write_all(b"uname -a; id; pwd
+").await;
+    let _ = stdin.flush().await;
+
+    let mut check_tick = tokio::time::interval(Duration::from_secs(3));
+    loop {
+        tokio::select! {
+            _ = kill_rx.recv() => {
+                let _ = child.kill().await;
+                let _ = socket.send(Message::Text("
+[🔒 تم إغلاق الجلسة تلقائياً لأن خدمة SSH أُوقفت]
+".to_string())).await;
+                let _ = socket.close().await;
+                break;
+            }
+            _ = check_tick.tick() => {
+                if is_root_ssh_allowed(&state).is_err() {
+                    let _ = child.kill().await;
+                    let _ = socket.send(Message::Text("
+[🔒 تم إغلاق الجلسة لأن خدمة SSH غير مفعّلة]
+".to_string())).await;
+                    let _ = socket.close().await;
+                    break;
+                }
+            }
+            Some(out_chunk) = rx.recv() => {
+                if socket.send(Message::Text(out_chunk)).await.is_err() {
+                    break;
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(txt))) => {
+                        let cmd = if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                            if v.get("type").and_then(|x| x.as_str()) == Some("close") {
+                                break;
+                            }
+                            v.get("data").and_then(|x| x.as_str()).unwrap_or("").to_string()
+                        } else {
+                            txt
+                        };
+                        if !cmd.is_empty() {
+                            let line = if cmd.ends_with('
+') { cmd } else { format!("{}
+", cmd) };
+                            if stdin.write_all(line.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            let _ = stdin.flush().await;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let _ = child.kill().await;
+}
+
+async fn api_root_sys_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) {
+        return e;
+    }
+    record_ram_snapshot(&state);
+    let rss_kb = read_process_rss_kb();
+    let (mem_tot_kb, mem_avail_kb) = read_sys_mem_info();
+    let loadavg = fs::read_to_string("/proc/loadavg")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let df_overlay = Command::new("df")
+        .args(["-h", "/overlay"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|t| t.lines().nth(1).map(|l| l.trim().to_string()))
+        .unwrap_or_default();
+    let df_tmp = Command::new("df")
+        .args(["-h", "/tmp"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|t| t.lines().nth(1).map(|l| l.trim().to_string()))
+        .unwrap_or_default();
+    let history: Vec<Value> = state
+        .ram_history
+        .lock()
+        .map(|h| h.iter().cloned().collect())
+        .unwrap_or_default();
+    let used_pct = if mem_tot_kb > 0 {
+        (((mem_tot_kb.saturating_sub(mem_avail_kb)) as f64 / mem_tot_kb as f64) * 100.0).round()
+    } else {
+        0.0
+    };
+    Json(json!({
+        "ok": true,
+        "uptime_sec": state.started_at.elapsed().as_secs(),
+        "process_rss_mb": (rss_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+        "sys_mem_total_mb": (mem_tot_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+        "sys_mem_avail_mb": (mem_avail_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+        "sys_mem_used_pct": used_pct,
+        "loadavg": loadavg,
+        "storage_mode": state.cfg.storage_mode,
+        "usb_fallback": state.db.is_usb_fallback(),
+        "df_overlay": df_overlay,
+        "df_tmp": df_tmp,
+        "history": history,
+    }))
+    .into_response()
 }
 
 async fn api_root_watchdog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -3641,19 +3991,141 @@ async fn api_root_packs_post(State(state): State<Arc<AppState>>, headers: Header
     let (sess, _) = get_or_csrf(&state, &headers);
     if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
     if let Err(e) = require_root_api(&sess) { return e; }
-    let Ok(pack) = serde_json::from_value::<packs::StrategyPack>(body.clone()) else {
-        return json_err(StatusCode::BAD_REQUEST, "بنية Strategy Pack غير صالحة");
+    let raw = serde_json::to_string_pretty(&body).unwrap_or_default();
+    let pack = match packs::verify_pack_json(&raw, &state.cfg) {
+        Ok(p) => p,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, &msg),
     };
     let clean_id: String = pack.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
     if clean_id.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "معرّف الحزمة غير صالح");
     }
     let fp = state.cfg.packs_dir.join(format!("{}.json", clean_id));
-    let raw = serde_json::to_string_pretty(&body).unwrap_or_default();
     if let Err(e) = fs::write(&fp, raw) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل حفظ الحزمة: {}", e));
     }
-    Json(json!({"ok": true, "id": clean_id, "packs": packs::load_all_packs(&state.cfg)})).into_response()
+    Json(json!({
+        "ok": true,
+        "id": clean_id,
+        "source": pack.source,
+        "packs": packs::load_all_packs(&state.cfg)
+    })).into_response()
+}
+
+async fn api_root_packs_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let clean_id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+    if clean_id.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "معرّف غير صالح");
+    }
+    let fp = state.cfg.packs_dir.join(format!("{}.json", clean_id));
+    if !fp.is_file() {
+        return json_err(StatusCode::NOT_FOUND, "الحزمة غير موجودة في المجلد الخارجي (الحزم المدمجة لا تُحذف)");
+    }
+    if let Err(e) = fs::remove_file(&fp) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("تعذر الحذف: {}", e));
+    }
+    Json(json!({"ok": true, "deleted": clean_id, "packs": packs::load_all_packs(&state.cfg)})).into_response()
+}
+
+async fn api_root_patch_upload(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let mut saved_name = String::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let orig = field.file_name().unwrap_or("").to_string();
+        if orig.is_empty() {
+            continue;
+        }
+        let clean: String = PathBuf::from(&orig)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | '-'))
+            .collect();
+        if clean.is_empty() || clean.starts_with('.') {
+            return json_err(StatusCode::BAD_REQUEST, "اسم ملف الباتش غير صالح");
+        }
+        let lower = clean.to_lowercase();
+        let allowed_ext = lower.ends_with(".tar.gz")
+            || lower.ends_with(".tgz")
+            || lower.starts_with("dropbear-")
+            || lower.starts_with("alqanas-agent-");
+        if !allowed_ext {
+            return json_err(StatusCode::BAD_REQUEST, "يُسمح فقط بملفات .tar.gz / .tgz أو dropbear-* / alqanas-agent-*");
+        }
+        let bytes = match field.bytes().await {
+            Ok(b) => b,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, &format!("فشل قراءة الملف: {}", e)),
+        };
+        if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+            return json_err(StatusCode::BAD_REQUEST, "حجم ملف الباتش غير صالح (الحد الأقصى 20MB)");
+        }
+        if (lower.ends_with(".tar.gz") || lower.ends_with(".tgz"))
+            && (bytes.len() < 2 || bytes[0] != 0x1f || bytes[1] != 0x8b)
+        {
+            return json_err(StatusCode::BAD_REQUEST, "الملف ليس أرشيف gzip صالحاً (.tar.gz)");
+        }
+        let _ = fs::create_dir_all(&state.cfg.patch_dir);
+        let dest = state.cfg.patch_dir.join(&clean);
+        if let Err(e) = fs::write(&dest, &bytes) {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل حفظ الباتش: {}", e));
+        }
+        saved_name = clean;
+        break;
+    }
+    if saved_name.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "لم يتم إرفاق أي ملف باتش");
+    }
+    Json(json!({
+        "ok": true,
+        "filename": saved_name,
+        "patches": state.cfg.list_available_patches(),
+        "message": format!("تم رفع الباتش {} وتعرف عليه النظام فوراً ✓", saved_name)
+    }))
+    .into_response()
+}
+
+async fn api_root_patch_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(filename): Path<String>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let clean: String = PathBuf::from(&filename)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if clean.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "اسم ملف غير صالح");
+    }
+    let fp = state.cfg.patch_dir.join(&clean);
+    if !fp.is_file() {
+        return json_err(StatusCode::NOT_FOUND, "الباتش غير موجود في مجلد الباتشات القابل للتعديل");
+    }
+    if let Err(e) = fs::remove_file(&fp) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل حذف الباتش: {}", e));
+    }
+    Json(json!({
+        "ok": true,
+        "deleted": clean,
+        "patches": state.cfg.list_available_patches()
+    }))
+    .into_response()
 }
 
 async fn api_snmp_setup_info(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -3746,6 +4218,8 @@ async fn main() {
         ephem_keys: Mutex::new(HashMap::new()),
         mt_runtime: Mutex::new(mikrotik::MtRuntime::default()),
         alert_runtime: Mutex::new(AlertRuntime::default()),
+        ram_history: Mutex::new(VecDeque::with_capacity(64)),
+        ssh_kill_tx: broadcast::channel::<()>(16).0,
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
@@ -3813,7 +4287,8 @@ async fn main() {
         .route("/export/fleet.html", get(page_report_preview))
         .route("/export/fleet.pdf", get(page_report_preview))
         .route("/export/fleet.json", get(page_export_json))
-        .route("/export/promo.pdf", get(page_report_preview))
+        .route("/export/promo.pdf", get(page_promo_report))
+        .route("/export/promo.html", get(page_promo_report))
         .route("/manual/preview", get(page_manual_customer))
         .route("/manual/pdf", get(page_manual_customer))
         .route("/manual/engineer/preview", get(page_manual_engineer))
@@ -3824,8 +4299,13 @@ async fn main() {
         .route("/api/root/profiles", get(api_root_profiles))
         .route("/api/root/profile/:id", get(api_root_profile_detail))
         .route("/api/root/packs", get(api_root_packs_get).post(api_root_packs_post))
+        .route("/api/root/packs/:id", delete(api_root_packs_delete))
+        .route("/api/root/patches/upload", post(api_root_patch_upload))
+        .route("/api/root/patches/:filename", delete(api_root_patch_delete))
         .route("/api/root/ssh_status", get(api_root_ssh_status))
         .route("/api/root/ssh_toggle", post(api_root_ssh_toggle))
+        .route("/api/root/terminal/ws", get(api_root_terminal_ws))
+        .route("/api/root/sys_metrics", get(api_root_sys_metrics))
         .route("/api/snmp/setup_info", get(api_snmp_setup_info))
         .layer(middleware::from_fn(security_headers_mw))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))

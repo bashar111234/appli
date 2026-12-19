@@ -4,13 +4,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub struct Db {
     conn: Mutex<Connection>,
+    raw_tmp_conn: Option<Mutex<Connection>>,
     enc_key: [u8; 32],
     db_path: String,
     storage_ptr: String,
+    storage_mode: String,
+    usb_fallback_active: AtomicBool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,11 +97,38 @@ impl Db {
              PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;",
         );
+        let raw_tmp_conn = if cfg.storage_mode == "internal" && Path::new("/tmp").is_dir() {
+            Connection::open("/tmp/alqanas_raw.db").ok().map(|tc| {
+                let _ = tc.busy_timeout(std::time::Duration::from_secs(5));
+                let _ = tc.execute_batch(
+                    "PRAGMA journal_mode=MEMORY;
+                     PRAGMA synchronous=OFF;
+                     CREATE TABLE IF NOT EXISTS raw_snmp_samples (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                         ts TEXT NOT NULL,
+                         ip TEXT NOT NULL,
+                         online INTEGER DEFAULT 0,
+                         cpu_pct INTEGER,
+                         ram_used_pct INTEGER,
+                         clients INTEGER DEFAULT 0,
+                         rx_mbps REAL,
+                         tx_mbps REAL
+                     );
+                     CREATE INDEX IF NOT EXISTS idx_raw_snmp_ts ON raw_snmp_samples(ts);",
+                );
+                Mutex::new(tc)
+            })
+        } else {
+            None
+        };
         let db = Self {
             conn: Mutex::new(conn),
+            raw_tmp_conn,
             enc_key: cfg.cred_enc_key,
             db_path: cfg.db_path.to_string_lossy().to_string(),
             storage_ptr: cfg.storage_ptr.to_string_lossy().to_string(),
+            storage_mode: cfg.storage_mode.clone(),
+            usb_fallback_active: AtomicBool::new(false),
         };
         db.init_schema()?;
         Ok(db)
@@ -115,6 +146,33 @@ impl Db {
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS snmp_rollups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bucket_min INTEGER NOT NULL,
+                bucket_ts TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                avg_cpu REAL,
+                avg_ram REAL,
+                max_clients INTEGER DEFAULT 0,
+                avg_rx_mbps REAL,
+                avg_tx_mbps REAL,
+                online_pct REAL DEFAULT 0,
+                samples_cnt INTEGER DEFAULT 0,
+                UNIQUE(bucket_min, bucket_ts, ip)
+            );
+            CREATE INDEX IF NOT EXISTS idx_snmp_rollups_b ON snmp_rollups(bucket_min, bucket_ts);
+            CREATE TABLE IF NOT EXISTS mikrotik_rollups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bucket_min INTEGER NOT NULL,
+                bucket_ts TEXT NOT NULL,
+                avg_dl_mbps REAL,
+                avg_ul_mbps REAL,
+                max_active INTEGER DEFAULT 0,
+                avg_loss_mbps REAL,
+                samples_cnt INTEGER DEFAULT 0,
+                UNIQUE(bucket_min, bucket_ts)
+            );
+            CREATE INDEX IF NOT EXISTS idx_mt_rollups_b ON mikrotik_rollups(bucket_min, bucket_ts);
             CREATE TABLE IF NOT EXISTS devices (
                 ip TEXT PRIMARY KEY,
                 status TEXT NOT NULL DEFAULT 'unknown',
@@ -973,11 +1031,44 @@ impl Db {
             ],
         );
         // Protect NAND/RAM flash from unbounded growth
-        if max_rows > 0 {
+        let eff_max = if self.storage_mode == "usb" {
+            max_rows.max(100_000)
+        } else if max_rows > 0 {
+            max_rows.min(1800)
+        } else {
+            1800
+        };
+        if eff_max > 0 {
             let _ = conn.execute(
                 "DELETE FROM snmp_samples WHERE id NOT IN (SELECT id FROM snmp_samples ORDER BY id DESC LIMIT ?1)",
-                params![max_rows],
+                params![eff_max],
             );
+        }
+        drop(conn);
+        if let Some(ref tmp_m) = self.raw_tmp_conn {
+            if let Ok(tc) = tmp_m.lock() {
+                let cli_tot = sample.get("w2_clients").and_then(|v| v.as_i64()).unwrap_or(0)
+                    + sample.get("w5_clients").and_then(|v| v.as_i64()).unwrap_or(0);
+                let _ = tc.execute(
+                    "INSERT INTO raw_snmp_samples (ts, ip, online, cpu_pct, ram_used_pct, clients, rx_mbps, tx_mbps)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        ts,
+                        ip,
+                        online,
+                        sample.get("cpu_pct").and_then(|v| v.as_i64()),
+                        sample.get("ram_used_pct").and_then(|v| v.as_i64()),
+                        cli_tot,
+                        sample.get("rx_mbps").and_then(|v| v.as_f64()),
+                        sample.get("tx_mbps").and_then(|v| v.as_f64()),
+                    ],
+                );
+                // Keep ~6 hours of raw samples in /tmp RAM (360 cycles * ~60 APs)
+                let _ = tc.execute(
+                    "DELETE FROM raw_snmp_samples WHERE id NOT IN (SELECT id FROM raw_snmp_samples ORDER BY id DESC LIMIT 22000)",
+                    [],
+                );
+            }
         }
     }
 
@@ -1883,5 +1974,114 @@ impl Db {
         self.set_setting("db_on_usb", "0");
         self.set_setting("usb_mount_path", "");
         Ok(())
+    }
+
+    pub fn is_usb_fallback(&self) -> bool {
+        self.usb_fallback_active.load(Ordering::Relaxed)
+    }
+
+    pub fn check_usb_health(&self) -> bool {
+        if self.storage_mode != "usb" {
+            self.usb_fallback_active.store(false, Ordering::Relaxed);
+            return true;
+        }
+        let parent_ok = Path::new(&self.db_path)
+            .parent()
+            .map(|d| d.is_dir())
+            .unwrap_or(false);
+        let db_ok = Path::new(&self.db_path).is_file();
+        let healthy = parent_ok && db_ok;
+        self.usb_fallback_active.store(!healthy, Ordering::Relaxed);
+        healthy
+    }
+
+    /// Periodic tiered storage rollup & retention maintenance:
+    /// - NAND (`internal`): aggregates 5m / 15m / 60m rollups into fleet.db with strict row ceilings
+    ///   while raw 60s samples live in `/tmp/alqanas_raw.db` (RAM) for 6h.
+    /// - USB (`ext4`): keeps 60s raw samples for ~7d, 5m rollups for 30d, 60m rollups for 365d,
+    ///   and detects USB unplug cleanly without crashing.
+    pub fn run_storage_maintenance(&self) -> Value {
+        if self.storage_mode == "usb" && !self.check_usb_health() {
+            return serde_json::json!({
+                "ok": false,
+                "storage_mode": "usb",
+                "usb_fallback": true,
+                "note": "USB disconnected — running in safe RAM fallback mode"
+            });
+        }
+        let conn = self.conn.lock().unwrap();
+        let buckets: &[(i64, i64)] = if self.storage_mode == "usb" {
+            &[(5, 250_000), (60, 300_000)]
+        } else {
+            &[(5, 12_000), (15, 12_000), (60, 18_000)]
+        };
+        for &(bmin, cap) in buckets {
+            let sql_bucket = if bmin == 60 {
+                "substr(ts, 1, 13) || ':00:00'"
+            } else if bmin == 15 {
+                "substr(ts, 1, 14) || printf('%02d:00', (CAST(substr(ts, 15, 2) AS INTEGER) / 15) * 15)"
+            } else {
+                "substr(ts, 1, 14) || printf('%02d:00', (CAST(substr(ts, 15, 2) AS INTEGER) / 5) * 5)"
+            };
+            let q = format!(
+                "INSERT OR REPLACE INTO snmp_rollups
+                    (bucket_min, bucket_ts, ip, avg_cpu, avg_ram, max_clients, avg_rx_mbps, avg_tx_mbps, online_pct, samples_cnt)
+                 SELECT ?1, {b} AS bts, ip,
+                    ROUND(AVG(cpu_pct), 1),
+                    ROUND(AVG(ram_used_pct), 1),
+                    MAX(COALESCE(w2_clients,0) + COALESCE(w5_clients,0)),
+                    ROUND(AVG(rx_mbps), 2),
+                    ROUND(AVG(tx_mbps), 2),
+                    ROUND(AVG(online) * 100.0, 1),
+                    COUNT(*)
+                 FROM snmp_samples
+                 WHERE length(ts) >= 16
+                 GROUP BY bts, ip",
+                b = sql_bucket
+            );
+            let _ = conn.execute(&q, params![bmin]);
+            let _ = conn.execute(
+                "DELETE FROM snmp_rollups WHERE bucket_min=?1 AND id NOT IN (
+                    SELECT id FROM snmp_rollups WHERE bucket_min=?1 ORDER BY id DESC LIMIT ?2
+                 )",
+                params![bmin, cap],
+            );
+
+            let qm = format!(
+                "INSERT OR REPLACE INTO mikrotik_rollups
+                    (bucket_min, bucket_ts, avg_dl_mbps, avg_ul_mbps, max_active, avg_loss_mbps, samples_cnt)
+                 SELECT ?1, {b} AS bts,
+                    ROUND(AVG(lb_total_dl_mbps), 2),
+                    ROUND(AVG(lb_total_ul_mbps), 2),
+                    MAX(COALESCE(dist_active, 0)),
+                    ROUND(AVG(real_loss_mbps), 2),
+                    COUNT(*)
+                 FROM mikrotik_samples
+                 WHERE length(ts) >= 16
+                 GROUP BY bts",
+                b = sql_bucket
+            );
+            let _ = conn.execute(&qm, params![bmin]);
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_rollups WHERE bucket_min=?1 AND id NOT IN (
+                    SELECT id FROM mikrotik_rollups WHERE bucket_min=?1 ORDER BY id DESC LIMIT ?2
+                 )",
+                params![bmin, (cap / 4).max(2000)],
+            );
+        }
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        let rollup_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM snmp_rollups", [], |r| r.get(0))
+            .unwrap_or(0);
+        let db_size_kb = std::fs::metadata(&self.db_path)
+            .map(|m| m.len() / 1024)
+            .unwrap_or(0);
+        serde_json::json!({
+            "ok": true,
+            "storage_mode": self.storage_mode,
+            "usb_fallback": false,
+            "rollup_rows": rollup_rows,
+            "db_size_kb": db_size_kb,
+        })
     }
 }

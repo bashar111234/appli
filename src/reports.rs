@@ -240,3 +240,111 @@ pub fn build_engineer_guide_html(ts: &str) -> String {
         ts = esc(ts),
     )
 }
+
+pub fn build_promo_html(brand: &Value, ts: &str, stats: &Value) -> String {
+    let brand_name = brand
+        .get("brand_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("شبكة الإنترنت");
+    let phone = brand
+        .get("brand_phone")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let logo = brand
+        .get("brand_logo")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    let total_aps = stats.get("total_aps").and_then(|v| v.as_u64()).unwrap_or(0);
+    let online_aps = stats.get("online_aps").and_then(|v| v.as_u64()).unwrap_or(0);
+    let healthy_aps = stats.get("healthy_aps").and_then(|v| v.as_u64()).unwrap_or(0);
+    let active_clients = stats.get("active_clients").and_then(|v| v.as_u64()).unwrap_or(0);
+    let total_dl_mbps = stats.get("total_dl_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let uptime_pct = if total_aps > 0 {
+        ((online_aps as f64 / total_aps as f64) * 100.0).round() as u64
+    } else {
+        100
+    };
+    let health_pct = if total_aps > 0 {
+        ((healthy_aps as f64 / total_aps as f64) * 100.0).round() as u64
+    } else {
+        100
+    };
+
+    let logo_html = if !logo.is_empty() {
+        format!(
+            r#"<img src="/uploads/{}" alt="logo" style="width:68px;height:68px;object-fit:contain;border-radius:14px;background:#fff;padding:4px;border:1px solid #cbd5e1">"#,
+            esc(logo)
+        )
+    } else {
+        r#"<div style="width:64px;height:64px;border-radius:14px;background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:900">📡</div>"#.to_string()
+    };
+
+    let phone_html = if !phone.is_empty() {
+        format!(r#"<div style="font-size:13px;color:#0369a1;font-weight:700;margin-top:4px">للتواصل والاشتراك: <span dir="ltr">{}</span></div>"#, esc(phone))
+    } else {
+        String::new()
+    };
+
+    format!(
+        r#"<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>التقرير التعريفي لجودة الشبكة — {brand}</title>
+<style>
+body{{font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:#f8fafc;color:#0f172a;max-width:860px;margin:20px auto;padding:0 16px;line-height:1.75}}
+.hero{{background:linear-gradient(135deg,#0f172a,#0369a1);color:#fff;border-radius:16px;padding:24px;display:flex;align-items:center;gap:18px;margin-bottom:18px}}
+.hero h1{{margin:0;font-size:24px}}
+.hero .sub{{opacity:.9;font-size:13px;margin-top:4px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}}
+.stat{{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:16px;text-align:center}}
+.stat .num{{font-size:28px;font-weight:900;color:#0369a1;line-height:1.2}}
+.stat .lbl{{font-size:12px;color:#475569;margin-top:4px}}
+.card{{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:18px 22px;margin-bottom:14px}}
+.card h2{{margin:0 0 10px;font-size:16px;color:#0369a1;border-right:4px solid #0284c7;padding-right:10px}}
+.features{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;padding:0;list-style:none;margin:0}}
+.features li{{background:#f1f5f9;border-radius:10px;padding:10px 12px;font-size:13px}}
+.noprint{{margin-bottom:12px}}
+.footer{{margin-top:20px;text-align:center;font-size:11px;color:#475569}}
+@media print{{.noprint{{display:none}}body{{background:#fff;margin:0;max-width:none}}.hero{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
+</style></head><body>
+<div class="noprint"><button onclick="window.print()" style="padding:8px 16px;cursor:pointer;background:#0284c7;color:#fff;border:0;border-radius:8px;font-weight:bold">🖨️ طباعة / حفظ PDF ترويجي</button></div>
+<div class="hero">
+  {logo_html}
+  <div>
+    <h1>{brand}</h1>
+    <div class="sub">تقرير جودة الخدمة واستقرار البنية التحتية — بتاريخ {ts}</div>
+    {phone_html}
+  </div>
+</div>
+<div class="grid">
+  <div class="stat"><div class="num">{uptime_pct}%</div><div class="lbl">نسبة الجاهزية والاستقرار</div></div>
+  <div class="stat"><div class="num">{total_aps}</div><div class="lbl">نقاط التغطية المراقَبة آلياً</div></div>
+  <div class="stat"><div class="num">{health_pct}%</div><div class="lbl">كفاءة جودة البث والأداء</div></div>
+  <div class="stat"><div class="num">{active_clients}</div><div class="lbl">متصلون نشطون لحظياً</div></div>
+  <div class="stat"><div class="num" dir="ltr">{dl_str} Mbps</div><div class="lbl">السعة المستخدمة حالياً</div></div>
+</div>
+<div class="card">
+  <h2>معايير الجودة المطبّقة على الشبكة</h2>
+  <ul class="features">
+    <li>✅ مراقبة ذكية على مدار الساعة لجميع نقاط البث وجودة الإشارة.</li>
+    <li>✅ رصد استباقي للتداخلات الهوائية والأحمال العالية قبل تأثر المشتركين.</li>
+    <li>✅ موازنة واستقرار مستمر لخطوط الإنترنت لتقديم أفضل تجربة تصفح وألعاب.</li>
+    <li>✅ إشعارات فورية لفريق الصيانة لضمان سرعة الاستجابة ومعالجة أي خلل.</li>
+  </ul>
+</div>
+<div class="footer">{footer}</div>
+</body></html>"#,
+        brand = esc(brand_name),
+        ts = esc(ts),
+        logo_html = logo_html,
+        phone_html = phone_html,
+        uptime_pct = uptime_pct,
+        total_aps = total_aps,
+        health_pct = health_pct,
+        active_clients = active_clients,
+        dl_str = format!("{:.1}", total_dl_mbps),
+        footer = esc(FIXED_REPORT_FOOTER),
+    )
+}

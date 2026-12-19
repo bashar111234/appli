@@ -1512,7 +1512,7 @@ async function initWizard(){
   refreshMonScripts();
 
   // Stage 4 rows
-  const subs = (j.ap_subnets && j.ap_subnets.length) ? j.ap_subnets : ['10.0.2.2-115'];
+  const subs = (j.ap_subnets && j.ap_subnets.length) ? j.ap_subnets : [''];
   subs.forEach(s => addSubnetRow(s));
   if(j.ap_credentials_count > 0){
     const h = document.getElementById('credSavedHint');
