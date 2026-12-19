@@ -1,0 +1,89 @@
+#!/bin/sh
+# First-boot hardening & network setup for ALQANAS Commercial Appliance (KT-9200TI)
+
+# 1. System identity & timezone (Asia/Aden = AST-3)
+uci set system.@system[0].hostname='ALQANAS-BOX'
+uci set system.@system[0].zonename='Asia/Aden'
+uci set system.@system[0].timezone='AST-3'
+uci commit system
+
+# 2. Network: WAN-only (DHCP from customer MikroTik + permanent 192.168.99.1 rescue alias)
+uci -q delete network.lan
+uci -q delete network.wan6
+uci -q delete network.wan
+uci -q delete network.rescue
+
+uci set network.wan=interface
+uci set network.wan.device='wan'
+uci set network.wan.proto='dhcp'
+
+uci set network.rescue=interface
+uci set network.rescue.device='wan'
+uci set network.rescue.proto='static'
+uci set network.rescue.ipaddr='192.168.99.1'
+uci set network.rescue.netmask='255.255.255.0'
+uci commit network
+
+# 3. Firewall: Endpoint-only (Forward DROP, Input only HTTP:80 + Ping; SSH closed by default)
+while uci -q delete firewall.@zone[0]; do :; done
+while uci -q delete firewall.@forwarding[0]; do :; done
+while uci -q delete firewall.@rule[0]; do :; done
+
+uci set firewall.@defaults[0].syn_flood='1'
+uci set firewall.@defaults[0].input='DROP'
+uci set firewall.@defaults[0].output='ACCEPT'
+uci set firewall.@defaults[0].forward='DROP'
+
+uci add firewall zone
+uci set firewall.@zone[-1].name='wan'
+uci set firewall.@zone[-1].network='wan rescue'
+uci set firewall.@zone[-1].input='DROP'
+uci set firewall.@zone[-1].output='ACCEPT'
+uci set firewall.@zone[-1].forward='DROP'
+uci set firewall.@zone[-1].masq='0'
+
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-ALQANAS-HTTP'
+uci set firewall.@rule[-1].src='wan'
+uci set firewall.@rule[-1].proto='tcp'
+uci set firewall.@rule[-1].dest_port='80'
+uci set firewall.@rule[-1].target='ACCEPT'
+
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-Rescue-SSH-When-Enabled'
+uci set firewall.@rule[-1].src='wan'
+uci set firewall.@rule[-1].src_ip='192.168.99.0/24'
+uci set firewall.@rule[-1].proto='tcp'
+uci set firewall.@rule[-1].dest_port='22'
+uci set firewall.@rule[-1].target='ACCEPT'
+
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-Ping'
+uci set firewall.@rule[-1].src='wan'
+uci set firewall.@rule[-1].proto='icmp'
+uci set firewall.@rule[-1].icmp_type='echo-request'
+uci set firewall.@rule[-1].target='ACCEPT'
+
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-DHCP-Renew'
+uci set firewall.@rule[-1].src='wan'
+uci set firewall.@rule[-1].proto='udp'
+uci set firewall.@rule[-1].dest_port='68'
+uci set firewall.@rule[-1].target='ACCEPT'
+
+uci commit firewall
+
+# 4. Dropbear SSH: Disabled by default (controlled exclusively by root toggle in #rtab-4)
+/etc/init.d/dropbear disable 2>/dev/null || true
+/etc/init.d/dropbear stop 2>/dev/null || true
+
+# 5. USB ext4 auto-mount support
+uci set fstab.@global[0].anon_mount='1'
+uci set fstab.@global[0].auto_mount='1'
+uci commit fstab
+
+# 6. Enable ALQANAS daemon
+chmod +x /etc/init.d/alqanas /usr/bin/alqanas-rs
+/etc/init.d/alqanas enable
+
+exit 0
