@@ -50,8 +50,8 @@ jobs:
           mkdir -p dist-agents
           zig cc -Os -s -static -target arm-linux-musleabihf agent/alqanas_agent.c -o dist-agents/alqanas-agent-armv7
           zig cc -Os -s -static -target aarch64-linux-musl agent/alqanas_agent.c -o dist-agents/alqanas-agent-aarch64
-          zig cc -Os -s -static -target mipsel-linux-musl agent/alqanas_agent.c -o dist-agents/alqanas-agent-mipsel
-          zig cc -Os -s -static -target mips-linux-musl agent/alqanas_agent.c -o dist-agents/alqanas-agent-mips
+          zig cc -Os -s -static -target mipsel-linux-musleabi agent/alqanas_agent.c -o dist-agents/alqanas-agent-mipsel
+          zig cc -Os -s -static -target mips-linux-musleabi agent/alqanas_agent.c -o dist-agents/alqanas-agent-mips
           ls -lh dist-agents/
           sha256sum dist-agents/alqanas-agent-* > dist-agents/SHA256SUMS
 
