@@ -42,6 +42,8 @@ Usage:
   alqanas-sign sign-file <private.key> <file> [out.sig]
   alqanas-sign verify-file <pubkey_hex> <file> <sig_hex_or_file>
   alqanas-sign derive-root-pass <private.key> <ALQ-XXXX-XXXX-XXXX>
+  alqanas-sign sign-license <private.key> <ALQ-ID> <customer_name> [out.license.sig]
+  alqanas-sign unlock <private.key> <ALQ-ID> <challenge_nonce> <U1|U2|U3>
 "#
     );
 }
@@ -213,6 +215,52 @@ fn cmd_derive_root_pass(key_path: &str, hw_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_sign_license(
+    key_path: &str,
+    hw_id: &str,
+    customer: &str,
+    out_path: Option<&str>,
+) -> Result<(), String> {
+    let (kp, _) = load_keypair(key_path)?;
+    let norm_id = hw_id.trim().to_uppercase();
+    let mut obj = serde_json::json!({
+        "hw_id": norm_id,
+        "customer": customer.trim(),
+        "tier": "commercial",
+        "v": 1
+    });
+    let canonical = serde_json::to_string(&obj).unwrap_or_default();
+    let sig = kp.sign(canonical.as_bytes());
+    let sig_hex = hex::encode(sig.as_ref());
+    if let Some(m) = obj.as_object_mut() {
+        m.insert("signature_hex".into(), Value::String(sig_hex));
+    }
+    let pretty = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+    let dest = out_path.unwrap_or(".license.sig");
+    fs::write(dest, format!("{}\n", pretty))
+        .map_err(|e| format!("Failed to write '{}': {}", dest, e))?;
+    println!("Signed License -> {} (HW: {}, Customer: {})", dest, norm_id, customer.trim());
+    Ok(())
+}
+
+fn cmd_unlock(key_path: &str, hw_id: &str, challenge: &str, level: &str) -> Result<(), String> {
+    let (kp, _) = load_keypair(key_path)?;
+    let norm_id = hw_id.trim().to_uppercase();
+    let norm_ch = challenge.trim().to_uppercase();
+    let norm_lvl = level.trim().to_uppercase();
+    if !matches!(norm_lvl.as_str(), "U1" | "U2" | "U3") {
+        return Err("Unlock level must be U1 (Brute-Force), U2 (Network), or U3 (Master)".into());
+    }
+    let msg = format!("ALQ_UNLOCK:{}:{}:{}", norm_lvl, norm_id, norm_ch);
+    let sig = kp.sign(msg.as_bytes());
+    let code = format!("{}:{}", norm_lvl, hex::encode(sig.as_ref()));
+    println!("Hardware ID:  {}", norm_id);
+    println!("Challenge:    {}", norm_ch);
+    println!("Level:        {}", norm_lvl);
+    println!("UNLOCK_CODE={}", code);
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -234,6 +282,10 @@ fn main() {
         }
         "verify-file" if args.len() >= 5 => cmd_verify_file(&args[2], &args[3], &args[4]),
         "derive-root-pass" if args.len() >= 4 => cmd_derive_root_pass(&args[2], &args[3]),
+        "sign-license" if args.len() >= 5 => {
+            cmd_sign_license(&args[2], &args[3], &args[4], args.get(5).map(|s| s.as_str()))
+        }
+        "unlock" if args.len() >= 6 => cmd_unlock(&args[2], &args[3], &args[4], &args[5]),
         _ => {
             print_usage();
             process::exit(1);

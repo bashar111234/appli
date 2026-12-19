@@ -1855,3 +1855,35 @@ pub async fn poll_mikrotik_cycle(
         alerts,
     }
 }
+
+/// Fetch RouterBoard serial number + up to 30 interface MAC addresses for strict Network Anchor binding/verification.
+pub async fn fetch_router_identity_anchor(
+    mt_ip: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+) -> Result<(String, Vec<String>), String> {
+    let mut api = RouterOsClient::connect(mt_ip, port, user, pass).await?;
+    let mut serial = String::new();
+    if let Ok(rows) = api.query("/system/routerboard/print", &["serial-number"]).await {
+        if let Some(first) = rows.first() {
+            if let Some(sn) = first.get("serial-number") {
+                serial = sn.trim().to_uppercase();
+            }
+        }
+    }
+    let mut macs = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(ifaces) = api.query("/interface/print", &["mac-address"]).await {
+        for r in ifaces {
+            let m = norm_mac(r.get("mac-address").map(|x| x.as_str()));
+            if m.len() == 17 && m != "00:00:00:00:00:00" && seen.insert(m.clone()) {
+                macs.push(m);
+                if macs.len() >= 30 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok((serial, macs))
+}

@@ -8,6 +8,7 @@ mod provision;
 mod remediate;
 mod reports;
 mod sanitize;
+mod security;
 mod snmp;
 mod ssh;
 mod telegram;
@@ -172,6 +173,8 @@ struct AppState {
     alert_runtime: Mutex<AlertRuntime>,
     ram_history: Mutex<VecDeque<Value>>,
     ssh_kill_tx: broadcast::Sender<()>,
+    sec: security::SecurityEngine,
+    login_sem: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -369,20 +372,37 @@ fn is_rate_limited(state: &AppState, ip: &str) -> bool {
     let mut map = state.login_fails.lock().unwrap();
     let now = Instant::now();
     let arr = map.entry(ip.to_string()).or_default();
-    arr.retain(|t| now.duration_since(*t).as_secs() < 600);
-    arr.len() >= 12
+    arr.retain(|t| now.duration_since(*t).as_secs() < 3600);
+    let cnt = arr.len();
+    let Some(last) = arr.last() else {
+        return false;
+    };
+    let since_last = now.duration_since(*last).as_secs();
+    if cnt >= 15 {
+        since_last < 3600
+    } else if cnt >= 10 {
+        since_last < 900
+    } else if cnt >= 5 {
+        since_last < 60
+    } else {
+        false
+    }
 }
 
 fn record_fail(state: &AppState, ip: &str) {
-    let mut map = state.login_fails.lock().unwrap();
-    let now = Instant::now();
-    let arr = map.entry(ip.to_string()).or_default();
-    arr.retain(|t| now.duration_since(*t).as_secs() < 600);
-    arr.push(now);
+    {
+        let mut map = state.login_fails.lock().unwrap();
+        let now = Instant::now();
+        let arr = map.entry(ip.to_string()).or_default();
+        arr.retain(|t| now.duration_since(*t).as_secs() < 3600);
+        arr.push(now);
+    }
+    state.sec.record_global_login_fail();
 }
 
 fn clear_fails(state: &AppState, ip: &str) {
     state.login_fails.lock().unwrap().remove(ip);
+    state.sec.reset_global_login_fails();
 }
 
 fn verify_login(state: &AppState, username: &str, password: &str) -> Option<&'static str> {
@@ -1095,6 +1115,14 @@ async fn bg_poller_loop(state: Arc<AppState>) {
         if enabled {
             run_poll_cycle(state.clone()).await;
         }
+        // Layer 2: Anti-tamper check every 2 cycles (~2 min)
+        if tick % 2 == 0 {
+            state.sec.run_anti_tamper_check();
+        }
+        // Layer 3: Strict MikroTik network anchor verification every 3 cycles (~3 min)
+        if tick % 3 == 0 && state.sec.read_network_anchor().is_some() {
+            verify_network_anchor_live(&state).await;
+        }
         // Run tiered storage rollup & USB health check every 5 cycles (~5 min)
         if tick % 5 == 0 {
             let st_clone = state.clone();
@@ -1332,6 +1360,7 @@ async fn page_login_post(
 
     let u = form.username.unwrap_or_default();
     let p = form.password.unwrap_or_default();
+    let _login_permit = state.login_sem.acquire().await;
     if let Some(role) = verify_login(&state, &u, &p) {
         clear_fails(&state, &cip);
         let sess = SessionData {
@@ -1465,6 +1494,334 @@ async fn serve_upload(State(state): State<Arc<AppState>>, Path(filename): Path<S
 }
 
 // ===================== HEALTH & DIAGNOSTICS =====================
+
+async fn security_lock_mw(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if !state.sec.is_locked() {
+        return next.run(req).await;
+    }
+    let path = req.uri().path();
+    let allowed = path == "/unlock"
+        || path == "/api/unlock"
+        || path == "/api/health"
+        || path.starts_with("/static/");
+    if allowed {
+        return next.run(req).await;
+    }
+    if path.starts_with("/api/") {
+        let sh = state.sec.lock_state();
+        let fp = security::compute_hardware_fingerprint();
+        return (
+            StatusCode::LOCKED,
+            Json(json!({
+                "ok": false,
+                "locked": true,
+                "reason": sh.reason,
+                "detail": sh.detail,
+                "hw_id": fp.hw_id,
+                "challenge_nonce": sh.challenge_nonce,
+                "error": format!("الجهاز مقفل أمنياً ({})", sh.reason)
+            })),
+        )
+            .into_response();
+    }
+    Redirect::to("/unlock").into_response()
+}
+
+async fn page_unlock(State(state): State<Arc<AppState>>) -> Response {
+    let sh = state.sec.lock_state();
+    if !sh.locked {
+        return Redirect::to("/login").into_response();
+    }
+    let fp = security::compute_hardware_fingerprint();
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>قفل الحماية — ALQANAS</title>
+<style>
+body{{font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:#020617;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
+.card{{background:#0f172a;border:1px solid #ef4444;border-radius:16px;padding:26px;max-width:520px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.5)}}
+h1{{margin:0 0 8px;color:#f87171;font-size:22px}}
+.code{{background:#020617;border:1px solid #334155;border-radius:10px;padding:12px;font-family:monospace;direction:ltr;text-align:left;margin:10px 0;font-size:14px;color:#38bdf8}}
+input{{width:100%;box-sizing:border-box;padding:11px;border-radius:8px;border:1px solid #334155;background:#020617;color:#f8fafc;font-family:monospace;direction:ltr;margin-top:6px}}
+button{{width:100%;margin-top:12px;padding:11px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer;font-size:15px}}
+.msg{{margin-top:10px;font-size:13px}}
+</style></head><body>
+<div class="card">
+  <h1>🔒 الجهاز مقفل أمنياً ({reason})</h1>
+  <p style="color:#cbd5e1;font-size:14px;line-height:1.6">{detail}</p>
+  <div style="font-size:13px;color:#94a3b8;margin-top:12px">أرسل المعرّفين التاليين إلى الدعم الفني للحصول على كود فك القفل الأوفلاين (U1 / U2 / U3):</div>
+  <div class="code">HW ID:     {hw_id}<br>Challenge: {challenge}</div>
+  <label style="font-size:13px;font-weight:700">كود فك القفل (U1:... / U2:... / U3:...):</label>
+  <input id="unlockCode" type="text" placeholder="U3:abcdef012345...">
+  <button onclick="doUnlock()">🔓 فك القفل والتحقق من التوقيع</button>
+  <div class="msg" id="uMsg"></div>
+</div>
+<script>
+async function doUnlock(){{
+  const code = document.getElementById('unlockCode').value.trim();
+  const m = document.getElementById('uMsg');
+  m.textContent = 'جاري التحقق من التوقيع الرقمي...';
+  const r = await fetch('/api/unlock', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{code}})}});
+  const j = await r.json();
+  m.style.color = j.ok ? '#4ade80' : '#f87171';
+  m.textContent = j.ok ? j.message : (j.error || 'فشل فك القفل');
+  if(j.ok) setTimeout(() => location.href = '/login', 1200);
+}}
+</script>
+</body></html>"#,
+        reason = sh.reason,
+        detail = sh.detail,
+        hw_id = fp.hw_id,
+        challenge = sh.challenge_nonce,
+    );
+    (StatusCode::LOCKED, Html(html)).into_response()
+}
+
+async fn api_unlock(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
+    let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("");
+    match state.sec.apply_offline_unlock(code) {
+        Ok(msg) => {
+            state.login_fails.lock().unwrap().clear();
+            Json(json!({"ok": true, "message": msg})).into_response()
+        }
+        Err(e) => json_err(StatusCode::FORBIDDEN, &e),
+    }
+}
+
+async fn collect_live_network_anchor(state: &AppState) -> Result<security::NetworkAnchor, String> {
+    let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+    let dist_ip = mt_cfg.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_port = mt_cfg.get("api_port").and_then(|v| v.as_u64()).unwrap_or(8728) as u16;
+    let dist_user = mt_cfg.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_pass = {
+        let enc = mt_cfg.get("api_pass_enc").and_then(|v| v.as_str()).unwrap_or("");
+        if !enc.is_empty() {
+            config::decrypt_secret(&state.cfg.cred_enc_key, enc)
+        } else {
+            mt_cfg.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        }
+    };
+
+    let mut dist_serial = String::new();
+    let mut dist_macs = Vec::new();
+    if !dist_ip.is_empty() && !dist_user.is_empty() {
+        if let Ok((sn, macs)) = mikrotik::fetch_router_identity_anchor(&dist_ip, dist_port, &dist_user, &dist_pass).await {
+            dist_serial = sn;
+            dist_macs = macs;
+        }
+    }
+
+    let mut lb_anchors = Vec::new();
+    for lb in state.db.get_lb_routers(true) {
+        if lb.ip.trim().is_empty() {
+            continue;
+        }
+        let u = if lb.api_user.is_empty() { dist_user.clone() } else { lb.api_user.clone() };
+        let pw = if lb.api_pass.is_empty() { dist_pass.clone() } else { lb.api_pass.clone() };
+        if let Ok((sn, macs)) = mikrotik::fetch_router_identity_anchor(&lb.ip, lb.api_port, &u, &pw).await {
+            lb_anchors.push(security::LbAnchor {
+                name: lb.name.clone(),
+                ip: lb.ip.clone(),
+                serial: sn,
+                macs,
+            });
+        }
+    }
+
+    let ap_macs: Vec<String> = state
+        .db
+        .list_devices()
+        .into_iter()
+        .filter(|d| !d.mac.trim().is_empty())
+        .map(|d| d.mac.trim().to_uppercase())
+        .take(20)
+        .collect();
+
+    Ok(security::NetworkAnchor {
+        bound_at: chrono::Utc::now().timestamp(),
+        dist_ip,
+        dist_serial,
+        dist_macs,
+        lb_anchors,
+        gateway_mac: String::new(),
+        ap_macs,
+    })
+}
+
+async fn verify_network_anchor_live(state: &AppState) {
+    let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+    let dist_ip = mt_cfg.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_port = mt_cfg.get("api_port").and_then(|v| v.as_u64()).unwrap_or(8728) as u16;
+    let dist_user = mt_cfg.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_pass = {
+        let enc = mt_cfg.get("api_pass_enc").and_then(|v| v.as_str()).unwrap_or("");
+        if !enc.is_empty() {
+            config::decrypt_secret(&state.cfg.cred_enc_key, enc)
+        } else {
+            mt_cfg.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        }
+    };
+
+    let mut live_dist_ser: Option<String> = None;
+    let mut live_dist_macs: Vec<String> = Vec::new();
+    if !dist_ip.is_empty() && !dist_user.is_empty() {
+        if let Ok((sn, macs)) = mikrotik::fetch_router_identity_anchor(&dist_ip, dist_port, &dist_user, &dist_pass).await {
+            live_dist_ser = Some(sn);
+            live_dist_macs = macs;
+        }
+    }
+
+    let mut live_lbs = Vec::new();
+    for lb in state.db.get_lb_routers(true) {
+        if lb.ip.trim().is_empty() {
+            continue;
+        }
+        let u = if lb.api_user.is_empty() { dist_user.clone() } else { lb.api_user.clone() };
+        let pw = if lb.api_pass.is_empty() { dist_pass.clone() } else { lb.api_pass.clone() };
+        if let Ok((sn, macs)) = mikrotik::fetch_router_identity_anchor(&lb.ip, lb.api_port, &u, &pw).await {
+            live_lbs.push((lb.ip.clone(), Some(sn), macs));
+        }
+    }
+
+    state.sec.check_mikrotik_anchor_strict(
+        live_dist_ser.as_deref(),
+        &live_dist_macs,
+        &live_lbs,
+    );
+}
+
+async fn api_root_security_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(state.sec.status_json()).into_response()
+}
+
+async fn api_root_security_hw_bind(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    match state.sec.bind_hardware() {
+        Ok(fp) => Json(json!({
+            "ok": true,
+            "hw_id": fp.hw_id,
+            "message": format!("تم ربط العتاد بنجاح ({}) بـ AES-256-GCM ✓", fp.hw_id)
+        })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_root_security_hw_unbind(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    match state.sec.unbind_hardware() {
+        Ok(()) => Json(json!({"ok": true, "message": "تم فك ربط العتاد بنجاح (جاهز للتطوير أو النقل) ✓"})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_root_security_net_bind(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    match collect_live_network_anchor(&state).await {
+        Ok(anchor) => match state.sec.bind_network(&anchor) {
+            Ok(()) => Json(json!({
+                "ok": true,
+                "anchor": anchor,
+                "message": "تم تفعيل قفل الشبكة الصارم (التوزيع + كل راوترات الدمج) ✓"
+            })).into_response(),
+            Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
+        },
+        Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn api_root_security_net_unbind(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    match state.sec.unbind_network() {
+        Ok(()) => Json(json!({"ok": true, "message": "تم فك ربط الشبكة بنجاح — يمكنك تجربة الجهاز على شبكة أخرى ✓"})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_root_security_factory_reset(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let _ = state.sec.unbind_network();
+    let _ = state.sec.unbind_hardware();
+    state.sec.reset_global_login_fails();
+    state.db.reset_telemetry_baseline();
+    state.db.set_setting("setup_completed", "0");
+    state.db.set_setting("mikrotik_settings", "{}");
+    Json(json!({
+        "ok": true,
+        "message": "تم تنفيذ إعادة ضبط المصنع وفك ربط الشبكة والعتاد بنجاح — جاهز للتسليم لعميل جديد ✓"
+    })).into_response()
+}
+
+async fn api_root_ota_upload(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let mut bin_bytes: Option<Vec<u8>> = None;
+    let mut sig_hex = String::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "signature_hex" {
+            if let Ok(t) = field.text().await {
+                sig_hex = t.trim().to_string();
+            }
+        } else if name == "binary" {
+            if let Ok(b) = field.bytes().await {
+                bin_bytes = Some(b.to_vec());
+            }
+        }
+    }
+    let Some(bytes) = bin_bytes else {
+        return json_err(StatusCode::BAD_REQUEST, "لم يتم إرفاق ملف التحديث التنفيذي");
+    };
+    if sig_hex.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "التوقيع الرقمي (signature_hex) مطلوب لتحديث OTA");
+    }
+    if let Err(e) = state.sec.verify_ota_signature(&bytes, &sig_hex) {
+        return json_err(StatusCode::FORBIDDEN, &e);
+    }
+    let cur_exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("تعذر تحديد مسار التنفيذي: {}", e)),
+    };
+    let staging = cur_exe.with_extension("ota_new");
+    if let Err(e) = fs::write(&staging, &bytes) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل كتابة ملف التحديث: {}", e));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&staging, fs::Permissions::from_mode(0o755));
+    }
+    if let Err(e) = fs::rename(&staging, &cur_exe) {
+        let _ = fs::remove_file(&staging);
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل استبدال الملف التنفيذي: {}", e));
+    }
+    Json(json!({
+        "ok": true,
+        "size_bytes": bytes.len(),
+        "message": "تم التحقق من توقيع Ed25519 وتثبيت التحديث OTA بنجاح ✓ — أعد تشغيل الخدمة لتفعيل النسخة الجديدة."
+    })).into_response()
+}
 
 async fn api_health(State(state): State<Arc<AppState>>) -> Response {
     let rss_kb = read_process_rss_kb();
@@ -4211,6 +4568,8 @@ async fn main() {
         alert_runtime: Mutex::new(AlertRuntime::default()),
         ram_history: Mutex::new(VecDeque::with_capacity(64)),
         ssh_kill_tx: broadcast::channel::<()>(16).0,
+        sec: security::SecurityEngine::init(&cfg),
+        login_sem: Arc::new(Semaphore::new(2)),
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
@@ -4296,8 +4655,18 @@ async fn main() {
         .route("/api/root/ssh_status", get(api_root_ssh_status))
         .route("/api/root/ssh_toggle", post(api_root_ssh_toggle))
         .route("/api/root/terminal/ws", get(api_root_terminal_ws))
+        .route("/unlock", get(page_unlock))
+        .route("/api/unlock", post(api_unlock))
+        .route("/api/root/security/status", get(api_root_security_status))
+        .route("/api/root/security/hw_bind", post(api_root_security_hw_bind))
+        .route("/api/root/security/hw_unbind", post(api_root_security_hw_unbind))
+        .route("/api/root/security/net_bind", post(api_root_security_net_bind))
+        .route("/api/root/security/net_unbind", post(api_root_security_net_unbind))
+        .route("/api/root/security/factory_reset", post(api_root_security_factory_reset))
+        .route("/api/root/ota/upload", post(api_root_ota_upload))
         .route("/api/root/sys_metrics", get(api_root_sys_metrics))
         .route("/api/snmp/setup_info", get(api_snmp_setup_info))
+        .layer(middleware::from_fn_with_state(state.clone(), security_lock_mw))
         .layer(middleware::from_fn(security_headers_mw))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(state);

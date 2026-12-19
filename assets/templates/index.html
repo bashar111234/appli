@@ -402,11 +402,23 @@ tbody tr:hover td{background:var(--row-hover)}
           (مُوثّق للمطوّر/المالك فقط — لا يُعدّل على واجهة الشبكة الحية تلقائياً دون أمر صريح).
         </div>
       </div>
+      <div class="sub-box" style="margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-weight:700">🛡️ منظومة الأمان والحقوق الفكرية (الطبقات الـ 7)</div>
+          <button class="btn btn-sm" type="button" onclick="loadRootSecurityStatus()">🔄 تحديث حالة الأمان</button>
+        </div>
+        <div id="secStatusPanel" style="font-size:.82rem;color:var(--muted);margin-bottom:10px">اضغط تحديث لعرض بصمة العتاد وحالة الربط والترخيص...</div>
+        <div class="stub-grid">
+          <button class="btn btn-emerald btn-sm" type="button" onclick="rootSecAction('/api/root/security/hw_bind', 'تفعيل ربط العتاد (AES-256-GCM)؟')">🔒 تفعيل ربط العتاد</button>
+          <button class="btn btn-sm" type="button" onclick="rootSecAction('/api/root/security/hw_unbind', 'فك ربط العتاد (للتطوير أو النقل)؟')">🔓 فك ربط العتاد</button>
+          <button class="btn btn-emerald btn-sm" type="button" onclick="rootSecAction('/api/root/security/net_bind', 'تفعيل قفل الشبكة الصارم (التوزيع + كل راوترات الدمج)؟')">🌐 تفعيل ربط الشبكة</button>
+          <button class="btn btn-sm" type="button" onclick="rootSecAction('/api/root/security/net_unbind', 'فك ربط الشبكة لتجربة الجهاز على شبكة أخرى؟')">🔓 فك ربط الشبكة</button>
+          <button class="btn btn-danger btn-sm" type="button" onclick="rootSecAction('/api/root/security/factory_reset', 'تأكيد إعادة ضبط المصنع وفك ربط العتاد والشبكة وتصفير الإعداد؟')">♻️ إعادة ضبط المصنع</button>
+        </div>
+      </div>
       <div class="stub-grid">
         <a class="btn" href="/manual/engineer/preview" target="_blank">دليل المهندس التفصيلي (HTML)</a>
         <a class="btn" href="/manual/engineer/pdf" target="_blank">تنزيل دليل المهندس (PDF)</a>
-        <button class="btn" type="button" onclick="toast('بصمة العتاد — جاهزة لمرحلة قفل جهاز Rust')">عرض بصمة العتاد</button>
-        <button class="btn" type="button" onclick="toast('تفعيل ربط الشبكة — جاهزة لمرحلة قفل جهاز Rust')">تفعيل ربط الشبكة</button>
       </div>
     </div>
 
@@ -500,10 +512,21 @@ tbody tr:hover td{background:var(--row-hover)}
           <div style="font-weight:700">📊 سجل الرام والموارد والتخزين الحي</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn btn-sm" type="button" onclick="loadRootSysMetrics()">🔄 تحديث الموارد الحية</button>
-            <button class="btn btn-sm" type="button" onclick="toast('تحديث OTA الموقّع — جاهز لمرحلة الأمان الـ 7 طبقات')">تحديث النظام OTA</button>
+            <button class="btn btn-sm" type="button" onclick="const b=document.getElementById('otaUploadBox');if(b)b.style.display=b.style.display==='none'?'block':'none';">⬆ تحديث النظام OTA الموقّع</button>
           </div>
         </div>
         <div id="sysMetricsPanel" style="font-size:.82rem;color:var(--muted)">اضغط «تحديث الموارد الحية» لعرض استهلاك الرام والتخزين وسجل الـ 60 دقيقة الأخيرة...</div>
+      </div>
+      <div class="sub-box" id="otaUploadBox" style="display:none;border-right:4px solid var(--warn)">
+        <div style="font-weight:700;margin-bottom:8px">⬆ رفع تحديث النظام الموقّع (Signed OTA — Ed25519)</div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <input type="file" id="otaBinFile" style="font-size:.8rem">
+          <input type="text" id="otaSigHex" dir="ltr" placeholder="signature_hex (الناتج من alqanas-sign sign-file)" style="font-family:monospace;font-size:.8rem">
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn btn-emerald btn-sm" type="button" onclick="uploadSignedOta()">تحقق من التوقيع وتثبيت التحديث</button>
+            <span id="otaUploadMsg" style="font-size:.78rem;color:var(--muted)"></span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1225,6 +1248,7 @@ function switchRootTab(n, btn){
   btn.classList.add('active');
   const p = document.getElementById('rtab-' + n);
   if(p) p.classList.add('active');
+  if(n === 1) loadRootSecurityStatus();
   if(n === 2) loadRootPacks();
   if(n === 3) loadRootProfiles();
   if(n === 4){ loadRootSshStatus(); loadRootSysMetrics(); }
@@ -1356,6 +1380,49 @@ function sendWebTermCmd(){
   }
   webTermWs.send(JSON.stringify({type:'input', data: cmd + '\n'}));
   inp.value = '';
+}
+async function loadRootSecurityStatus(){
+  const box = document.getElementById('secStatusPanel');
+  if(!box) return;
+  const r = await apiFetch('/api/root/security/status');
+  const j = await r.json();
+  if(!j.ok){ box.textContent = j.error || 'تعذر قراءة حالة الأمان'; return; }
+  const lk = j.lock || {};
+  const lic = j.license || {};
+  box.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="badge b-info mono">HW ID: ${esc(j.hw_id)}</span>
+      <span class="badge ${j.hw_bound?'b-ok':'b-warn'}">ربط العتاد: ${j.hw_bound?'مفعّل 🔒':'غير مربوط'}</span>
+      <span class="badge ${j.net_bound?'b-ok':'b-warn'}">قفل الشبكة (التوزيع+الدمج): ${j.net_bound?'مفعّل 🔒':'غير مربوط'}</span>
+      <span class="badge ${lic.valid?'b-ok':'b-muted'}">الترخيص: ${lic.valid ? esc(lic.customer || 'ساري ✓') : esc(lic.status || 'مخبري')}</span>
+      <span class="badge ${j.pubkey_configured?'b-ok':'b-warn'}">Ed25519 PubKey: ${j.pubkey_configured?'مضبوط ✓':'غير مضبوط'}</span>
+    </div>
+    <div class="mono" style="font-size:.75rem;color:var(--muted)" dir="ltr">
+      ETH0 MAC: ${esc((j.fingerprint||{}).eth0_mac || '—')} | Challenge: ${esc(lk.challenge_nonce || '—')} | Login Fails (NAND): ${lk.global_login_fails || 0}/45
+    </div>`;
+}
+async function rootSecAction(url, confirmMsg){
+  if(confirmMsg && !confirm(confirmMsg)) return;
+  const r = await apiFetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const j = await r.json();
+  toast(j.ok ? (j.message || 'تم ✓') : (j.error || 'فشل الإجراء'));
+  loadRootSecurityStatus();
+}
+async function uploadSignedOta(){
+  const fi = document.getElementById('otaBinFile');
+  const si = document.getElementById('otaSigHex');
+  const msg = document.getElementById('otaUploadMsg');
+  if(!fi || !fi.files || !fi.files.length){ toast('اختر ملف البيناري أولاً'); return; }
+  if(!si || !si.value.trim()){ toast('أدخل signature_hex الناتج من alqanas-sign'); return; }
+  if(!confirm('تأكيد رفع وتثبيت التحديث OTA الموقّع؟')) return;
+  const fd = new FormData();
+  fd.append('binary', fi.files[0]);
+  fd.append('signature_hex', si.value.trim());
+  if(msg) msg.textContent = 'جاري التحقق من توقيع Ed25519...';
+  const r = await apiFetch('/api/root/ota/upload', {method:'POST', body: fd});
+  const j = await r.json();
+  if(msg){ msg.style.color = j.ok ? 'var(--ok-fg)' : 'var(--crit-fg)'; msg.textContent = j.ok ? j.message : (j.error || 'مرفوض'); }
+  toast(j.ok ? j.message : (j.error || 'فشل التحديث'));
 }
 async function loadRootSysMetrics(){
   const box = document.getElementById('sysMetricsPanel');
