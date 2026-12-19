@@ -505,6 +505,7 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
           </div>
           <div id="bypassStatusMsg" style="font-size:.78rem;color:var(--muted);margin-bottom:6px"></div>
           <div class="chk-list" id="bypassList"></div>
+          <div id="bypassExtraWrap" style="margin-top:8px"></div>
         </div>
       </div>
       <div id="step3Msg" class="msg"></div>
@@ -1019,7 +1020,37 @@ async function refreshLiveBypass(silent = false){
       DISCOVERED_BYPASS = j.bypassed;
       document.getElementById('mtDiscoveryBox').style.display = 'block';
       renderDiscoveryChecklists(bypSelBefore);
-      if(statusEl) statusEl.textContent = `✓ تم التحديث الحي (${j.bypassed.length} جهاز Bypassed) — ${j.ts || ''}`;
+      const dis = Array.isArray(j.disabled_bypassed) ? j.disabled_bypassed : [];
+      const hosts = Array.isArray(j.hosts) ? j.hosts : [];
+      const extraWrap = document.getElementById('bypassExtraWrap');
+      if(extraWrap){
+        const curMacs = new Set(DISCOVERED_BYPASS.map(b => String(b.mac || '').toUpperCase()));
+        const extraRows = []
+          .concat(dis.map(x => Object.assign({}, x, {_kind: 'معطل بالمايكروتيك'})))
+          .concat(hosts.slice(0, 25).map(x => Object.assign({}, x, {_kind: 'متصل Hotspot'})))
+          .filter(x => {
+            const m = String(x.mac || '').toUpperCase();
+            return m && !curMacs.has(m);
+          });
+        if(extraRows.length){
+          extraWrap.innerHTML = `<details style="font-size:.79rem;color:var(--muted)">
+            <summary style="cursor:pointer;font-weight:700;color:var(--info-fg)">+ عرض المعطّلة والمتصلين الحيّة في Hotspot (${extraRows.length})</summary>
+            <div class="chk-list" style="margin-top:6px">${extraRows.map(b => {
+              const m = String(b.mac || '').toUpperCase();
+              const prior = bypSelBefore.get(m);
+              const chk = prior ? prior.checked : false;
+              const lbl = b.label || b.comment || m;
+              return `<label class="chk-item">
+                <input type="checkbox" class="byp-chk" data-mac="${esc(m)}" data-label="${esc(lbl)}" ${chk ? 'checked' : ''}>
+                <span>${esc(lbl)} <small style="color:var(--muted)">${esc(m)}${b.address || b.ip ? ' · ' + esc(b.address || b.ip) : ''} (${b._kind})</small></span>
+              </label>`;
+            }).join('')}</div>
+          </details>`;
+        } else {
+          extraWrap.innerHTML = '';
+        }
+      }
+      if(statusEl) statusEl.textContent = `✓ تم التحديث الحي (${j.bypassed.length} مفعّل · ${dis.length} معطّل · ${hosts.length} Hotspot) — ${j.ts || ''}`;
     } else if(!silent && statusEl){
       statusEl.textContent = j.error || 'تعذر جلب الأجهزة المستثناة حالياً';
     }

@@ -425,6 +425,67 @@ impl Db {
         }
     }
 
+    pub fn get_telegram_prefs(&self) -> Value {
+        let raw = self.get_setting("telegram_alert_prefs", "{}");
+        let saved: Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+        let b = |k: &str, d: bool| saved.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+        let i_clamp = |k: &str, d: i64, lo: i64, hi: i64| {
+            saved.get(k).and_then(|v| v.as_i64()).unwrap_or(d).clamp(lo, hi)
+        };
+        let cpu_thr = self.get_setting("alert_cpu", "85").parse::<i64>().unwrap_or(85).clamp(50, 99);
+        let ram_thr = self.get_setting("alert_ram", "90").parse::<i64>().unwrap_or(90).clamp(50, 99);
+        let busy_thr = self.get_setting("alert_busy_2g", "80").parse::<i64>().unwrap_or(80).clamp(30, 99);
+        serde_json::json!({
+            "ap_down_up": b("ap_down_up", true),
+            "mass_outage": b("mass_outage", true),
+            "audit_crit": b("audit_crit", true),
+            "resource_high": b("resource_high", true),
+            "mt_wan": b("mt_wan", true),
+            "down_fail_cycles": i_clamp("down_fail_cycles", 3, 1, 10),
+            "up_ok_cycles": i_clamp("up_ok_cycles", 2, 1, 10),
+            "crit_cooldown_sec": i_clamp("crit_cooldown_sec", 1200, 60, 86400),
+            "alert_cpu": saved.get("alert_cpu").and_then(|v| v.as_i64()).unwrap_or(cpu_thr).clamp(50, 99),
+            "alert_ram": saved.get("alert_ram").and_then(|v| v.as_i64()).unwrap_or(ram_thr).clamp(50, 99),
+            "alert_busy_2g": saved.get("alert_busy_2g").and_then(|v| v.as_i64()).unwrap_or(busy_thr).clamp(30, 99),
+        })
+    }
+
+    pub fn set_telegram_prefs(&self, body: &Value) -> Value {
+        let cur = self.get_telegram_prefs();
+        let b = |k: &str| {
+            body.get(k)
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| cur.get(k).and_then(|v| v.as_bool()).unwrap_or(true))
+        };
+        let i_clamp = |k: &str, lo: i64, hi: i64| {
+            body.get(k)
+                .and_then(|v| v.as_i64())
+                .unwrap_or_else(|| cur.get(k).and_then(|v| v.as_i64()).unwrap_or(lo))
+                .clamp(lo, hi)
+        };
+        let cpu = i_clamp("alert_cpu", 50, 99);
+        let ram = i_clamp("alert_ram", 50, 99);
+        let busy = i_clamp("alert_busy_2g", 30, 99);
+        let obj = serde_json::json!({
+            "ap_down_up": b("ap_down_up"),
+            "mass_outage": b("mass_outage"),
+            "audit_crit": b("audit_crit"),
+            "resource_high": b("resource_high"),
+            "mt_wan": b("mt_wan"),
+            "down_fail_cycles": i_clamp("down_fail_cycles", 1, 10),
+            "up_ok_cycles": i_clamp("up_ok_cycles", 1, 10),
+            "crit_cooldown_sec": i_clamp("crit_cooldown_sec", 60, 86400),
+            "alert_cpu": cpu,
+            "alert_ram": ram,
+            "alert_busy_2g": busy,
+        });
+        self.set_setting("telegram_alert_prefs", &obj.to_string());
+        self.set_setting("alert_cpu", &cpu.to_string());
+        self.set_setting("alert_ram", &ram.to_string());
+        self.set_setting("alert_busy_2g", &busy.to_string());
+        obj
+    }
+
     pub fn get_brand_settings(&self) -> Value {
         let tz = self.get_setting("brand_timezone", crate::config::DEFAULT_TIMEZONE);
         let theme = self.get_setting("brand_default_theme", "dark");
@@ -1159,10 +1220,41 @@ impl Db {
     }
 
     pub fn mikrotik_period_summary(&self, period: &str, label: &str, start_ts: &str, end_ts: &str) -> Value {
+        let est_set: std::collections::HashSet<String> = self
+            .get_estiraha_vlans()
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut allowed_wans: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for lb in self.get_lb_routers(false) {
+            for w in lb.selected_wans {
+                let wt = w.trim().to_string();
+                if !wt.is_empty() && !est_set.contains(&wt.to_lowercase()) {
+                    allowed_wans.insert(wt);
+                }
+            }
+        }
+        if let Ok(sel) = serde_json::from_str::<Vec<String>>(&self.get_setting("setup_selected_wans", "[]")) {
+            for w in sel {
+                let wt = w.trim().to_string();
+                if !wt.is_empty() && !est_set.contains(&wt.to_lowercase()) {
+                    allowed_wans.insert(wt);
+                }
+            }
+        }
         let conn = self.conn.lock().unwrap();
         let to_gb = |b: f64| ((b / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0;
         let round2 = |x: f64| (x * 100.0).round() / 100.0;
         let round1 = |x: f64| (x * 10.0).round() / 10.0;
+
+        // Clean historical Estiraha/Dist port names if accidentally logged earlier as WAN lines
+        for est in &est_set {
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_wan_samples WHERE LOWER(TRIM(iface_name))=?1",
+                params![est],
+            );
+        }
 
         let (lb_dl, lb_ul): (f64, f64) = conn
             .query_row(
@@ -1228,7 +1320,7 @@ impl Db {
                 let up_cnt = r.get::<_, i64>(6)?;
                 let up_pct = if cnt > 0 { round1(up_cnt as f64 * 100.0 / cnt as f64) } else { 100.0 };
                 let drops = *wan_drop_map.get(&ifc).unwrap_or(&0);
-                Ok(serde_json::json!({
+                Ok((ifc.clone(), serde_json::json!({
                     "iface_name": ifc,
                     "dl_gb": to_gb(dl_b),
                     "ul_gb": to_gb(ul_b),
@@ -1237,9 +1329,16 @@ impl Db {
                     "max_dl_mbps": round2(max_dl),
                     "drops": drops,
                     "uptime_pct": up_pct,
-                }))
+                })))
             }) {
-                wan_lines = rows.flatten().collect();
+                wan_lines = rows
+                    .flatten()
+                    .filter(|(ifc, _)| {
+                        let il = ifc.trim().to_lowercase();
+                        !est_set.contains(&il) && (allowed_wans.is_empty() || allowed_wans.contains(ifc))
+                    })
+                    .map(|(_, v)| v)
+                    .collect();
             }
         }
 

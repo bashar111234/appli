@@ -1824,14 +1824,17 @@ pub async fn ssh_deep_audit(
     for e in &up_eths {
         let ifn = e.get("iface").and_then(|v| v.as_str()).unwrap_or("");
         if let Some(spd) = e.get("speed").and_then(|v| v.as_i64()) {
-            if spd < 100 {
-                findings.push(json!({"level": "crit", "area": "الإيثرنت", "msg": format!("المنفذ {} يعمل بسرعة متدنية ({}Mbps)", ifn, spd)}));
+            if spd == 100 && ifn != "br-lan" && ifn != "br0" {
+                findings.push(json!({"level": "info", "area": "منفذ الإيثرنت", "msg": format!("موصل على سرعة 100Mbps ({} — قياسي لـ PoE)", ifn)}));
+            } else if spd > 0 && spd < 100 && ifn != "br-lan" && ifn != "br0" {
+                let lvl = if spd <= 10 { "crit" } else { "warn" };
+                findings.push(json!({"level": lvl, "area": "الإيثرنت", "msg": format!("المنفذ {} يعمل بسرعة متدنية ({}Mbps) — افحص الكابل/القابس", ifn, spd)}));
             }
         }
         let errs = e.get("rx_err").and_then(|v| v.as_i64()).unwrap_or(0)
             + e.get("tx_err").and_then(|v| v.as_i64()).unwrap_or(0);
         if errs > 50 {
-            findings.push(json!({"level": "crit", "area": "الإيثرنت", "msg": format!("أخطاء كابل/منفذ على {} ({})", ifn, errs)}));
+            findings.push(json!({"level": "crit", "area": "الإيثرنت", "msg": format!("أخطاء كابل/منفذ على {} ({} خطأ)", ifn, errs)}));
         }
     }
 

@@ -31,6 +31,7 @@ pub fn build_fleet_html_with_meta(
     let mut ok_health = 0usize;
     let mut warn_health = 0usize;
     let mut crit_health = 0usize;
+    let mut skipped_cnt = 0usize;
 
     for d in devices {
         let ip = d.get("ip").and_then(|v| v.as_str()).unwrap_or("-");
@@ -53,9 +54,13 @@ pub fn build_fleet_html_with_meta(
             None => "<span class=\"b b-muted\">بانتظار القراءة</span>",
         };
 
+        let audit_status = d.get("audit_status").and_then(|v| v.as_str()).unwrap_or("");
+        let skip_reason = d.get("skip_reason").and_then(|v| v.as_str()).unwrap_or("");
         let findings_arr = d.get("findings").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let health_raw = d.get("health").and_then(|v| v.as_str()).unwrap_or("");
-        let health_eff = if !health_raw.is_empty() && health_raw != "unknown" {
+        let health_eff = if audit_status == "skipped" {
+            "skipped"
+        } else if !health_raw.is_empty() && health_raw != "unknown" {
             health_raw
         } else if findings_arr.iter().any(|f| f.get("level").and_then(|v| v.as_str()) == Some("crit")) {
             "critical"
@@ -68,6 +73,10 @@ pub fn build_fleet_html_with_meta(
         };
 
         let health_badge = match health_eff {
+            "skipped" => {
+                skipped_cnt += 1;
+                "<span class=\"b b-muted\">تعذر الفحص</span>"
+            }
             "critical" => {
                 crit_health += 1;
                 "<span class=\"b b-crit\">حرج ✕</span>"
@@ -89,7 +98,10 @@ pub fn build_fleet_html_with_meta(
         let rx = d.get("rx_mbps").and_then(|v| v.as_f64()).map(|n| format!("{:.2}", n)).unwrap_or_else(|| "-".into());
         let tx = d.get("tx_mbps").and_then(|v| v.as_f64()).map(|n| format!("{:.2}", n)).unwrap_or_else(|| "-".into());
 
-        let notes_html = if !findings_arr.is_empty() {
+        let notes_html = if health_eff == "skipped" && !skip_reason.is_empty() {
+            let sr = if is_root { skip_reason.to_string() } else { crate::sanitize::sanitize_text(skip_reason) };
+            format!("⏭️ <b>سبب عدم الفحص:</b> {}", esc(&sr))
+        } else if !findings_arr.is_empty() {
             findings_arr
                 .iter()
                 .map(|f| {
@@ -101,7 +113,7 @@ pub fn build_fleet_html_with_meta(
                     } else {
                         crate::sanitize::sanitize_text(msg_raw)
                     };
-                    let icon = if lvl == "crit" { "🔴" } else if lvl == "warn" { "🟠" } else { "🔵" };
+                    let icon = if lvl == "crit" { "🔴" } else if lvl == "warn" { "🟠" } else { "ℹ️" };
                     if area.is_empty() {
                         format!("{} {}", icon, esc(&clean_msg))
                     } else {
@@ -153,12 +165,14 @@ th{{background:#e2e8f0;color:#0f172a}}
 </style></head><body>
 <div class="noprint"><button onclick="window.print()" style="padding:8px 16px;cursor:pointer;background:#0284c7;color:#fff;border:0;border-radius:6px;font-weight:bold">🖨️ طباعة / حفظ PDF</button></div>
 <h1>{title}</h1>
-<div class="meta">التاريخ: {ts} | إجمالي الأجهزة: {total} | متصل: {on_cnt} | منقطع: {off_cnt} | الفحص (سليم: {ok_health} • تحذير: {warn_health} • حرج: {crit_health})</div>
+<div class="meta">التاريخ: {ts} | إجمالي المكتشفة: {total} | مفحوصة: {audited_cnt} | تعذر فحصها: {skipped_cnt} | متصل: {on_cnt} | منقطع: {off_cnt}</div>
 <div class="kpis">
-<div class="kpi"><b>{total}</b><div>إجمالي الأجهزة</div></div>
-<div class="kpi" style="border-color:#86efac"><b>{ok_health}</b><div>فحص سليم</div></div>
-<div class="kpi" style="border-color:#fcd34d"><b>{warn_health}</b><div>تحتاج مراجعة</div></div>
-<div class="kpi" style="border-color:#fca5a5"><b>{crit_health}</b><div>حالة حرجة</div></div>
+<div class="kpi"><b>{total}</b><div>إجمالي الأجهزة المكتشفة</div></div>
+<div class="kpi" style="border-color:#38bdf8"><b>{audited_cnt}</b><div>تم فحصها</div></div>
+<div class="kpi" style="border-color:#94a3b8"><b>{skipped_cnt}</b><div>تعذر فحصها</div></div>
+<div class="kpi" style="border-color:#86efac"><b>{ok_health}</b><div>سليم</div></div>
+<div class="kpi" style="border-color:#fcd34d"><b>{warn_health}</b><div>تحذير</div></div>
+<div class="kpi" style="border-color:#fca5a5"><b>{crit_health}</b><div>حرج</div></div>
 <div class="kpi"><b>{on_cnt}</b><div>متصل الآن</div></div>
 <div class="kpi"><b>{off_cnt}</b><div>منقطع</div></div>
 </div>
@@ -169,6 +183,8 @@ th{{background:#e2e8f0;color:#0f172a}}
         title = esc(&title),
         ts = esc(ts),
         total = devices.len(),
+        audited_cnt = devices.len().saturating_sub(skipped_cnt),
+        skipped_cnt = skipped_cnt,
         on_cnt = on_cnt,
         off_cnt = off_cnt,
         ok_health = ok_health,

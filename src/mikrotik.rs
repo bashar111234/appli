@@ -177,28 +177,87 @@ impl RouterOsClient {
 }
 
 async fn extract_bypassed_from_api(api: &mut RouterOsClient, exclude_mac: &str) -> Vec<Value> {
+    extract_bypassed_details(api, exclude_mac).await.0
+}
+
+async fn extract_bypassed_details(api: &mut RouterOsClient, exclude_mac: &str) -> (Vec<Value>, Vec<Value>, Value) {
     let mut bypassed = Vec::new();
+    let mut disabled_bypassed = Vec::new();
+    let mut seen_macs = HashSet::new();
     let ex = exclude_mac.trim().to_uppercase();
-    if let Ok(binds) = api.query("/ip/hotspot/ip-binding/print", &["mac-address", "address", "type", "comment", "disabled"]).await {
+    let mut total_rows = 0usize;
+    let mut subnet_only = 0usize;
+
+    if let Ok(binds) = api.query("/ip/hotspot/ip-binding/print", &["mac-address", "address", "to-address", "type", "comment", "disabled"]).await {
+        total_rows = binds.len();
         for b in binds {
-            if b.get("disabled").map(|s| s == "true").unwrap_or(false) {
-                continue;
-            }
             if b.get("type").map(|s| s.to_lowercase()).as_deref() != Some("bypassed") {
                 continue;
             }
-            let bmac = b.get("mac-address").map(|s| s.trim().to_uppercase()).unwrap_or_default();
-            if bmac.is_empty() || (!ex.is_empty() && bmac == ex) {
+            let bmac = norm_mac(b.get("mac-address").map(|s| s.as_str()));
+            if bmac.len() != 17 {
+                subnet_only += 1;
                 continue;
             }
-            let label = b.get("comment").filter(|s| !s.is_empty())
-                .or_else(|| b.get("address").filter(|s| !s.is_empty()))
-                .cloned()
+            if !ex.is_empty() && bmac == ex {
+                continue;
+            }
+            if !seen_macs.insert(bmac.clone()) {
+                continue;
+            }
+            let is_dis = b.get("disabled").map(|s| s == "true").unwrap_or(false);
+            let addr = b.get("address").filter(|s| !s.is_empty()).or_else(|| b.get("to-address").filter(|s| !s.is_empty())).cloned().unwrap_or_default();
+            let label = b.get("comment").filter(|s| !s.trim().is_empty())
+                .or_else(|| if addr.is_empty() { None } else { Some(&addr) })
+                .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| bmac.clone());
-            bypassed.push(json!({"mac": bmac, "address": b.get("address").cloned().unwrap_or_default(), "label": label}));
+            let obj = json!({"mac": bmac, "address": addr, "label": label, "disabled": is_dis});
+            if is_dis {
+                disabled_bypassed.push(obj);
+            } else {
+                bypassed.push(obj);
+            }
         }
     }
-    bypassed
+
+    let mut live_hosts = Vec::new();
+    if let Ok(hosts) = api.query("/ip/hotspot/host/print", &["mac-address", "address", "to-address", "comment", "bypassed", "authorized"]).await {
+        for h in hosts {
+            let hmac = norm_mac(h.get("mac-address").map(|s| s.as_str()));
+            if hmac.len() != 17 || (!ex.is_empty() && hmac == ex) || !seen_macs.insert(hmac.clone()) {
+                continue;
+            }
+            let addr = h.get("to-address").filter(|s| !s.is_empty()).or_else(|| h.get("address").filter(|s| !s.is_empty())).cloned().unwrap_or_default();
+            let label = h.get("comment").filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()).unwrap_or_else(|| if addr.is_empty() { hmac.clone() } else { addr.clone() });
+            live_hosts.push(json!({"mac": hmac, "address": addr, "label": label, "bypassed": h.get("bypassed").map(|s| s == "true").unwrap_or(false)}));
+        }
+    }
+
+    let counts = json!({
+        "total_bindings": total_rows,
+        "active_bypassed": bypassed.len(),
+        "disabled_bypassed": disabled_bypassed.len(),
+        "subnet_only": subnet_only,
+        "live_hosts": live_hosts.len(),
+    });
+    (bypassed, disabled_bypassed, json!({"counts": counts, "hosts": live_hosts}))
+}
+
+pub async fn fetch_live_bypass_rich(
+    mt_ip: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+    server_mac: &str,
+) -> Result<Value, String> {
+    let mut api = RouterOsClient::connect(mt_ip, port, user, pass).await?;
+    let (bypassed, disabled_bypassed, extra) = extract_bypassed_details(&mut api, server_mac).await;
+    Ok(json!({
+        "bypassed": bypassed,
+        "disabled_bypassed": disabled_bypassed,
+        "hosts": extra.get("hosts").cloned().unwrap_or_else(|| json!([])),
+        "counts": extra.get("counts").cloned().unwrap_or_else(|| json!({})),
+    }))
 }
 
 pub async fn fetch_live_bypass(
@@ -755,6 +814,9 @@ pub async fn poll_mikrotik_cycle(
     ts: &str,
     max_rows: i64,
 ) -> MtCycleOutput {
+    let tg_prefs = db.get_telegram_prefs();
+    let down_req = tg_prefs.get("down_fail_cycles").and_then(|v| v.as_i64()).unwrap_or(3).clamp(1, 10) as u32;
+    let up_req = tg_prefs.get("up_ok_cycles").and_then(|v| v.as_i64()).unwrap_or(2).clamp(1, 10) as u32;
     let mut alerts: Vec<(String, String, String, String)> = Vec::new();
     let enabled = mt_cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
     if !enabled {
@@ -845,7 +907,7 @@ pub async fn poll_mikrotik_cycle(
                 entry.ok_streak = 0;
                 if entry.prev_online.is_some() {
                     entry.fail_streak += 1;
-                    if entry.fail_streak >= 3 && !entry.confirmed_down {
+                    if entry.fail_streak >= down_req && !entry.confirmed_down {
                         entry.confirmed_down = true;
                         entry.down_since_epoch = Some(now_epoch as i64);
                         should_alert_down = true;
@@ -886,7 +948,7 @@ pub async fn poll_mikrotik_cycle(
             let mut dur_s = 0i64;
             if entry.confirmed_down {
                 entry.ok_streak += 1;
-                if entry.ok_streak >= 2 {
+                if entry.ok_streak >= up_req {
                     entry.confirmed_down = false;
                     dur_s = entry.down_since_epoch.map(|e| (now_epoch as i64 - e).max(0)).unwrap_or(0);
                     entry.down_since_epoch = None;
@@ -978,7 +1040,7 @@ pub async fn poll_mikrotik_cycle(
                     if !down_since.contains_key(wname) {
                         down_since.insert(wname.clone(), ts.to_string());
                     }
-                    if fs >= 3 && !wan_conf_down.contains(wname) {
+                    if fs >= down_req && !wan_conf_down.contains(wname) {
                         wan_conf_down.insert(wname.clone());
                         wan_down_ep.insert(wname.clone(), now_epoch as i64);
                         let msg = format!("انقطع خط {} على {} ({})", wname, lb.name, lb.ip);
@@ -991,7 +1053,7 @@ pub async fn poll_mikrotik_cycle(
                 if wan_conf_down.contains(wname) {
                     let os = *wan_ok.get(wname).unwrap_or(&0) + 1;
                     wan_ok.insert(wname.clone(), os);
-                    if os >= 2 {
+                    if os >= up_req {
                         wan_conf_down.remove(wname);
                         let dur_s = wan_down_ep.remove(wname).map(|e| (now_epoch as i64 - e).max(0)).unwrap_or(0);
                         down_since.remove(wname);
@@ -1028,6 +1090,9 @@ pub async fn poll_mikrotik_cycle(
             } else {
                 (0, 0.0, 0, 0.0)
             };
+            if !running {
+                new_prev_if.remove(wname);
+            }
 
             if running {
                 lb_wan_up += 1;
@@ -1051,11 +1116,12 @@ pub async fn poll_mikrotik_cycle(
             all_wan_lines.push(w_obj);
         }
 
-        // Optional LAN Output interface (OutOctets = Download, InOctets = Upload)
+        // Optional LAN Output interface (only if user configured `lb_lan_iface`)
         let mut lan_out_val = Value::Null;
-        for cand in ["List_Address", "Lan_out", "ether1"] {
-            if let Some(s) = ifaces.get(cand) {
-                let prev = prev_if.get(cand).copied();
+        let cfg_lan_out = mt_cfg.get("lb_lan_iface").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !cfg_lan_out.is_empty() {
+            if let Some(s) = ifaces.get(cfg_lan_out) {
+                let prev = prev_if.get(cfg_lan_out).copied();
                 let (mb_dl, mb_ul) = if !rebooted {
                     if let Some((pin, pout, pts)) = prev {
                         let dt = now_epoch - pts;
@@ -1069,10 +1135,9 @@ pub async fn poll_mikrotik_cycle(
                     (0.0, 0.0)
                 };
                 if let (Some(ib), Some(ob)) = (s.in_bytes, s.out_bytes) {
-                    new_prev_if.insert(cand.to_string(), (ib, ob, now_epoch));
+                    new_prev_if.insert(cfg_lan_out.to_string(), (ib, ob, now_epoch));
                 }
-                lan_out_val = json!({"name": cand, "dl_mbps": mb_dl, "ul_mbps": mb_ul});
-                break;
+                lan_out_val = json!({"name": cfg_lan_out, "dl_mbps": mb_dl, "ul_mbps": mb_ul});
             }
         }
 
@@ -1168,7 +1233,7 @@ pub async fn poll_mikrotik_cycle(
                 let mut a = false;
                 if rt.dist.prev_online.is_some() {
                     rt.dist.fail_streak += 1;
-                    if rt.dist.fail_streak >= 3 && !rt.dist.confirmed_down {
+                    if rt.dist.fail_streak >= down_req && !rt.dist.confirmed_down {
                         rt.dist.confirmed_down = true;
                         rt.dist.down_since_epoch = Some(now_epoch as i64);
                         a = true;
@@ -1209,7 +1274,7 @@ pub async fn poll_mikrotik_cycle(
                 let mut dur_s = 0i64;
                 if rt.dist.confirmed_down {
                     rt.dist.ok_streak += 1;
-                    if rt.dist.ok_streak >= 2 {
+                    if rt.dist.ok_streak >= up_req {
                         rt.dist.confirmed_down = false;
                         rt.dist.ok_streak = 0;
                         dur_s = rt.dist.down_since_epoch.map(|e| (now_epoch as i64 - e).max(0)).unwrap_or(0);
@@ -1578,10 +1643,12 @@ pub async fn poll_mikrotik_cycle(
             // Estiraha / free-service VLAN subtraction
             let mut est_delta_dl = 0i64;
             let mut est_delta_ul = 0i64;
+            let mut est_found_names: Vec<String> = Vec::new();
             if !est_targets.is_empty() {
                 for (nm, info) in &ifaces {
                     let clean_nm = nm.trim().trim_matches(|c| c == '<' || c == '>' || c == ' ').to_lowercase();
                     if est_targets.contains(&clean_nm) {
+                        est_found_names.push(nm.clone());
                         if !rebooted {
                             if let Some((pin, pout, pts)) = prev_if_copy.get(nm).copied() {
                                 let dt = now_epoch - pts;
@@ -1720,6 +1787,12 @@ pub async fn poll_mikrotik_cycle(
                         "users": p172_users
                     }),
                 );
+                let est_iface_lbl = if !est_found_names.is_empty() {
+                    est_found_names.join(", ")
+                } else {
+                    db.get_estiraha_vlans().join(", ")
+                };
+                m.insert("estiraha_iface".into(), json!(est_iface_lbl));
                 m.insert("admin_online".into(), json!(adm_online_cnt));
                 m.insert("admin_total".into(), json!(admin_cfg.len()));
                 m.insert("admin_dl_mbps".into(), json!(a_dl_r));

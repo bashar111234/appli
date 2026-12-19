@@ -39,9 +39,16 @@ body{min-height:100vh;padding:0 0 36px;margin:0}
 .kpi-card{
   background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;
   padding:14px 16px;box-shadow:var(--shadow-card);border-right:3px solid var(--info-solid);
-  transition:transform 150ms var(--ease-out),border-color 150ms ease;
+  cursor:pointer;position:relative;user-select:none;
+  transition:transform 150ms var(--ease-out),border-color 150ms ease,box-shadow 150ms ease;
 }
-.kpi-card:hover{transform:translateY(-2px);border-color:var(--accent)}
+.kpi-card:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:var(--shadow-float)}
+.kpi-card:active{transform:translateY(0)}
+.kpi-card-hint{
+  position:absolute;top:10px;left:11px;font-size:.68rem;color:var(--muted);
+  border:1px solid var(--border);border-radius:99px;padding:1px 7px;background:var(--surface-inset);
+}
+.kpi-card:hover .kpi-card-hint{color:var(--brand-fg);border-color:var(--accent)}
 .kpi-card.ok{border-right-color:var(--ok-solid)}
 .kpi-card.warn{border-right-color:var(--warn-solid)}
 .kpi-card.purple{border-right-color:var(--purple-solid)}
@@ -207,6 +214,7 @@ tbody tr:hover td{background:var(--row-hover)}
       <a class="btn btn-emerald" href="/noc">المراقبة الحية</a>
       <a class="btn btn-teal" href="/noc?open=mt">إعدادات المايكروتيك</a>
       <button class="btn btn-cyan" type="button" onclick="openMonitorSettings()">إعدادات المراقبة</button>
+      <button class="btn btn-amber" type="button" onclick="openTgSettingsModal()">🔔 إشعارات تلجرام</button>
       <a class="btn btn-indigo" href="/manual/preview" target="_blank">دليل الاستخدام</a>
       <a class="btn btn-purple" href="/export/promo.pdf" target="_blank">ملخص الأداء PDF</a>
       {% if is_root %}
@@ -226,13 +234,13 @@ tbody tr:hover td{background:var(--row-hover)}
 
 <div class="wrap">
 
-  <!-- 1B. 5 KPI CARDS -->
+  <!-- 1B. 5 CLICKABLE KPI CARDS -->
   <section class="kpi-grid">
-    <div class="kpi-card"><div class="klbl">إجمالي الأجهزة المكتشفة</div><div class="kval" id="kpiTotal">0</div></div>
-    <div class="kpi-card ok"><div class="klbl">الأجهزة السليمة</div><div class="kval" id="kpiOk" style="color:var(--ok-fg)">0</div></div>
-    <div class="kpi-card warn"><div class="klbl">تحتاج مراجعة / تنبيه</div><div class="kval" id="kpiWarn" style="color:var(--warn-fg)">0</div></div>
-    <div class="kpi-card purple"><div class="klbl">المفعّلة فيها المراقبة</div><div class="kval" id="kpiMon" style="color:#a78bfa">0</div></div>
-    <div class="kpi-card"><div class="klbl">التقارير المحفوظة</div><div class="kval" id="kpiRep">0</div></div>
+    <div class="kpi-card" role="button" tabindex="0" onclick="openKpiListModal('total')"><span class="kpi-card-hint">تفاصيل</span><div class="klbl">إجمالي الأجهزة المكتشفة</div><div class="kval" id="kpiTotal">0</div></div>
+    <div class="kpi-card ok" role="button" tabindex="0" onclick="openKpiListModal('ok')"><span class="kpi-card-hint">تفاصيل</span><div class="klbl">الأجهزة السليمة</div><div class="kval" id="kpiOk" style="color:var(--ok-fg)">0</div></div>
+    <div class="kpi-card warn" role="button" tabindex="0" onclick="openKpiListModal('warn')"><span class="kpi-card-hint">تفاصيل</span><div class="klbl">تحتاج مراجعة / تنبيه</div><div class="kval" id="kpiWarn" style="color:var(--warn-fg)">0</div></div>
+    <div class="kpi-card purple" role="button" tabindex="0" onclick="openKpiListModal('mon')"><span class="kpi-card-hint">تفاصيل</span><div class="klbl">المفعّلة فيها المراقبة</div><div class="kval" id="kpiMon" style="color:#a78bfa">0</div></div>
+    <div class="kpi-card" role="button" tabindex="0" onclick="openKpiListModal('rep')"><span class="kpi-card-hint">تفاصيل</span><div class="klbl">التقارير المحفوظة</div><div class="kval" id="kpiRep">0</div></div>
   </section>
 
   <!-- 2. TARGET SELECTION & 3-STAGE OPERATIONS -->
@@ -530,6 +538,82 @@ tbody tr:hover td{background:var(--row-hover)}
   </div>
 </div>
 
+<!-- MODAL: Clickable KPI Breakdown -->
+<div class="modal-bg" id="kpiListModal">
+  <div class="modal" style="max-width:920px">
+    <div class="modal-head">
+      <h3 id="kpiListTitle">تفاصيل القائمة</h3>
+      <button class="btn btn-sm" type="button" onclick="closeModal('kpiListModal')">✕ إغلاق</button>
+    </div>
+    <div class="modal-body" id="kpiListBody"></div>
+  </div>
+</div>
+
+<!-- MODAL: Telegram Notification Settings -->
+<div class="modal-bg" id="tgSettingsModal">
+  <div class="modal" style="max-width:620px">
+    <div class="modal-head">
+      <h3>🔔 ضبط إشعارات وفلاتر تلجرام</h3>
+      <button class="btn btn-sm" type="button" onclick="closeModal('tgSettingsModal')">✕ إغلاق</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
+        <div>
+          <label class="fld">توكن البوت (Bot Token)</label>
+          <input type="text" id="tgTokIn" dir="ltr" placeholder="اتركه كما هو للإبقاء على التوكن المحفوظ">
+        </div>
+        <div>
+          <label class="fld">معرّف المحادثة / القناة (Chat ID)</label>
+          <input type="text" id="tgChatIn" dir="ltr" placeholder="-100xxxxxxxxxx">
+        </div>
+      </div>
+      <div class="sub-box">
+        <div style="font-weight:700;margin-bottom:8px">الأحداث المسموح بإرسالها إلى تلجرام:</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <label class="chk-inline"><input type="checkbox" id="tgPrefApDown"> انقطاع وعودة الأكسسات</label>
+          <label class="chk-inline"><input type="checkbox" id="tgPrefMass"> إنذار الانقطاع الجماعي (>3)</label>
+          <label class="chk-inline"><input type="checkbox" id="tgPrefAudit"> ملخص الفحص الشامل الحرج</label>
+          <label class="chk-inline"><input type="checkbox" id="tgPrefRes"> ارتفاع CPU / RAM / Busy</label>
+          <label class="chk-inline"><input type="checkbox" id="tgPrefMt"> سقوط وعودة خطوط المايكروتيك</label>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:10px">
+        <div>
+          <label class="fld">دورات تأكيد الانقطاع</label>
+          <input type="number" id="tgDownCyc" min="1" max="10" value="3">
+        </div>
+        <div>
+          <label class="fld">دورات تأكيد العودة</label>
+          <input type="number" id="tgUpCyc" min="1" max="10" value="2">
+        </div>
+        <div>
+          <label class="fld">التبريد بين الإنذارات (ث)</label>
+          <input type="number" id="tgCritCd" min="120" max="86400" value="1800">
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+        <div>
+          <label class="fld">حد تنبيه المعالج %</label>
+          <input type="number" id="tgThrCpu" min="50" max="99" value="85">
+        </div>
+        <div>
+          <label class="fld">حد تنبيه الرام %</label>
+          <input type="number" id="tgThrRam" min="50" max="99" value="90">
+        </div>
+        <div>
+          <label class="fld">حد إشغال 2.4GHz %</label>
+          <input type="number" id="tgThrBusy" min="30" max="99" value="80">
+        </div>
+      </div>
+      <div id="tgModalMsg" style="margin-top:10px;font-size:.82rem;color:var(--muted)"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-amber" type="button" onclick="sendTgTestMsg()">📨 إرسال رسالة تجريبية</button>
+      <button class="btn btn-primary" type="button" onclick="saveTgSettings()">حفظ إعدادات تلجرام</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toastEl"></div>
 
 <script>
@@ -741,18 +825,23 @@ async function loadRemedPlanIntoModal(){
   const j = await r.json();
   LAST_PLAN_DATA = j.plan || {plans:[]};
   const plans = LAST_PLAN_DATA.plans || [];
+  const btnApply = document.getElementById('btnApplyRemed');
   if(!plans.length){
+    if(btnApply) btnApply.disabled = true;
     document.getElementById('remedBody').innerHTML = '<div style="color:var(--muted)">لا توجد خطة معاينة جاهزة بعد — اضغط «إعادة بناء المعاينة» لفحص الأعطال القابلة للإصلاح.</div>';
     return;
   }
-  document.getElementById('remedBody').innerHTML = plans.map(p => {
-    const items = (Array.isArray(p.items) && p.items.length) ? p.items : (p.changes || []);
+  let fixableCount = 0;
+  let manualCount = 0;
+  const fixHtml = plans.map(p => {
+    const items = (Array.isArray(p.items) ? p.items : (p.changes || [])).filter(x => x && x.fixable !== false);
     if(!items.length) return '';
+    fixableCount += items.length;
     return `<div class="sub-box">
       <div style="font-weight:700;margin-bottom:8px;color:var(--brand-fg)">${esc(p.hostname || p.ip)} (<span class="mono">${esc(p.ip)}</span>)</div>
       ${items.map((rawIt, idx) => {
         const it = (typeof rawIt === 'string')
-          ? {rule_id: 'note_' + idx, title: 'ملاحظة إصلاح', detail: rawIt, default_selected: true}
+          ? {rule_id: 'note_' + idx, title: 'تحسين برمجي', detail: rawIt, default_selected: true}
           : (rawIt || {});
         const rid = it.rule_id || it.id || '';
         const iid = it.item_id || `${p.ip}::${rid || idx}`;
@@ -773,7 +862,36 @@ async function loadRemedPlanIntoModal(){
         </label>`;
       }).join('')}
     </div>`;
-  }).join('') || '<div style="color:var(--ok-fg)">جميع الأجهزة المفحوصة سليمة ولا تحتاج إصلاحات حالياً ✓</div>';
+  }).join('');
+
+  const manualHtml = plans.map(p => {
+    const notes = Array.isArray(p.manual_notes) ? p.manual_notes : [];
+    if(!notes.length) return '';
+    manualCount += notes.length;
+    return `<div class="sub-box" style="border-right:3px solid var(--warn-solid)">
+      <div style="font-weight:700;margin-bottom:7px;color:var(--warn-fg)">${esc(p.hostname || p.ip)} (<span class="mono">${esc(p.ip)}</span>) — فحص يدوي</div>
+      ${notes.map(n => `
+        <div style="padding:7px 9px;margin-bottom:6px;background:var(--surface);border:1px solid var(--border);border-radius:8px">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span class="badge b-warn" style="font-size:.7rem">${esc(n.category || 'هاردوير / صيانة')}</span>
+            <strong>${esc(n.title || 'ملاحظة للمراجعة اليدوية')}</strong>
+          </div>
+          ${n.current ? `<div style="font-size:.77rem;color:var(--muted);margin-top:3px">القراءة الحالية: ${esc(n.current)}</div>` : ''}
+          <div style="font-size:.79rem;color:var(--text-2);margin-top:3px">${esc(n.detail || '')}</div>
+        </div>
+      `).join('')}
+    </div>`;
+  }).join('');
+
+  if(btnApply) btnApply.disabled = (fixableCount === 0);
+  if(!fixableCount && !manualCount){
+    document.getElementById('remedBody').innerHTML = '<div style="color:var(--ok-fg)">جميع الأجهزة المفحوصة سليمة ولا تحتاج إصلاحات حالياً ✓</div>';
+    return;
+  }
+  document.getElementById('remedBody').innerHTML = `
+    ${fixableCount ? `<div style="font-weight:700;color:var(--ok-fg);margin-bottom:8px">🔧 إصلاحات برمجية قابلة للتنفيذ التلقائي (${fixableCount}):</div>${fixHtml}` : '<div class="sub-box" style="color:var(--muted)">لا توجد أعطال برمجية قابلة للإصلاح التلقائي حالياً.</div>'}
+    ${manualCount ? `<div style="font-weight:700;color:var(--warn-fg);margin:12px 0 8px">📋 ملاحظات للمراجعة اليدوية فقط — لا يمكن إصلاحها برمجياً (${manualCount}):</div>${manualHtml}` : ''}
+  `;
 }
 async function applySelectedRemed(){
   const chks = Array.from(document.querySelectorAll('.rem-item-chk'));
@@ -801,10 +919,11 @@ async function openDevDetail(ip){
   const d = j.device || {};
   const a = j.audit || {};
   const findings = Array.isArray(a.findings) ? a.findings : (Array.isArray(a.issues) ? a.issues : []);
-  const findingsHtml = findings.length
+    const findingsHtml = findings.length
     ? `<div class="sub-box"><strong>الملاحظات والأعطال المكتشفة:</strong><ul style="margin:6px 18px">${findings.map(x => {
         if(typeof x === 'string') return `<li>${esc(x)}</li>`;
-        return `<li><strong>${esc(x.title || x.code || 'ملاحظة')}:</strong> ${esc(x.detail || x.msg || '')}</li>`;
+        const lvl = x.level === 'info' ? '<span class="badge b-info" style="font-size:.68rem">معلومة</span> ' : '';
+        return `<li>${lvl}<strong>${esc(x.title || x.area || x.code || 'ملاحظة')}:</strong> ${esc(x.detail || x.msg || '')}</li>`;
       }).join('')}</ul></div>`
     : '';
   document.getElementById('devModalBody').innerHTML = `
@@ -915,8 +1034,137 @@ async function saveMonitorSettings(){
     body: JSON.stringify(payload)
   });
   const j = await r.json();
-  toast(j.ok ? 'تم حفظ الإعدادات بنجاح ✓' : (j.error || 'تعذر الحفظ'));
+  toast(j.ok ? 'تم حفظ الإعدادات ✓' : (j.error || 'تعذر الحفظ'));
   if(j.ok) closeModal('monModal');
+}
+
+/* Clickable KPI Breakdown Modal */
+function openKpiListModal(kind){
+  openModal('kpiListModal');
+  const titleEl = document.getElementById('kpiListTitle');
+  const bodyEl = document.getElementById('kpiListBody');
+  if(kind === 'rep'){
+    titleEl.textContent = `📄 التقارير المحفوظة (${REPORTS.length})`;
+    if(!REPORTS.length){
+      bodyEl.innerHTML = '<div style="color:var(--muted)">لا توجد تقارير محفوظة بعد.</div>';
+      return;
+    }
+    bodyEl.innerHTML = `<div class="tbl-wrap"><table>
+      <thead><tr><th>#</th><th>عنوان التقرير</th><th>الوقت</th><th>الإجراءات</th></tr></thead>
+      <tbody>${REPORTS.slice(0,30).map(rep => `<tr>
+        <td>#${rep.id}</td>
+        <td><strong>${esc(rep.title || 'تقرير فحص')}</strong></td>
+        <td class="mono" style="font-size:.78rem">${esc(rep.created_at || '')}</td>
+        <td style="display:flex;gap:6px">
+          <a class="btn btn-sm" href="/reports/preview/${rep.id}" target="_blank">معاينة</a>
+          <a class="btn btn-primary btn-sm" href="/reports/pdf/${rep.id}" target="_blank">PDF</a>
+        </td>
+      </tr>`).join('')}</tbody>
+    </table></div>`;
+    return;
+  }
+  let list = DEVICES.slice();
+  let label = 'إجمالي الأجهزة المكتشفة';
+  if(kind === 'ok'){
+    label = 'الأجهزة السليمة';
+    list = list.filter(d => d.health === 'ok' || d.health === 'healthy');
+  } else if(kind === 'warn'){
+    label = 'الأجهزة التي تحتاج مراجعة / تنبيه';
+    list = list.filter(d => ['warn','warning','crit','critical'].includes(d.health || ''));
+  } else if(kind === 'mon'){
+    label = 'الأجهزة المفعّلة فيها المراقبة';
+    list = list.filter(d => !!d.has_snmpd);
+  }
+  titleEl.textContent = `${label} (${list.length})`;
+  if(!list.length){
+    bodyEl.innerHTML = '<div style="color:var(--muted)">لا توجد أجهزة ضمن هذه الفئة حالياً.</div>';
+    return;
+  }
+  bodyEl.innerHTML = `<div class="tbl-wrap"><table>
+    <thead><tr><th>IP</th><th>الاسم</th><th>الموديل</th><th>الحالة</th><th>المراقبة</th><th>الملاحظة</th><th>عرض</th></tr></thead>
+    <tbody>${list.map(d => {
+      const nm = d.custom_name ? `${d.custom_name} (${d.hostname || d.ip})` : (d.hostname || '—');
+      const h = d.health || d.status || '—';
+      const mon = d.has_snmpd ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>';
+      return `<tr>
+        <td class="mono">${esc(d.ip)}</td>
+        <td><strong>${esc(nm)}</strong></td>
+        <td>${esc(d.model_group || d.model || '—')}</td>
+        <td>${esc(h)}</td>
+        <td>${mon}</td>
+        <td style="font-size:.8rem">${esc(d.last_note || '—')}</td>
+        <td><button class="btn btn-sm" type="button" onclick="closeModal('kpiListModal');openDevDetail('${esc(d.ip)}')">تفاصيل</button></td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table></div>`;
+}
+
+/* Telegram Settings Modal */
+async function openTgSettingsModal(){
+  openModal('tgSettingsModal');
+  const msg = document.getElementById('tgModalMsg');
+  msg.textContent = 'جاري تحميل الإعدادات...';
+  try{
+    const r = await apiFetch('/api/telegram/settings');
+    const j = await r.json();
+    if(!j.ok){ msg.textContent = j.error || 'تعذر التحميل'; return; }
+    document.getElementById('tgTokIn').value = j.telegram_bot_token || '';
+    document.getElementById('tgChatIn').value = j.telegram_chat_id || '';
+    const p = j.prefs || {};
+    document.getElementById('tgPrefApDown').checked = p.ap_down_up !== false;
+    document.getElementById('tgPrefMass').checked = p.mass_outage !== false;
+    document.getElementById('tgPrefAudit').checked = p.audit_crit !== false;
+    document.getElementById('tgPrefRes').checked = p.resource_high !== false;
+    document.getElementById('tgPrefMt').checked = p.mt_wan !== false;
+    document.getElementById('tgDownCyc').value = p.down_fail_cycles ?? 3;
+    document.getElementById('tgUpCyc').value = p.up_ok_cycles ?? 2;
+    document.getElementById('tgCritCd').value = p.crit_cooldown_sec ?? 1800;
+    document.getElementById('tgThrCpu').value = p.alert_cpu ?? 85;
+    document.getElementById('tgThrRam').value = p.alert_ram ?? 90;
+    document.getElementById('tgThrBusy').value = p.alert_busy_2g ?? 80;
+    msg.textContent = j.has_token ? '✓ البوت مهيأ وجاهز — يمكنك تخصيص الفلاتر بالأسفل.' : 'أدخل توكن البوت ومعرّف المحادثة لتفعيل إشعارات تلجرام.';
+  }catch(e){
+    msg.textContent = 'خطأ في الاتصال بالخادم';
+  }
+}
+async function saveTgSettings(){
+  const payload = {
+    telegram_bot_token: document.getElementById('tgTokIn').value.trim(),
+    telegram_chat_id: document.getElementById('tgChatIn').value.trim(),
+    prefs: {
+      ap_down_up: document.getElementById('tgPrefApDown').checked,
+      mass_outage: document.getElementById('tgPrefMass').checked,
+      audit_crit: document.getElementById('tgPrefAudit').checked,
+      resource_high: document.getElementById('tgPrefRes').checked,
+      mt_wan: document.getElementById('tgPrefMt').checked,
+      down_fail_cycles: parseInt(document.getElementById('tgDownCyc').value || '3', 10),
+      up_ok_cycles: parseInt(document.getElementById('tgUpCyc').value || '2', 10),
+      crit_cooldown_sec: parseInt(document.getElementById('tgCritCd').value || '1800', 10),
+      alert_cpu: parseInt(document.getElementById('tgThrCpu').value || '85', 10),
+      alert_ram: parseInt(document.getElementById('tgThrRam').value || '90', 10),
+      alert_busy_2g: parseInt(document.getElementById('tgThrBusy').value || '80', 10),
+    }
+  };
+  const r = await apiFetch('/api/telegram/settings', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  const j = await r.json();
+  toast(j.ok ? (j.message || 'تم الحفظ ✓') : (j.error || 'تعذر الحفظ'));
+  if(j.ok) closeModal('tgSettingsModal');
+}
+async function sendTgTestMsg(){
+  const msg = document.getElementById('tgModalMsg');
+  msg.textContent = 'جاري إرسال رسالة الاختبار إلى تلجرام...';
+  const r = await apiFetch('/api/telegram/test', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      telegram_bot_token: document.getElementById('tgTokIn').value.trim(),
+      telegram_chat_id: document.getElementById('tgChatIn').value.trim(),
+    })
+  });
+  const j = await r.json();
+  msg.style.color = j.ok ? 'var(--ok-fg)' : 'var(--crit-fg)';
+  msg.textContent = j.ok ? (j.message || 'تم الإرسال ✓') : (j.error || 'تعذر الإرسال');
 }
 
 {% if is_root %}

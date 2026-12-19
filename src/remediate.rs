@@ -1164,17 +1164,39 @@ pub fn build_plan_from_audit(ip: &str, aud: &Value, custom_name: &str) -> Option
 
     let findings = aud.get("findings").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut items: Vec<Value> = Vec::new();
+    let mut manual_notes: Vec<Value> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut push_unique = |it: Value| {
+    let mut seen_manual: HashSet<String> = HashSet::new();
+    let mut push_unique = |mut it: Value| {
         let iid = it.get("item_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !iid.is_empty() && seen_ids.insert(iid) {
+            if let Some(o) = it.as_object_mut() {
+                o.insert("fixable".into(), json!(true));
+            }
             items.push(it);
+        }
+    };
+    let mut push_manual = |idx: usize, area: &str, cat: &str, lvl: &str, msg: &str, proposed: &str| {
+        let key = format!("{}:{}", area, msg);
+        if seen_manual.insert(key) {
+            manual_notes.push(json!({
+                "item_id": format!("{}:manual:{}", ip, idx),
+                "ip": ip,
+                "fixable": false,
+                "level": lvl,
+                "title": area,
+                "category": cat,
+                "current": msg,
+                "proposed": proposed,
+                "detail": msg,
+            }));
         }
     };
 
     for (idx, f) in findings.iter().enumerate() {
         let lvl = f.get("level").and_then(|v| v.as_str()).unwrap_or("info");
         if lvl != "crit" && lvl != "warn" {
+            // 100Mbps Info-only findings or benign notes are intentionally excluded from repair actions
             continue;
         }
         let area = f.get("area").and_then(|v| v.as_str()).unwrap_or("فحص عام");
@@ -1184,17 +1206,19 @@ pub fn build_plan_from_audit(ip: &str, aud: &Value, custom_name: &str) -> Option
 
         if al.contains("dhcp") || ml.contains("dnsmasq") {
             push_unique(make_item(ip, "disable_rogue_dhcp", "dhcp.dnsmasq", "مفعّل (تعارض IP)", "معطّل (disabled=1)", msg, vec![], vec![], false, false, false, ""));
-        } else if al.contains("خدمة") || ml.contains("خدمة ثقيلة") {
+        } else if al.contains("الخدمات") || ml.contains("خدمات غير ضرورية") || ml.contains("خدمة ثقيلة") {
             push_unique(make_item(ip, "stop_unused_services", "svc.unused", "خدمات خلفية نشطة", "إيقاف وتعطيل", msg, vec![], vec![], false, false, false, ""));
-        } else if al.contains("الذاكرة") || al.contains("الفلاش") {
-            push_unique(make_item(ip, "clean_tmp_logs", "sys.tmp", "امتلاء مؤقت", "تنظيف /tmp", msg, vec![], vec![], false, false, false, ""));
         } else if ml.contains("alqanas_stats.sh") {
             push_unique(make_item(ip, "fix_broken_stats_sh", "stats.sh", "قديم/معطّل", "ترقية السكربت", msg, vec![], vec![], true, false, false, ""));
+        } else if ml.contains("snmp") && (ml.contains("غير شغالة") || ml.contains("لا ترد") || ml.contains("متوقف")) {
+            push_unique(make_item(ip, "restart_snmpd_svc", "svc.snmpd", "خدمة snmpd متوقفة", "تشغيل وتفعيل snmpd", msg, vec![], vec![], false, false, false, ""));
+        } else if al.contains("noscan") || ml.contains("noscan=1") {
+            push_unique(make_item(ip, "disable_noscan_2g", "radio2g.noscan", "noscan=1", "noscan=0", msg, vec![], vec![], false, false, false, ""));
         } else if (area.contains("2.4G") || ml.contains("2.4g")) && (msg.contains("HT40") || msg.contains("HE40") || msg.contains("VHT40")) {
             push_unique(make_item(ip, "ensure_2g_mode_width", "radio2g.width", "40MHz", "20MHz (HE20/HT20)", msg, vec![], vec![], false, false, false, ""));
             push_unique(make_item(ip, "disable_noscan_2g", "radio2g.noscan", "noscan=1", "noscan=0", "إلغاء إجبار عرض 40MHz على 2.4GHz", vec![], vec![], false, false, false, ""));
         } else if area.contains("2.4G") || ml.contains("2.4g") {
-            push_unique(make_item(ip, "move_2g_clean_ch", "radio2g.ch", "ضوضاء/إشغال مرتفع", &best_2g, msg, vec![], vec![], false, false, false, ""));
+            push_unique(make_item(ip, "move_2g_clean_ch", "radio2g.ch", "قناة/ضوضاء/إشغال متداخل", &best_2g, msg, vec![], vec![], false, false, false, ""));
         } else if area.contains("الملكي") || msg.contains("36-48") {
             push_unique(make_item(ip, "move_5g_unii3_kt_malaki", "radio5g.unii3", "قنوات 36-48 (23dBm)", &best_5g, msg, vec![], vec![], false, false, false, ""));
         } else if (area.contains("5G") || ml.contains("5g")) && (msg.contains("DFS") || msg.contains("NOHT") || msg.contains("خلل في بث")) {
@@ -1207,34 +1231,19 @@ pub fn build_plan_from_audit(ip: &str, aud: &Value, custom_name: &str) -> Option
             push_unique(make_item(ip, "limit_5g_two_ssids", "radio5g.ssids", "> 2 إشارات", "إشارتان فقط", msg, vec![], vec![], false, false, false, ""));
         } else if area.contains("5G") || ml.contains("5g") {
             push_unique(make_item(ip, "move_5g_clean_non_dfs", "radio5g.rf", "إشغال/ضوضاء مرتفعة", &best_5g, msg, vec![], vec![], false, false, false, ""));
+        } else if ml.contains("الرام") || al.contains("الهاردوير") {
+            push_manual(idx, "نقص الذاكرة المتاحة (RAM)", "مراجعة يدوية — موارد العتاد", lvl, msg, "يُوصى بإغلاق خدمات إضافية أو تقليل عدد الشبكات/السجلات — لا يُصلح بقاعدة تلقائية");
+        } else if al.contains("الفلاش") || ml.contains("/overlay") {
+            push_unique(make_item(ip, "clean_tmp_logs", "sys.tmp", "سجلات مؤقتة", "تنظيف /tmp", msg, vec![], vec![], false, false, false, ""));
+            push_manual(idx, "امتلاء مساحة الفلاش (/overlay)", "مراجعة يدوية — التخزين", lvl, msg, "راجع الحزم والملفات المحفوظة داخل /overlay يدوياً");
+        } else if al.contains("الإيثرنت") || ml.contains("mbps") || ml.contains("أخطاء كابل") {
+            push_manual(idx, "فحص منفذ الإيثرنت والكابل", "مراجعة يدوية — توصيل فعلي", lvl, msg, "تفقّد سلك الشبكة (UTP)، قابس RJ45، أو منفذ السويتش ميدانياً");
         } else {
-            push_unique(json!({
-                "item_id": format!("{}:audit_note:{}", ip, idx),
-                "ip": ip,
-                "rule_id": "audit_advisory",
-                "id": "audit_advisory",
-                "rule_title": area,
-                "title": area,
-                "category": if lvl == "crit" { "عطل حرج (للمراجعة)" } else { "تنبيه فحص (للمراجعة)" },
-                "impact": "none",
-                "why": msg,
-                "target": area,
-                "current": if lvl == "crit" { "حرج" } else { "تنبيه" },
-                "proposed": "فحص كابل/هاردوير يدوياً",
-                "description": msg,
-                "detail": msg,
-                "warning": "ملاحظة ميدانية من الفحص الشامل — لا تنفّذ تلقائياً عبر SSH",
-                "uci_cmds": [],
-                "svc_cmds": [],
-                "update_stats": false,
-                "set_root_pw": false,
-                "needs_reboot": false,
-                "default_selected": false,
-            }));
+            push_manual(idx, area, "مراجعة يدوية", lvl, msg, "تتطلب معاينة يدوية (لا يوجد تعديل برمجي آلي لهذا التنبيه)");
         }
     }
 
-    if items.is_empty() {
+    if items.is_empty() && manual_notes.is_empty() {
         return None;
     }
     let changes: Vec<String> = items
@@ -1252,8 +1261,9 @@ pub fn build_plan_from_audit(ip: &str, aud: &Value, custom_name: &str) -> Option
         "fw_subgroup": fw_subgroup,
         "is_switch": is_switch,
         "items": items,
+        "manual_notes": manual_notes,
         "changes": changes,
-        "needs_apply": true,
+        "needs_apply": !items.is_empty(),
     }))
 }
 

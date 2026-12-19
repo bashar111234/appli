@@ -638,7 +638,87 @@ pub async fn poll_single_ap(
         severity = "warn";
         "متصل Ping لكن خدمة SNMP لا ترد".to_string()
     } else {
-        "سليم ومستقر ✓".to_string()
+        // Ported live RF & hardware evaluation from 172.16.255.10 (snmp_monitor.py)
+        if let Some(b2) = w2.3 {
+            if b2 >= 60 {
+                alerts.push(format!("إشغال 2.4G حرج ({}%)", b2));
+                severity = "crit";
+            } else if b2 >= 45 {
+                alerts.push(format!("إشغال 2.4G مرتفع ({}%)", b2));
+                if severity == "ok" { severity = "warn"; }
+            }
+        }
+        if let Some(b5) = w5.3 {
+            if b5 >= 55 {
+                alerts.push(format!("إشغال 5G مرتفع ({}%)", b5));
+                if severity == "ok" { severity = "warn"; }
+            }
+        }
+        if let Some(n2) = w2.2 {
+            if n2 >= -75 {
+                alerts.push(format!("ضوضاء 2.4G شديدة ({} dBm)", n2));
+                severity = "crit";
+            }
+        }
+        if w5.0.unwrap_or(0) > 0 && w5.1 == Some(0) {
+            alerts.push("بث 5G متوقف (0 dBm)".to_string());
+            severity = "crit";
+        }
+        if w2.0.unwrap_or(0) > 0 && w2.1 == Some(0) {
+            alerts.push("بث 2.4G متوقف (0 dBm)".to_string());
+            severity = "crit";
+        }
+        if let Some(c) = cpu_pct {
+            if c >= 85 {
+                alerts.push(format!("ضغط معالج مرتفع ({}%)", c));
+                if severity == "ok" { severity = "warn"; }
+            }
+        }
+        if let Some(r) = ram_used_pct {
+            if r >= 88 {
+                alerts.push(format!("استهلاك الرام مرتفع ({}%)", r));
+                severity = "crit";
+            }
+        }
+        if let Some(fl) = flash_pct {
+            if fl >= 88 {
+                alerts.push(format!("ذاكرة الفلاش شبه ممتلئة ({}%)", fl));
+                if severity == "ok" { severity = "warn"; }
+            }
+        }
+        if let Some(ms) = ping_ms {
+            if ms >= 80.0 {
+                alerts.push(format!("تأخر استجابة شديد في التوصيل ({:.1}ms)", ms));
+                severity = "crit";
+            } else if ms >= 25.0 {
+                alerts.push(format!("تأخر استجابة في التوصيل ({:.1}ms)", ms));
+                if severity == "ok" { severity = "warn"; }
+            }
+        }
+        if let Some(err) = eth_errors {
+            if err > 0 {
+                alerts.push(format!("أخطاء توصيل كيبل ({} خطأ)", err));
+                if severity == "ok" { severity = "warn"; }
+            }
+        }
+        // NOTE: 100Mbps is normal for 4-wire Passive PoE — ONLY flag <=10Mbps link drop
+        if let Some(spd) = eth_speed {
+            if spd <= 10 && eth_iface != "br-lan" && eth_iface != "br0" {
+                alerts.push(format!("انهيار سرعة الكيبل ({}Mbps فقط)", spd));
+                severity = "crit";
+            }
+        }
+        if alerts.is_empty() {
+            "سليم ومستقر ✓".to_string()
+        } else {
+            alerts.join(" | ")
+        }
+    };
+
+    let eth_info = match eth_speed {
+        Some(100) => "موصل على سرعة 100Mbps (قياسي)".to_string(),
+        Some(s) if s >= 1000 => format!("موصل على سرعة {}Mbps ✓", s),
+        _ => String::new(),
     };
 
     serde_json::json!({
@@ -662,6 +742,7 @@ pub async fn poll_single_ap(
         "eth_iface": eth_iface,
         "eth_speed_mbps": eth_speed,
         "eth_errors": eth_errors,
+        "eth_info": eth_info,
         "rx_bytes_total": rx_b,
         "tx_bytes_total": tx_b,
         "w2_ch": w2.0, "w2_tx": w2.1, "w2_noise": w2.2, "w2_busy": w2.3, "w2_clients": w2.4,
