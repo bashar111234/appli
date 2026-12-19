@@ -3759,8 +3759,7 @@ async fn handle_root_terminal_ws(mut socket: WebSocket, state: Arc<AppState>) {
         Ok(c) => c,
         Err(e) => {
             let _ = socket
-                .send(Message::Text(format!("تعذر فتح الجلسة الطرفية: {}
-", e)))
+                .send(Message::Text(format!("تعذر فتح الجلسة الطرفية: {}\r\n", e)))
                 .await;
             return;
         }
@@ -3811,12 +3810,10 @@ async fn handle_root_terminal_ws(mut socket: WebSocket, state: Arc<AppState>) {
 
     let _ = socket
         .send(Message::Text(
-            "=== ALQANAS Root Interactive Shell (متصل ومربوط بحالة SSH) ===
-".to_string(),
+            "=== ALQANAS Root Interactive Shell (متصل ومربوط بحالة SSH) ===\n".to_string(),
         ))
         .await;
-    let _ = stdin.write_all(b"uname -a; id; pwd
-").await;
+    let _ = stdin.write_all(b"uname -a; id; pwd\n").await;
     let _ = stdin.flush().await;
 
     let mut check_tick = tokio::time::interval(Duration::from_secs(3));
@@ -3824,18 +3821,14 @@ async fn handle_root_terminal_ws(mut socket: WebSocket, state: Arc<AppState>) {
         tokio::select! {
             _ = kill_rx.recv() => {
                 let _ = child.kill().await;
-                let _ = socket.send(Message::Text("
-[🔒 تم إغلاق الجلسة تلقائياً لأن خدمة SSH أُوقفت]
-".to_string())).await;
+                let _ = socket.send(Message::Text("\n[🔒 تم إغلاق الجلسة تلقائياً لأن خدمة SSH أُوقفت]\n".to_string())).await;
                 let _ = socket.close().await;
                 break;
             }
             _ = check_tick.tick() => {
                 if is_root_ssh_allowed(&state).is_err() {
                     let _ = child.kill().await;
-                    let _ = socket.send(Message::Text("
-[🔒 تم إغلاق الجلسة لأن خدمة SSH غير مفعّلة]
-".to_string())).await;
+                    let _ = socket.send(Message::Text("\n[🔒 تم إغلاق الجلسة لأن خدمة SSH غير مفعّلة]\n".to_string())).await;
                     let _ = socket.close().await;
                     break;
                 }
@@ -3857,9 +3850,7 @@ async fn handle_root_terminal_ws(mut socket: WebSocket, state: Arc<AppState>) {
                             txt
                         };
                         if !cmd.is_empty() {
-                            let line = if cmd.ends_with('
-') { cmd } else { format!("{}
-", cmd) };
+                            let line = if cmd.ends_with('\n') { cmd } else { format!("{}\n", cmd) };
                             if stdin.write_all(line.as_bytes()).await.is_err() {
                                 break;
                             }
