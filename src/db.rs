@@ -360,6 +360,8 @@ impl Db {
             "ALTER TABLE mikrotik_samples ADD COLUMN pool172_ul_mbps REAL DEFAULT 0",
             "ALTER TABLE mikrotik_samples ADD COLUMN pool172_delta_dl_bytes INTEGER DEFAULT 0",
             "ALTER TABLE mikrotik_samples ADD COLUMN pool172_delta_ul_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE reports ADD COLUMN snapshot_json TEXT DEFAULT ''",
+            "DELETE FROM captured_profiles WHERE id NOT IN (SELECT MAX(id) FROM captured_profiles GROUP BY CASE WHEN TRIM(COALESCE(board_name,''))='' AND TRIM(COALESCE(fw_version,''))='' THEN 'ip:' || ip ELSE '' END, LOWER(TRIM(COALESCE(board_name,''))), LOWER(TRIM(COALESCE(fw_version,''))), LOWER(TRIM(COALESCE(kernel,''))))",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
@@ -1332,13 +1334,63 @@ impl Db {
     }
 
     pub fn add_report(&self, ts: &str, title: &str, dev_cnt: i64, ok_cnt: i64, warn_cnt: i64, crit_cnt: i64, rtype: &str) -> i64 {
+        self.add_report_with_snapshot(ts, title, dev_cnt, ok_cnt, warn_cnt, crit_cnt, rtype, &Value::Null)
+    }
+
+    pub fn add_report_with_snapshot(
+        &self,
+        ts: &str,
+        title: &str,
+        dev_cnt: i64,
+        ok_cnt: i64,
+        warn_cnt: i64,
+        crit_cnt: i64,
+        rtype: &str,
+        snapshot: &Value,
+    ) -> i64 {
+        let snap_s = if snapshot.is_null() {
+            String::new()
+        } else {
+            serde_json::to_string(snapshot).unwrap_or_default()
+        };
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
-            "INSERT INTO reports (created_at, title, device_count, ok_count, warn_count, crit_count, json_file, report_type, scope_label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, 'rust_lab')",
-            params![ts, title, dev_cnt, ok_cnt, warn_cnt, crit_cnt, rtype],
+            "INSERT INTO reports (created_at, title, device_count, ok_count, warn_count, crit_count, json_file, report_type, scope_label, snapshot_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, 'rust_lab', ?8)",
+            params![ts, title, dev_cnt, ok_cnt, warn_cnt, crit_cnt, rtype, snap_s],
         );
         conn.last_insert_rowid()
+    }
+
+    pub fn get_report_by_id(&self, id: i64) -> Option<Value> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, created_at, title, device_count, ok_count, warn_count, crit_count, COALESCE(report_type,'audit'), COALESCE(snapshot_json,'')
+             FROM reports WHERE id=?1",
+            params![id],
+            |r| {
+                let snap_str: String = r.get(8)?;
+                let snap: Value = if snap_str.trim().is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str(&snap_str).unwrap_or(Value::Null)
+                };
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "created_at": r.get::<_, String>(1)?,
+                    "title": r.get::<_, String>(2)?,
+                    "device_count": r.get::<_, i64>(3)?,
+                    "ok_count": r.get::<_, i64>(4)?,
+                    "warn_count": r.get::<_, i64>(5)?,
+                    "crit_count": r.get::<_, i64>(6)?,
+                    "report_type": r.get::<_, String>(7)?,
+                    "snapshot": snap,
+                }))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 
     pub fn list_reports(&self, limit: i64) -> Vec<Value> {
@@ -1508,23 +1560,37 @@ impl Db {
     ) {
         let dts_str = serde_json::to_string(dts_info).unwrap_or_else(|_| "{}".to_string());
         let conn = self.conn.lock().unwrap();
-        let existing: Option<i64> = conn
-            .query_row(
+        let existing: Option<i64> = if !board_name.trim().is_empty() || !fw_version.trim().is_empty() {
+            conn.query_row(
+                "SELECT id FROM captured_profiles
+                 WHERE LOWER(TRIM(COALESCE(board_name,'')))=LOWER(TRIM(?1))
+                   AND LOWER(TRIM(COALESCE(fw_version,'')))=LOWER(TRIM(?2))
+                   AND LOWER(TRIM(COALESCE(kernel,'')))=LOWER(TRIM(?3))
+                 ORDER BY id DESC LIMIT 1",
+                params![board_name, fw_version, kernel],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        } else {
+            conn.query_row(
                 "SELECT id FROM captured_profiles WHERE ip=?1 ORDER BY id DESC LIMIT 1",
                 params![ip],
                 |r| r.get(0),
             )
             .optional()
             .ok()
-            .flatten();
+            .flatten()
+        };
         if let Some(id) = existing {
             let _ = conn.execute(
                 "UPDATE captured_profiles
-                 SET board_name=?1, model=?2, distribution=?3, fw_version=?4, kernel=?5,
-                     target=?6, strategy_used=?7, overlay_free_kb=?8, dts_info_json=?9, captured_at=?10
-                 WHERE id=?11",
+                 SET ip=?1, board_name=?2, model=?3, distribution=?4, fw_version=?5, kernel=?6,
+                     target=?7, strategy_used=?8, overlay_free_kb=?9, dts_info_json=?10, captured_at=?11
+                 WHERE id=?12",
                 params![
-                    board_name, model, distribution, fw_version, kernel,
+                    ip, board_name, model, distribution, fw_version, kernel,
                     target, strategy_used, overlay_free_kb, dts_str, ts, id
                 ],
             );

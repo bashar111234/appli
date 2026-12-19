@@ -1141,6 +1141,122 @@ pub fn aggregate_plan_rules(plans: &[Value]) -> Vec<Value> {
     grouped.into_values().collect()
 }
 
+pub fn build_plan_from_audit(ip: &str, aud: &Value, custom_name: &str) -> Option<Value> {
+    let id_obj = aud.get("identity").cloned().unwrap_or_else(|| json!({}));
+    let hn_aud = id_obj.get("hostname").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let hostname = if !custom_name.trim().is_empty() {
+        custom_name.trim().to_string()
+    } else if !hn_aud.is_empty() {
+        hn_aud.to_string()
+    } else {
+        ip.to_string()
+    };
+    let is_switch = aud.get("is_switch").and_then(|v| v.as_bool()).unwrap_or(false);
+    let model = id_obj.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let board_name = id_obj.get("board_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let model_group = id_obj.get("model_group").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let fw_subgroup = id_obj.get("fw_subgroup").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let rf_rec = aud.get("rf_recommendations").cloned().unwrap_or_else(|| json!({}));
+    let best_2g = rf_rec.get("2g_best").and_then(|v| v.get("channel")).and_then(|v| v.as_i64())
+        .map(|c| format!("قناة {}", c)).unwrap_or_else(|| "قناة 1 أو 6 أو 11".into());
+    let best_5g = rf_rec.get("5g_best").and_then(|v| v.get("channel")).and_then(|v| v.as_i64())
+        .map(|c| format!("قناة {}", c)).unwrap_or_else(|| "قناة ثابتة 149-165".into());
+
+    let findings = aud.get("findings").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut push_unique = |it: Value| {
+        let iid = it.get("item_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !iid.is_empty() && seen_ids.insert(iid) {
+            items.push(it);
+        }
+    };
+
+    for (idx, f) in findings.iter().enumerate() {
+        let lvl = f.get("level").and_then(|v| v.as_str()).unwrap_or("info");
+        if lvl != "crit" && lvl != "warn" {
+            continue;
+        }
+        let area = f.get("area").and_then(|v| v.as_str()).unwrap_or("فحص عام");
+        let msg = f.get("msg").and_then(|v| v.as_str()).unwrap_or("");
+        let al = area.to_lowercase();
+        let ml = msg.to_lowercase();
+
+        if al.contains("dhcp") || ml.contains("dnsmasq") {
+            push_unique(make_item(ip, "disable_rogue_dhcp", "dhcp.dnsmasq", "مفعّل (تعارض IP)", "معطّل (disabled=1)", msg, vec![], vec![], false, false, false, ""));
+        } else if al.contains("خدمة") || ml.contains("خدمة ثقيلة") {
+            push_unique(make_item(ip, "stop_unused_services", "svc.unused", "خدمات خلفية نشطة", "إيقاف وتعطيل", msg, vec![], vec![], false, false, false, ""));
+        } else if al.contains("الذاكرة") || al.contains("الفلاش") {
+            push_unique(make_item(ip, "clean_tmp_logs", "sys.tmp", "امتلاء مؤقت", "تنظيف /tmp", msg, vec![], vec![], false, false, false, ""));
+        } else if ml.contains("alqanas_stats.sh") {
+            push_unique(make_item(ip, "fix_broken_stats_sh", "stats.sh", "قديم/معطّل", "ترقية السكربت", msg, vec![], vec![], true, false, false, ""));
+        } else if (area.contains("2.4G") || ml.contains("2.4g")) && (msg.contains("HT40") || msg.contains("HE40") || msg.contains("VHT40")) {
+            push_unique(make_item(ip, "ensure_2g_mode_width", "radio2g.width", "40MHz", "20MHz (HE20/HT20)", msg, vec![], vec![], false, false, false, ""));
+            push_unique(make_item(ip, "disable_noscan_2g", "radio2g.noscan", "noscan=1", "noscan=0", "إلغاء إجبار عرض 40MHz على 2.4GHz", vec![], vec![], false, false, false, ""));
+        } else if area.contains("2.4G") || ml.contains("2.4g") {
+            push_unique(make_item(ip, "move_2g_clean_ch", "radio2g.ch", "ضوضاء/إشغال مرتفع", &best_2g, msg, vec![], vec![], false, false, false, ""));
+        } else if area.contains("الملكي") || msg.contains("36-48") {
+            push_unique(make_item(ip, "move_5g_unii3_kt_malaki", "radio5g.unii3", "قنوات 36-48 (23dBm)", &best_5g, msg, vec![], vec![], false, false, false, ""));
+        } else if (area.contains("5G") || ml.contains("5g")) && (msg.contains("DFS") || msg.contains("NOHT") || msg.contains("خلل في بث")) {
+            push_unique(make_item(ip, "move_5g_clean_non_dfs", "radio5g.dfs", "DFS / خلل بث", &best_5g, msg, vec![], vec![], false, false, false, ""));
+        } else if (area.contains("5G") || ml.contains("5g")) && (msg.contains("VHT80") || msg.contains("HE80")) {
+            push_unique(make_item(ip, "ensure_5g_width_40", "radio5g.width", "80MHz", "40MHz (HE40/VHT40)", msg, vec![], vec![], false, false, false, ""));
+        } else if (area.contains("5G") || ml.contains("5g")) && msg.contains("0 dBm") {
+            push_unique(make_item(ip, "fix_5g_dead_tx", "radio5g.tx", "0 dBm", "تفعيل البث التلقائي", msg, vec![], vec![], false, false, false, ""));
+        } else if msg.contains("إشارات 5GHz") {
+            push_unique(make_item(ip, "limit_5g_two_ssids", "radio5g.ssids", "> 2 إشارات", "إشارتان فقط", msg, vec![], vec![], false, false, false, ""));
+        } else if area.contains("5G") || ml.contains("5g") {
+            push_unique(make_item(ip, "move_5g_clean_non_dfs", "radio5g.rf", "إشغال/ضوضاء مرتفعة", &best_5g, msg, vec![], vec![], false, false, false, ""));
+        } else {
+            push_unique(json!({
+                "item_id": format!("{}:audit_note:{}", ip, idx),
+                "ip": ip,
+                "rule_id": "audit_advisory",
+                "id": "audit_advisory",
+                "rule_title": area,
+                "title": area,
+                "category": if lvl == "crit" { "عطل حرج (للمراجعة)" } else { "تنبيه فحص (للمراجعة)" },
+                "impact": "none",
+                "why": msg,
+                "target": area,
+                "current": if lvl == "crit" { "حرج" } else { "تنبيه" },
+                "proposed": "فحص كابل/هاردوير يدوياً",
+                "description": msg,
+                "detail": msg,
+                "warning": "ملاحظة ميدانية من الفحص الشامل — لا تنفّذ تلقائياً عبر SSH",
+                "uci_cmds": [],
+                "svc_cmds": [],
+                "update_stats": false,
+                "set_root_pw": false,
+                "needs_reboot": false,
+                "default_selected": false,
+            }));
+        }
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+    let changes: Vec<String> = items
+        .iter()
+        .filter_map(|x| x.get("description").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    Some(json!({
+        "ip": ip,
+        "ok": true,
+        "source": "cached_audit",
+        "hostname": hostname,
+        "model": model,
+        "board_name": board_name,
+        "model_group": model_group,
+        "fw_subgroup": fw_subgroup,
+        "is_switch": is_switch,
+        "items": items,
+        "changes": changes,
+        "needs_apply": true,
+    }))
+}
+
 pub async fn preview_single_ap(
     db: &Db,
     ip: &str,

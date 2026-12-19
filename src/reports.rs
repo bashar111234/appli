@@ -10,14 +10,28 @@ fn esc(s: &str) -> String {
 }
 
 pub fn build_fleet_html(brand_name: &str, ts: &str, devices: &[Value], is_root: bool) -> String {
+    build_fleet_html_with_meta(brand_name, ts, "تقرير حالة أسطول الشبكة", devices, is_root)
+}
+
+pub fn build_fleet_html_with_meta(
+    brand_name: &str,
+    ts: &str,
+    subtitle: &str,
+    devices: &[Value],
+    is_root: bool,
+) -> String {
     let title = if brand_name.trim().is_empty() {
-        "تقرير حالة أسطول الشبكة"
+        subtitle.to_string()
     } else {
-        brand_name.trim()
+        format!("{} — {}", brand_name.trim(), subtitle)
     };
     let mut rows = String::new();
     let mut on_cnt = 0usize;
     let mut off_cnt = 0usize;
+    let mut ok_health = 0usize;
+    let mut warn_health = 0usize;
+    let mut crit_health = 0usize;
+
     for d in devices {
         let ip = d.get("ip").and_then(|v| v.as_str()).unwrap_or("-");
         let name = d
@@ -30,28 +44,89 @@ pub fn build_fleet_html(brand_name: &str, ts: &str, devices: &[Value], is_root: 
         let st_txt = match online {
             Some(true) => {
                 on_cnt += 1;
-                "متصل ✓"
+                "<span class=\"b b-ok\">متصل ✓</span>"
             }
             Some(false) => {
                 off_cnt += 1;
-                "منقطع"
+                "<span class=\"b b-crit\">منقطع ✕</span>"
             }
-            None => "بانتظار القراءة",
+            None => "<span class=\"b b-muted\">بانتظار القراءة</span>",
         };
+
+        let findings_arr = d.get("findings").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let health_raw = d.get("health").and_then(|v| v.as_str()).unwrap_or("");
+        let health_eff = if !health_raw.is_empty() && health_raw != "unknown" {
+            health_raw
+        } else if findings_arr.iter().any(|f| f.get("level").and_then(|v| v.as_str()) == Some("crit")) {
+            "critical"
+        } else if findings_arr.iter().any(|f| f.get("level").and_then(|v| v.as_str()) == Some("warn")) {
+            "warning"
+        } else if !findings_arr.is_empty() {
+            "healthy"
+        } else {
+            ""
+        };
+
+        let health_badge = match health_eff {
+            "critical" => {
+                crit_health += 1;
+                "<span class=\"b b-crit\">حرج ✕</span>"
+            }
+            "warning" => {
+                warn_health += 1;
+                "<span class=\"b b-warn\">تحذير ⚠</span>"
+            }
+            "healthy" | "ok" => {
+                ok_health += 1;
+                "<span class=\"b b-ok\">سليم ✓</span>"
+            }
+            _ => "<span class=\"b b-muted\">غير مفحوص</span>",
+        };
+
         let cpu = d.get("cpu_pct").and_then(|v| v.as_i64()).map(|n| format!("{}%", n)).unwrap_or_else(|| "-".into());
         let ram = d.get("ram_used_pct").and_then(|v| v.as_i64()).map(|n| format!("{}%", n)).unwrap_or_else(|| "-".into());
         let cli = d.get("clients_total").and_then(|v| v.as_i64()).unwrap_or(0);
         let rx = d.get("rx_mbps").and_then(|v| v.as_f64()).map(|n| format!("{:.2}", n)).unwrap_or_else(|| "-".into());
         let tx = d.get("tx_mbps").and_then(|v| v.as_f64()).map(|n| format!("{:.2}", n)).unwrap_or_else(|| "-".into());
-        let note_raw = d.get("note").and_then(|v| v.as_str()).unwrap_or("");
-        let note = if is_root {
-            note_raw.to_string()
+
+        let notes_html = if !findings_arr.is_empty() {
+            findings_arr
+                .iter()
+                .map(|f| {
+                    let lvl = f.get("level").and_then(|v| v.as_str()).unwrap_or("info");
+                    let area = f.get("area").and_then(|v| v.as_str()).unwrap_or("");
+                    let msg_raw = f.get("msg").and_then(|v| v.as_str()).unwrap_or("");
+                    let clean_msg = if is_root {
+                        msg_raw.to_string()
+                    } else {
+                        crate::sanitize::sanitize_text(msg_raw)
+                    };
+                    let icon = if lvl == "crit" { "🔴" } else if lvl == "warn" { "🟠" } else { "🔵" };
+                    if area.is_empty() {
+                        format!("{} {}", icon, esc(&clean_msg))
+                    } else {
+                        format!("{} <b>{}</b>: {}", icon, esc(area), esc(&clean_msg))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("<br>")
         } else {
-            crate::sanitize::sanitize_text(note_raw)
+            let note_raw = d.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let note = if is_root {
+                note_raw.to_string()
+            } else {
+                crate::sanitize::sanitize_text(note_raw)
+            };
+            if note.is_empty() && matches!(health_eff, "healthy" | "ok") {
+                "لا توجد أعطال ✓".into()
+            } else {
+                esc(&note)
+            }
         };
+
         rows.push_str(&format!(
-            "<tr><td dir=\"ltr\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td dir=\"ltr\">↓{} / ↑{} Mbps</td><td>{}</td></tr>\n",
-            esc(ip), esc(name), st_txt, cpu, ram, cli, rx, tx, esc(&note)
+            "<tr><td dir=\"ltr\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td dir=\"ltr\">↓{} / ↑{} Mbps</td><td>{}</td></tr>\n",
+            esc(ip), esc(name), st_txt, health_badge, cpu, ram, cli, rx, tx, notes_html
         ));
     }
 
@@ -62,9 +137,15 @@ body{{font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:#f8fafc;color:#0
 h1{{margin:0 0 4px;font-size:20px;color:#0369a1}}
 .meta{{font-size:12px;color:#475569;margin-bottom:14px}}
 .kpis{{display:flex;gap:12px;margin-bottom:14px;flex-wrap:wrap}}
-.kpi{{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 16px;min-width:120px}}
+.kpi{{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 16px;min-width:110px}}
+.kpi b{{font-size:18px;display:block}}
+.b{{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}}
+.b-ok{{background:#dcfce7;color:#166534;border:1px solid #86efac}}
+.b-warn{{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}}
+.b-crit{{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}}
+.b-muted{{background:#e2e8f0;color:#475569;border:1px solid #cbd5e1}}
 table{{width:100%;border-collapse:collapse;background:#fff;font-size:12px}}
-th,td{{border:1px solid #cbd5e1;padding:7px 8px;text-align:right}}
+th,td{{border:1px solid #cbd5e1;padding:7px 8px;text-align:right;vertical-align:top}}
 th{{background:#e2e8f0;color:#0f172a}}
 .noprint{{margin-bottom:12px}}
 .footer{{margin-top:18px;text-align:center;font-size:11px;color:#475569}}
@@ -72,21 +153,27 @@ th{{background:#e2e8f0;color:#0f172a}}
 </style></head><body>
 <div class="noprint"><button onclick="window.print()" style="padding:8px 16px;cursor:pointer;background:#0284c7;color:#fff;border:0;border-radius:6px;font-weight:bold">🖨️ طباعة / حفظ PDF</button></div>
 <h1>{title}</h1>
-<div class="meta">التاريخ: {ts} | إجمالي الأجهزة: {total} | متصل: {on_cnt} | منقطع: {off_cnt}</div>
+<div class="meta">التاريخ: {ts} | إجمالي الأجهزة: {total} | متصل: {on_cnt} | منقطع: {off_cnt} | الفحص (سليم: {ok_health} • تحذير: {warn_health} • حرج: {crit_health})</div>
 <div class="kpis">
 <div class="kpi"><b>{total}</b><div>إجمالي الأجهزة</div></div>
-<div class="kpi"><b>{on_cnt}</b><div>متصل</div></div>
+<div class="kpi" style="border-color:#86efac"><b>{ok_health}</b><div>فحص سليم</div></div>
+<div class="kpi" style="border-color:#fcd34d"><b>{warn_health}</b><div>تحتاج مراجعة</div></div>
+<div class="kpi" style="border-color:#fca5a5"><b>{crit_health}</b><div>حالة حرجة</div></div>
+<div class="kpi"><b>{on_cnt}</b><div>متصل الآن</div></div>
 <div class="kpi"><b>{off_cnt}</b><div>منقطع</div></div>
 </div>
-<table><thead><tr><th>العنوان</th><th>الاسم</th><th>الحالة</th><th>المعالج</th><th>الذاكرة</th><th>المتصلون</th><th>الحركة</th><th>ملاحظات</th></tr></thead>
+<table><thead><tr><th>العنوان</th><th>الاسم</th><th>الاتصال</th><th>نتيجة الفحص</th><th>المعالج</th><th>الذاكرة</th><th>المتصلون</th><th>الحركة</th><th>الملاحظات وتفاصيل الفحص</th></tr></thead>
 <tbody>{rows}</tbody></table>
 <div class="footer">{footer}</div>
 </body></html>"#,
-        title = esc(title),
+        title = esc(&title),
         ts = esc(ts),
         total = devices.len(),
         on_cnt = on_cnt,
         off_cnt = off_cnt,
+        ok_health = ok_health,
+        warn_health = warn_health,
+        crit_health = crit_health,
         rows = rows,
         footer = esc(FIXED_REPORT_FOOTER),
     )

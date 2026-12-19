@@ -24,10 +24,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use config::{
-    constant_time_eq, detect_server_net_info, escape_routeros_str, hash_password, now_tz_str,
-    read_process_rss_kb, read_sys_mem_info, sign_session_cookie, today_date_tz, validate_ipv4,
-    validate_pct, validate_port, verify_password, AppConfig, APP_VERSION, FIXED_REPORT_FOOTER,
-    SNMP_ALQANAS_OID, SNMP_SYSUPTIME_OID,
+    constant_time_eq, detect_rescue_ip, detect_server_net_info, escape_routeros_str, hash_password,
+    now_tz_str, read_process_rss_kb, read_sys_mem_info, sign_session_cookie, today_date_tz,
+    validate_ipv4, validate_pct, validate_port, verify_password, AppConfig, APP_VERSION,
+    FIXED_REPORT_FOOTER, SNMP_ALQANAS_OID, SNMP_SYSUPTIME_OID,
 };
 use db::{CredGroup, Db, LbRouter};
 use ipnet::Ipv4Net;
@@ -38,12 +38,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::Command;
 use std::str::FromStr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, Semaphore};
 use url::Url;
 
@@ -112,6 +113,21 @@ struct PollMeta {
     mt_payload: Value,
 }
 
+#[derive(Default)]
+struct ApAlertTrack {
+    fail_streak: u32,
+    ok_streak: u32,
+    confirmed_down: bool,
+    down_since_epoch: Option<i64>,
+    res_high_streak: HashMap<String, u32>,
+}
+
+#[derive(Default)]
+struct AlertRuntime {
+    initialized: bool,
+    aps: HashMap<String, ApAlertTrack>,
+}
+
 struct AppState {
     cfg: AppConfig,
     db: Db,
@@ -126,9 +142,41 @@ struct AppState {
     noc_fix_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     ephem_keys: Mutex<HashMap<String, ssh::EphemeralSshKey>>,
     mt_runtime: Mutex<mikrotik::MtRuntime>,
+    alert_runtime: Mutex<AlertRuntime>,
 }
 
 impl AppState {
+    fn rescue_ip(&self) -> String {
+        detect_rescue_ip(&self.cfg.rescue_ip)
+    }
+    fn exclude_infra_ips(&self, excl: &mut HashSet<String>) {
+        if let Some(srv_ip) = detect_server_net_info().get("ip").and_then(|v| v.as_str()) {
+            if validate_ipv4(srv_ip) {
+                excl.insert(srv_ip.to_string());
+            }
+        }
+        let rip = self.rescue_ip();
+        if validate_ipv4(&rip) {
+            excl.insert(rip);
+        }
+        for r in self.db.get_lb_routers(false) {
+            if validate_ipv4(&r.ip) {
+                excl.insert(r.ip);
+            }
+        }
+        if let Ok(mt) = serde_json::from_str::<Value>(&self.db.get_setting("mikrotik_settings", "{}")) {
+            if let Some(dip) = mt.get("dist_ip").and_then(|v| v.as_str()) {
+                if validate_ipv4(dip.trim()) {
+                    excl.insert(dip.trim().to_string());
+                }
+            }
+            if let Some(lip) = mt.get("lb_ip").and_then(|v| v.as_str()) {
+                if validate_ipv4(lip.trim()) {
+                    excl.insert(lip.trim().to_string());
+                }
+            }
+        }
+    }
     fn is_setup_done(&self) -> bool {
         self.db.get_setting("setup_completed", "0") == "1"
     }
@@ -337,7 +385,16 @@ async fn security_headers_mw(req: Request<Body>, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    let frame_val = if path.starts_with("/manual/")
+        || path.starts_with("/reports/")
+        || path.starts_with("/noc/report/")
+        || path.starts_with("/export/")
+    {
+        "SAMEORIGIN"
+    } else {
+        "DENY"
+    };
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static(frame_val));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     if path.starts_with("/uploads/") {
         h.insert(
@@ -674,7 +731,6 @@ async fn run_poll_cycle(state: Arc<AppState>) {
                 }
             }
             let is_on = sample.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
-            let prev_on = prev_entry.as_ref().map(|x| x.1).unwrap_or(is_on);
             let prev_streak = prev_entry.as_ref().map(|x| x.2).unwrap_or(0);
             let prev_down = prev_entry.as_ref().map(|x| x.3.as_str()).unwrap_or("");
             let (streak, down_since) = if is_on == 1 {
@@ -686,55 +742,155 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             let max_rows = if st.cfg.storage_mode == "usb" { 30000 } else { 3000 };
             st.db.save_snmp_sample(&sample, &down_since, streak, max_rows);
 
-            // Detect transitions & fire Telegram alerts
-            let tg_tok = st.db.get_telegram_token();
-            let tg_chat = st.db.get_setting("telegram_chat_id", "");
-            let brand_name = st.db.get_setting("brand_network_name", "");
-            let hn = sample.get("hostname").and_then(|v| v.as_str()).unwrap_or(&dev.ip);
+            let hn = sample
+                .get("hostname")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dev.ip)
+                .to_string();
+            let cpu_opt = sample.get("cpu_pct").and_then(|v| v.as_i64());
+            let ram_opt = sample.get("ram_used_pct").and_then(|v| v.as_i64());
+            let busy_opt = sample.get("w2_busy").and_then(|v| v.as_i64());
 
-            if prev_entry.is_some() && prev_on == 1 && is_on == 0 && streak == 2 {
-                let msg = format!("انقطع الجهاز {} ({})", hn, dev.ip);
-                st.db.add_snmp_event(&ts, &dev.ip, hn, "down", "crit", &msg);
-                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "down", &dev.ip, &msg, 1200);
-            } else if prev_entry.is_some() && prev_on == 0 && is_on == 1 {
-                let msg = format!("عاد الجهاز {} ({}) للاتصال ✓", hn, dev.ip);
-                st.db.add_snmp_event(&ts, &dev.ip, hn, "up", "ok", &msg);
-                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "up", &dev.ip, &msg, 300);
-            }
-            if is_on == 1 && !tg_tok.is_empty() {
-                let cpu_thr = st.db.get_setting("alert_cpu", "85").parse::<i64>().unwrap_or(85);
-                let ram_thr = st.db.get_setting("alert_ram", "90").parse::<i64>().unwrap_or(90);
-                let busy_thr = st.db.get_setting("alert_busy_2g", "80").parse::<i64>().unwrap_or(80);
-                if let Some(cpu) = sample.get("cpu_pct").and_then(|v| v.as_i64()) {
-                    if cpu >= cpu_thr {
-                        let m = format!("ارتفاع المعالج {}% على {} ({})", cpu, hn, dev.ip);
-                        telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "cpu", &dev.ip, &m, 1200);
-                    }
-                }
-                if let Some(ram) = sample.get("ram_used_pct").and_then(|v| v.as_i64()) {
-                    if ram >= ram_thr {
-                        let m = format!("ارتفاع الذاكرة {}% على {} ({})", ram, hn, dev.ip);
-                        telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "ram", &dev.ip, &m, 1200);
-                    }
-                }
-                if let Some(busy) = sample.get("w2_busy").and_then(|v| v.as_i64()) {
-                    if busy >= busy_thr {
-                        let m = format!("إشغال تردد 2.4GHz مرتفع {}% على {} ({})", busy, hn, dev.ip);
-                        telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &ts, "busy2g", &dev.ip, &m, 1200);
-                    }
-                }
-            }
             let mut pm = st.poll_meta.lock().unwrap();
             pm.poll_done += 1;
-            (is_on == 1, sample.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 1)
+            (
+                dev.ip.clone(),
+                hn,
+                is_on == 1,
+                sample.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 1,
+                cpu_opt,
+                ram_opt,
+                busy_opt,
+            )
         }));
     }
     let mut online_cnt = 0usize;
     let mut snmp_ok_cnt = 0usize;
+    let mut ap_results: Vec<(String, String, bool, Option<i64>, Option<i64>, Option<i64>)> = Vec::new();
     for h in handles {
-        if let Ok((on, sok)) = h.await {
+        if let Ok((ip, hn, on, sok, cpu, ram, busy)) = h.await {
             if on { online_cnt += 1; }
             if sok { snmp_ok_cnt += 1; }
+            ap_results.push((ip, hn, on, cpu, ram, busy));
+        }
+    }
+
+    // Smart debounced Telegram alerting (silent startup sync + 3-fail outage / 2-ok recovery + mass aggregation)
+    {
+        let now_epoch = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let tg_tok = state.db.get_telegram_token();
+        let tg_chat = state.db.get_setting("telegram_chat_id", "");
+        let brand_name = state.db.get_setting("brand_network_name", "");
+        let cpu_thr = state.db.get_setting("alert_cpu", "85").parse::<i64>().unwrap_or(85);
+        let ram_thr = state.db.get_setting("alert_ram", "90").parse::<i64>().unwrap_or(90);
+        let busy_thr = state.db.get_setting("alert_busy_2g", "80").parse::<i64>().unwrap_or(80);
+
+        let mut newly_down: Vec<(String, String)> = Vec::new();
+        let mut newly_up: Vec<(String, String, i64)> = Vec::new();
+        let mut res_alerts: Vec<(String, String, String)> = Vec::new();
+
+        {
+            let mut art = state.alert_runtime.lock().unwrap();
+            if !art.initialized {
+                for (ip, _hn, on, _, _, _) in &ap_results {
+                    let tr = art.aps.entry(ip.clone()).or_default();
+                    tr.confirmed_down = !*on;
+                    if !*on {
+                        tr.down_since_epoch = Some(now_epoch);
+                    }
+                }
+                art.initialized = true;
+            } else {
+                for (ip, hn, on, cpu, ram, busy) in &ap_results {
+                    let tr = art.aps.entry(ip.clone()).or_default();
+                    if !*on {
+                        tr.ok_streak = 0;
+                        tr.fail_streak += 1;
+                        if tr.fail_streak >= 3 && !tr.confirmed_down {
+                            tr.confirmed_down = true;
+                            tr.down_since_epoch = Some(now_epoch);
+                            newly_down.push((ip.clone(), hn.clone()));
+                        }
+                    } else {
+                        tr.fail_streak = 0;
+                        if tr.confirmed_down {
+                            tr.ok_streak += 1;
+                            if tr.ok_streak >= 2 {
+                                tr.confirmed_down = false;
+                                tr.ok_streak = 0;
+                                let dur_s = tr.down_since_epoch.take().map(|e| (now_epoch - e).max(0)).unwrap_or(0);
+                                newly_up.push((ip.clone(), hn.clone(), dur_s));
+                            }
+                        }
+                        if !tg_tok.is_empty() && !tg_chat.is_empty() {
+                            for (kind, val_opt, thr, label) in [
+                                ("cpu", *cpu, cpu_thr, "ارتفاع المعالج"),
+                                ("ram", *ram, ram_thr, "ارتفاع الذاكرة"),
+                                ("busy2g", *busy, busy_thr, "إشغال 2.4GHz مرتفع"),
+                            ] {
+                                let is_high = val_opt.map(|v| v >= thr).unwrap_or(false);
+                                if is_high {
+                                    let st_c = *tr.res_high_streak.get(kind).unwrap_or(&0) + 1;
+                                    tr.res_high_streak.insert(kind.to_string(), st_c);
+                                    if st_c >= 2 {
+                                        if let Some(v) = val_opt {
+                                            res_alerts.push((kind.to_string(), ip.clone(), format!("{} {}% على {} ({})", label, v, hn, ip)));
+                                        }
+                                    }
+                                } else {
+                                    tr.res_high_streak.insert(kind.to_string(), 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if newly_down.len() > 3 {
+            let preview: Vec<String> = newly_down.iter().take(12).map(|(ip, hn)| format!("• {} ({})", hn, ip)).collect();
+            let extra = if newly_down.len() > 12 { format!("\n... و {} جهاز آخر", newly_down.len() - 12) } else { String::new() };
+            let mass_msg = format!("🚨 إنذار انقطاع جماعي: سقط {} جهاز في نفس الدورة:\n{}{}", newly_down.len(), preview.join("\n"), extra);
+            for (ip, hn) in &newly_down {
+                state.db.add_snmp_event(&tz_now, ip, hn, "down", "crit", &format!("انقطع الجهاز {} ({}) [انقطاع جماعي]", hn, ip));
+            }
+            if !tg_tok.is_empty() && !tg_chat.is_empty() {
+                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "mass_down", "fleet", &mass_msg, 300);
+            }
+        } else {
+            for (ip, hn) in &newly_down {
+                let msg = format!("🔴 انقطع الجهاز {} ({}) — تأكيد بعد 3 دورات فشل", hn, ip);
+                state.db.add_snmp_event(&tz_now, ip, hn, "down", "crit", &msg);
+                if !tg_tok.is_empty() && !tg_chat.is_empty() {
+                    telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "down", ip, &msg, 1200);
+                }
+            }
+        }
+
+        if newly_up.len() > 3 {
+            let avg_s = newly_up.iter().map(|x| x.2).sum::<i64>() / (newly_up.len() as i64);
+            let preview: Vec<String> = newly_up.iter().take(12).map(|(ip, hn, d)| format!("• {} ({}) [انقطاع {}]", hn, ip, mikrotik::format_duration_ar(*d))).collect();
+            let extra = if newly_up.len() > 12 { format!("\n... و {} جهاز آخر", newly_up.len() - 12) } else { String::new() };
+            let mass_msg = format!("🟢 عودة جماعية للاتصال: عاد {} جهاز للعمل ✓ (متوسط الانقطاع: {})\n{}{}", newly_up.len(), mikrotik::format_duration_ar(avg_s), preview.join("\n"), extra);
+            for (ip, hn, d) in &newly_up {
+                state.db.add_snmp_event(&tz_now, ip, hn, "up", "ok", &format!("عاد الجهاز {} ({}) للاتصال ✓ (مدة الانقطاع: {})", hn, ip, mikrotik::format_duration_ar(*d)));
+            }
+            if !tg_tok.is_empty() && !tg_chat.is_empty() {
+                telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "mass_up", "fleet", &mass_msg, 180);
+            }
+        } else {
+            for (ip, hn, d) in &newly_up {
+                let msg = format!("🟢 عاد الجهاز {} ({}) للاتصال ✓ (مدة الانقطاع: {})", hn, ip, mikrotik::format_duration_ar(*d));
+                state.db.add_snmp_event(&tz_now, ip, hn, "up", "ok", &msg);
+                if !tg_tok.is_empty() && !tg_chat.is_empty() {
+                    telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "up", ip, &msg, 300);
+                }
+            }
+        }
+
+        for (kind, ip, msg) in res_alerts {
+            telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, &kind, &ip, &msg, 1800);
         }
     }
 
@@ -1094,7 +1250,7 @@ async fn page_setup(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         brand => state.db.get_brand_settings(),
         csrf_token => csrf,
         is_root => is_root(&sess),
-        rescue_ip => state.cfg.rescue_ip,
+        rescue_ip => state.rescue_ip(),
         setup_completed => state.is_setup_done(),
         app_version => APP_VERSION,
         report_footer => FIXED_REPORT_FOOTER,
@@ -1116,7 +1272,7 @@ async fn page_index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         brand => state.db.get_brand_settings(),
         csrf_token => csrf,
         is_root => root,
-        rescue_ip => state.cfg.rescue_ip,
+        rescue_ip => state.rescue_ip(),
         username => sess.as_ref().map(|s| s.username.as_str()).unwrap_or("admin"),
         setup_completed => state.is_setup_done(),
         admin_has_password => state.admin_has_pw(),
@@ -1146,7 +1302,7 @@ async fn page_noc(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         brand => state.db.get_brand_settings(),
         csrf_token => csrf,
         is_root => root,
-        rescue_ip => state.cfg.rescue_ip,
+        rescue_ip => state.rescue_ip(),
         username => sess.as_ref().map(|s| s.username.as_str()).unwrap_or("admin"),
         setup_completed => state.is_setup_done(),
         admin_has_password => state.admin_has_pw(),
@@ -1265,6 +1421,7 @@ async fn api_setup_state(State(state): State<Arc<AppState>>, headers: HeaderMap)
     Json(json!({
         "ok": true,
         "setup_completed": state.is_setup_done(),
+        "rescue_ip": state.rescue_ip(),
         "brand": state.db.get_brand_settings(),
         "admin_username": state.db.get_setting("admin_username", "admin"),
         "admin_has_password": state.admin_has_pw(),
@@ -1438,7 +1595,8 @@ async fn api_setup_mt_mon_script(State(state): State<Arc<AppState>>, headers: He
     }
     let net = detect_server_net_info();
     let ip_raw = body.get("box_ip").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let ip = if validate_ipv4(ip_raw) { ip_raw } else { net.get("ip").and_then(|v| v.as_str()).unwrap_or("192.168.88.250") };
+    let fallback_ip = state.rescue_ip();
+    let ip = if validate_ipv4(ip_raw) { ip_raw } else { net.get("ip").and_then(|v| v.as_str()).unwrap_or(&fallback_ip) };
     let key_raw = body.get("monitor_key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|s| s.to_string()).unwrap_or_else(|| state.monitor_key());
     let key: String = key_raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect();
     let key = if key.is_empty() { "net_mon_ro" } else { &key };
@@ -1489,6 +1647,48 @@ async fn api_setup_mt_verify(State(state): State<Arc<AppState>>, headers: Header
     }
     match mikrotik::verify_and_locate(ip, port, &user, &pass, mac, fb, role).await {
         Ok(res) => Json(res).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn api_setup_mt_live_bypass(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_setup_api(&state, &sess) {
+        return e;
+    }
+    let data = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let prev_mt: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+    let ip = data.get("ip").and_then(|v| v.as_str()).map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| prev_mt.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string());
+    if !validate_ipv4(&ip) {
+        return json_err(StatusCode::BAD_REQUEST, "عنوان IP لراوتر التوزيع غير محدد أو غير صالح");
+    }
+    let port = validate_port(
+        data.get("api_port").and_then(|v| v.as_i64()).or_else(|| prev_mt.get("api_port").and_then(|v| v.as_i64())),
+        8728,
+    );
+    let user = data.get("api_user").and_then(|v| v.as_str()).map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| prev_mt.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim().to_string());
+    let mut pass = data.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if pass.is_empty() || pass.starts_with("••") {
+        if let Some(enc) = prev_mt.get("api_pass_enc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            pass = state.db.decrypt_value(enc);
+        } else if let Some(pl) = prev_mt.get("api_pass").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            pass = pl.to_string();
+        }
+    }
+    if user.is_empty() || pass.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال بيانات دخول API للمايكروتك (المستخدم وكلمة المرور) أولاً");
+    }
+    let mac = detect_server_net_info().get("mac").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match mikrotik::fetch_live_bypass(&ip, port, &user, &pass, &mac).await {
+        Ok(bypassed) => Json(json!({"ok": true, "ip": ip, "bypassed": bypassed, "ts": state.now_str()})).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
     }
 }
@@ -1548,12 +1748,23 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         state.db.get_estiraha_vlans()
     };
 
+    let est_set: HashSet<String> = clean_est.iter().cloned().collect();
     let wans_loaded = body
         .get("wans_loaded")
         .and_then(|v| v.as_bool())
         .unwrap_or_else(|| body.get("selected_wans").is_some());
     let saved_wans_val: Value = if wans_loaded {
-        let sel_wans = body.get("selected_wans").cloned().unwrap_or_else(|| json!([]));
+        let filtered: Vec<String> = body
+            .get("selected_wans")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty() && !est_set.contains(s))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sel_wans = json!(filtered);
         state.db.set_setting("setup_selected_wans", &serde_json::to_string(&sel_wans).unwrap_or_else(|_| "[]".into()));
         sel_wans
     } else {
@@ -1598,6 +1809,8 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
             if let Ok(mut r) = serde_json::from_value::<LbRouter>(item.clone()) {
                 if !wans_loaded && r.id == "lb1" {
                     r.selected_wans.clear();
+                } else {
+                    r.selected_wans.retain(|w| !est_set.contains(w.trim()));
                 }
                 parsed.push(r);
             }
@@ -1720,9 +1933,7 @@ async fn api_setup_aps_discover(State(state): State<Arc<AppState>>, headers: Hea
         }
     }
     let mut excl = HashSet::new();
-    let srv_ip = detect_server_net_info().get("ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if !srv_ip.is_empty() { excl.insert(srv_ip); }
-    for r in state.db.get_lb_routers(false) { excl.insert(r.ip); }
+    state.exclude_infra_ips(&mut excl);
     let targets = match expand_targets(&subnets, &excl) {
         Ok(t) if !t.is_empty() => t,
         Ok(_) => return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال نطاق عناوين صحيح"),
@@ -1968,7 +2179,7 @@ async fn api_scan_start(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         vec![format!("{}.{}-{}", sub, s, e)]
     };
     let mut excl = HashSet::new();
-    for r in state.db.get_lb_routers(false) { excl.insert(r.ip); }
+    state.exclude_infra_ips(&mut excl);
     match expand_targets(&inputs, &excl) {
         Ok(targets) if !targets.is_empty() => match spawn_discovery_job(state, targets.clone(), "discovery", "discovery") {
             Ok(()) => Json(json!({"ok": true, "message": "started", "count": targets.len()})).into_response(),
@@ -2165,14 +2376,57 @@ async fn api_reports_full_fleet(State(state): State<Arc<AppState>>, headers: Hea
     if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
     if let Err(e) = require_login_api(&sess) { return e; }
     let payload = build_noc_payload(&state, is_root(&sess));
-    let kpi = payload.get("kpi").cloned().unwrap_or_else(|| json!({}));
+    let devs = enrich_fleet_devices_with_audit(
+        &state,
+        payload.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
+    );
     let ts = state.now_str();
-    let total = kpi.get("total").and_then(|v| v.as_i64()).unwrap_or(0);
-    let on = kpi.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
-    let off = kpi.get("offline").and_then(|v| v.as_i64()).unwrap_or(0);
+    let total = devs.len() as i64;
+    let mut ok_h = 0i64;
+    let mut warn_h = 0i64;
+    let mut crit_h = 0i64;
+    for d in &devs {
+        match d.get("health").and_then(|v| v.as_str()).unwrap_or("") {
+            "critical" => crit_h += 1,
+            "warning" => warn_h += 1,
+            _ => {
+                if d.get("online").and_then(|v| v.as_bool()) == Some(false) {
+                    crit_h += 1;
+                } else {
+                    ok_h += 1;
+                }
+            }
+        }
+    }
     let title = format!("تقرير حالة الأسطول ({} جهاز) — {}", total, ts);
-    let rid = state.db.add_report(&ts, &title, total, on, 0, off, "fleet_full");
+    let rid = state.db.add_report_with_snapshot(&ts, &title, total, ok_h, warn_h, crit_h, "fleet_full", &json!({"devices": devs}));
     Json(json!({"ok": true, "report": {"id": rid, "title": title, "created_at": ts}})).into_response()
+}
+
+fn enrich_fleet_devices_with_audit(state: &AppState, devs: Vec<Value>) -> Vec<Value> {
+    let mut dev_audits: HashMap<String, (String, Vec<Value>)> = HashMap::new();
+    for d in state.db.list_devices() {
+        if let Ok(aud) = serde_json::from_str::<Value>(&d.last_audit_json) {
+            let h = aud.get("health").and_then(|v| v.as_str()).unwrap_or(&d.health).to_string();
+            let f = aud.get("findings").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            dev_audits.insert(d.ip, (h, f));
+        } else if !d.health.is_empty() {
+            dev_audits.insert(d.ip, (d.health, Vec::new()));
+        }
+    }
+    devs.into_iter()
+        .map(|mut row| {
+            if let Some(ip) = row.get("ip").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                if let Some((h, findings)) = dev_audits.get(&ip) {
+                    if let Some(o) = row.as_object_mut() {
+                        o.insert("health".into(), json!(h));
+                        o.insert("findings".into(), json!(findings));
+                    }
+                }
+            }
+            row
+        })
+        .collect()
 }
 
 async fn page_report_preview(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -2180,9 +2434,40 @@ async fn page_report_preview(State(state): State<Arc<AppState>>, headers: Header
     if !is_logged_in(&sess) { return Redirect::to("/login").into_response(); }
     let root = is_root(&sess);
     let payload = build_noc_payload(&state, root);
-    let devs = payload.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let devs = enrich_fleet_devices_with_audit(
+        &state,
+        payload.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
+    );
     let brand = state.db.get_setting("brand_network_name", "");
     Html(reports::build_fleet_html(&brand, &state.now_str(), &devs, root)).into_response()
+}
+
+async fn page_report_by_id(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) { return Redirect::to("/login").into_response(); }
+    let root = is_root(&sess);
+    let brand = state.db.get_setting("brand_network_name", "");
+    let Some(rep) = state.db.get_report_by_id(id) else {
+        return page_report_preview(State(state), headers).await;
+    };
+    let rep_ts = rep.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+    let rep_title = rep.get("title").and_then(|v| v.as_str()).unwrap_or("تقرير الأسطول");
+    let snap_devs = rep
+        .get("snapshot")
+        .and_then(|s| s.get("devices"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let rows = if !snap_devs.is_empty() {
+        snap_devs
+    } else {
+        let payload = build_noc_payload(&state, root);
+        enrich_fleet_devices_with_audit(
+            &state,
+            payload.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
+        )
+    };
+    Html(reports::build_fleet_html_with_meta(&brand, rep_ts, rep_title, &rows, root)).into_response()
 }
 
 async fn page_export_json(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -2216,7 +2501,32 @@ async fn api_remediate_history(State(state): State<Arc<AppState>>, headers: Head
 async fn api_remediate_plan(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
-    let snap = state.last_plan.lock().unwrap().clone();
+    let mut snap = state.last_plan.lock().unwrap().clone();
+    let has_plans = snap.get("plans").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+    if !has_plans {
+        let mut auto_plans = Vec::new();
+        for d in state.db.list_devices() {
+            if d.last_audit_json.trim().is_empty() {
+                continue;
+            }
+            if let Ok(aud) = serde_json::from_str::<Value>(&d.last_audit_json) {
+                if let Some(p) = remediate::build_plan_from_audit(&d.ip, &aud, &d.custom_name) {
+                    auto_plans.push(p);
+                }
+            }
+        }
+        if !auto_plans.is_empty() {
+            let rules_summary = remediate::aggregate_plan_rules(&auto_plans);
+            snap = json!({
+                "wave": "audit_auto",
+                "options": {},
+                "created_at": state.now_str(),
+                "plans": auto_plans,
+                "rules_summary": rules_summary,
+            });
+            *state.last_plan.lock().unwrap() = snap.clone();
+        }
+    }
     Json(json!({"ok": true, "plan": if is_root(&sess) { snap } else { sanitize::sanitize_json(snap) }})).into_response()
 }
 
@@ -2387,6 +2697,8 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
         let comm = st.monitor_key();
         let sw_ips = st.known_switch_ips();
         let (mut ok_cnt, mut warn_cnt, mut crit_cnt) = (0i64, 0i64, 0i64);
+        let mut auto_plans: Vec<Value> = Vec::new();
+        let mut audited_snap_rows: Vec<Value> = Vec::new();
 
         for (idx, ip) in ips_c.iter().enumerate() {
             if st.stop_flag.load(Ordering::SeqCst) { break; }
@@ -2467,11 +2779,34 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
                         f.insert("is_switch".into(), json!(1));
                     }
                     st.db.upsert_device_map(ip, &f, &ts);
+                    let cname = st.db.get_device(ip).map(|d| d.custom_name).unwrap_or_default();
+                    if let Some(p) = remediate::build_plan_from_audit(ip, &aud, &cname) {
+                        auto_plans.push(p);
+                    }
+                    let hn_eff = aud.get("identity").and_then(|id| id.get("hostname")).and_then(|v| v.as_str()).unwrap_or("");
+                    audited_snap_rows.push(json!({
+                        "ip": ip,
+                        "hostname": hn_eff,
+                        "custom_name": cname,
+                        "online": true,
+                        "health": health,
+                        "findings": aud.get("findings").cloned().unwrap_or_else(|| json!([])),
+                        "note": nt,
+                    }));
                     ("done", nt)
                 }
                 Err(e) => {
                     crit_cnt += 1;
                     st.take_job_logs(format!("[{}] تعذر الفحص: {}", ip, e), true);
+                    audited_snap_rows.push(json!({
+                        "ip": ip,
+                        "hostname": ip,
+                        "custom_name": "",
+                        "online": false,
+                        "health": "critical",
+                        "findings": [{"level": "crit", "area": "الاتصال/الفحص", "msg": e}],
+                        "note": e,
+                    }));
                     ("error", e)
                 }
             };
@@ -2486,7 +2821,26 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
         }
 
         let ts = st.now_str();
-        st.db.add_report(&ts, &format!("تقرير الفحص الشامل ({} جهاز) — {}", ips_c.len(), ts), ips_c.len() as i64, ok_cnt, warn_cnt, crit_cnt, "audit");
+        if !auto_plans.is_empty() {
+            let rules_summary = remediate::aggregate_plan_rules(&auto_plans);
+            *st.last_plan.lock().unwrap() = json!({
+                "wave": "audit_auto",
+                "options": {"target_country": st.db.get_setting("target_country", config::DEFAULT_COUNTRY)},
+                "created_at": ts,
+                "plans": auto_plans,
+                "rules_summary": rules_summary,
+            });
+        }
+        st.db.add_report_with_snapshot(
+            &ts,
+            &format!("تقرير الفحص الشامل ({} جهاز) — {}", ips_c.len(), ts),
+            ips_c.len() as i64,
+            ok_cnt,
+            warn_cnt,
+            crit_cnt,
+            "audit",
+            &json!({"devices": audited_snap_rows}),
+        );
         let mut j = st.job.lock().unwrap();
         j.running = false;
         j.current_ip.clear();
@@ -2874,6 +3228,95 @@ async fn api_noc_device_fix_rollback(
     }
 }
 
+fn read_dropbear_status() -> Value {
+    let installed = std::path::Path::new("/etc/init.d/dropbear").exists();
+    let uci_out = Command::new("uci").args(["-q", "show", "dropbear"]).output();
+    let uci_txt = uci_out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let section = uci_txt
+        .lines()
+        .find_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .filter(|(k, v)| v == "dropbear" && k.starts_with("dropbear."))
+        .map(|(k, _)| k)
+        .unwrap_or_else(|| "dropbear.@dropbear[0]".to_string());
+    let uci_en_val = Command::new("uci")
+        .args(["-q", "get", &format!("{}.enable", section)])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let uci_enabled = uci_en_val != "0";
+    let svc_enabled = Command::new("/etc/init.d/dropbear")
+        .arg("enabled")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let running = Command::new("sh")
+        .args(["-c", "ps w 2>/dev/null | grep -v grep | grep -q '/usr/sbin/dropbear'"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let port_22_open = fs::read_to_string("/proc/net/tcp")
+        .map(|s| s.lines().any(|l| l.contains(":0016 ") && l.contains(" 0A ")))
+        .unwrap_or(false)
+        || fs::read_to_string("/proc/net/tcp6")
+            .map(|s| s.lines().any(|l| l.contains(":0016 ") && l.contains(" 0A ")))
+            .unwrap_or(false);
+    let active = running || port_22_open;
+    let summary = if !installed {
+        "خدمة Dropbear غير مثبتة على هذا النظام".to_string()
+    } else if active {
+        format!("SSH (Dropbear) مفعّل ويعمل على المنفذ 22 ({})", if svc_enabled { "بدء تلقائي" } else { "يدوي" })
+    } else {
+        "SSH (Dropbear) مغلق حالياً على المنفذ 22".to_string()
+    };
+    json!({
+        "ok": true,
+        "installed": installed,
+        "section": section,
+        "uci_enabled": uci_enabled,
+        "service_enabled": svc_enabled,
+        "running": running,
+        "port_22_open": port_22_open,
+        "active": active,
+        "summary": summary,
+    })
+}
+
+async fn api_root_ssh_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(read_dropbear_status()).into_response()
+}
+
+async fn api_root_ssh_toggle(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let want_on = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let st = read_dropbear_status();
+    if st.get("installed").and_then(|v| v.as_bool()) != Some(true) {
+        return json_err(StatusCode::BAD_REQUEST, "خدمة Dropbear SSH غير موجودة على هذا النظام (أو الخادم ليس OpenWrt)");
+    }
+    let sec = st.get("section").and_then(|v| v.as_str()).unwrap_or("dropbear.@dropbear[0]");
+    let en_val = if want_on { "1" } else { "0" };
+    let _ = Command::new("uci").args(["set", &format!("{}.enable={}", sec, en_val)]).status();
+    let _ = Command::new("uci").args(["commit", "dropbear"]).status();
+    if want_on {
+        let _ = Command::new("/etc/init.d/dropbear").arg("enable").status();
+        let _ = Command::new("/etc/init.d/dropbear").arg("start").status();
+    } else {
+        let _ = Command::new("/etc/init.d/dropbear").arg("disable").status();
+        let _ = Command::new("/etc/init.d/dropbear").arg("stop").status();
+    }
+    let mut after = read_dropbear_status();
+    if let Some(o) = after.as_object_mut() {
+        o.insert(
+            "message".into(),
+            json!(if want_on { "تم تفعيل وتشغيل Dropbear SSH على المنفذ 22 ✓" } else { "تم إيقاف وتعطيل Dropbear SSH (المنفذ 22 مغلق) 🔒" }),
+        );
+    }
+    Json(after).into_response()
+}
+
 async fn api_root_watchdog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_root_api(&sess) { return e; }
@@ -3040,6 +3483,7 @@ async fn main() {
         noc_fix_locks: Mutex::new(HashMap::new()),
         ephem_keys: Mutex::new(HashMap::new()),
         mt_runtime: Mutex::new(mikrotik::MtRuntime::default()),
+        alert_runtime: Mutex::new(AlertRuntime::default()),
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
@@ -3064,6 +3508,7 @@ async fn main() {
         .route("/api/setup/mikrotik/prep", post(api_setup_mt_prep))
         .route("/api/setup/mikrotik/monitoring_script", post(api_setup_mt_mon_script))
         .route("/api/setup/mikrotik/verify_and_locate", post(api_setup_mt_verify))
+        .route("/api/setup/mikrotik/live_bypass", post(api_setup_mt_live_bypass))
         .route("/api/setup/mikrotik/save", post(api_setup_mt_save))
         .route("/api/setup/aps/discover", post(api_setup_aps_discover))
         .route("/api/setup/storage_alerts", post(api_setup_storage_alerts))
@@ -3097,8 +3542,8 @@ async fn main() {
         .route("/api/mikrotik/reconciliation", get(api_mt_reconciliation))
         .route("/api/reports", get(api_reports))
         .route("/api/reports/full_fleet", post(api_reports_full_fleet))
-        .route("/reports/preview/:id", get(page_report_preview))
-        .route("/reports/pdf/:id", get(page_report_preview))
+        .route("/reports/preview/:id", get(page_report_by_id))
+        .route("/reports/pdf/:id", get(page_report_by_id))
         .route("/export/fleet.html", get(page_report_preview))
         .route("/export/fleet.pdf", get(page_report_preview))
         .route("/export/fleet.json", get(page_export_json))
@@ -3113,6 +3558,8 @@ async fn main() {
         .route("/api/root/profiles", get(api_root_profiles))
         .route("/api/root/profile/:id", get(api_root_profile_detail))
         .route("/api/root/packs", get(api_root_packs_get).post(api_root_packs_post))
+        .route("/api/root/ssh_status", get(api_root_ssh_status))
+        .route("/api/root/ssh_toggle", post(api_root_ssh_toggle))
         .route("/api/snmp/setup_info", get(api_snmp_setup_info))
         .layer(middleware::from_fn(security_headers_mw))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))

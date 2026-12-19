@@ -520,6 +520,56 @@ pub fn detect_server_net_info() -> serde_json::Value {
     })
 }
 
+pub fn detect_rescue_ip(fallback: &str) -> String {
+    // 1) Try OpenWrt UCI network.lan_rescue.ipaddr or network.rescue.ipaddr
+    for key in ["network.lan_rescue.ipaddr", "network.rescue.ipaddr"] {
+        if let Ok(out) = Command::new("uci").args(["-q", "get", key]).output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if validate_ipv4(&s) && !s.starts_with("127.") {
+                    return s;
+                }
+            }
+        }
+    }
+    // 2) Fallback: secondary IPv4 on br-lan (distinct from primary LAN IP)
+    let primary_ip = detect_server_net_info()
+        .get("ip")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Ok(out) = Command::new("ip")
+        .args(["-o", "-4", "addr", "show", "dev", "br-lan"])
+        .output()
+    {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            if let Ok(re) = Regex::new(r"inet\s+(\d+\.\d+\.\d+\.\d+)/") {
+                let mut candidates = Vec::new();
+                for line in txt.lines() {
+                    if let Some(cap) = re.captures(line) {
+                        let cand = cap[1].to_string();
+                        if !cand.starts_with("127.") && validate_ipv4(&cand) {
+                            if line.contains("secondary") || (!primary_ip.is_empty() && cand != primary_ip) {
+                                return cand;
+                            }
+                            candidates.push(cand);
+                        }
+                    }
+                }
+                if candidates.len() > 1 {
+                    return candidates[1].clone();
+                }
+            }
+        }
+    }
+    if validate_ipv4(fallback) {
+        fallback.to_string()
+    } else {
+        RESCUE_IP_DEFAULT.to_string()
+    }
+}
+
 pub fn read_process_rss_kb() -> u64 {
     if let Ok(s) = fs::read_to_string("/proc/self/status") {
         for line in s.lines() {

@@ -427,12 +427,25 @@ tbody tr:hover td{background:var(--row-hover)}
       </div>
     </div>
 
-    <!-- Root Tab 4: SSH Terminal, OTA & Live RAM -->
+    <!-- Root Tab 4: SSH Service Control, OTA & Live RAM -->
     <div class="rpanel" id="rtab-4">
+      <div class="sub-box" style="margin-bottom:12px;border-right:4px solid var(--info-solid)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <div style="font-weight:700;color:var(--text)">التحكم المباشر بخدمة SSH الخاصة بجهاز المراقبة (Dropbear)</div>
+            <div id="rootSshStatusTxt" style="font-size:.82rem;color:var(--muted);margin-top:3px">اضغط تحديث لفحص حالة المنفذ 22 الفعلية...</div>
+          </div>
+          <span id="rootSshBadge" class="badge b-muted">غير مفحوص</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm" type="button" onclick="loadRootSshStatus()">🔄 فحص حالة SSH الآن</button>
+          <button class="btn btn-emerald btn-sm" type="button" id="btnSshOpen" onclick="toggleRootSsh(true)">🔓 فتح وتشغيل SSH (المنفذ 22)</button>
+          <button class="btn btn-danger btn-sm" type="button" id="btnSshClose" onclick="toggleRootSsh(false)">🔒 إغلاق وتعطيل SSH</button>
+        </div>
+      </div>
       <div class="stub-grid">
-        <button class="btn" type="button" onclick="toast('تيرمينال SSH — جاهز لمرحلة جهاز Rust')">فتح تيرمينال SSH</button>
-        <button class="btn" type="button" onclick="toast('تحديث OTA — جاهز لمرحلة جهاز Rust')">تحديث النظام OTA</button>
-        <button class="btn" type="button" onclick="toast('سجل الرام الحي — جاهز لمرحلة جهاز Rust')">عرض سجل الرام الحي</button>
+        <button class="btn" type="button" onclick="toast('تحديث OTA — جاهز لمرحلة القفل التجاري')">تحديث النظام OTA</button>
+        <button class="btn" type="button" onclick="toast('سجل الرام الحي — متاح عبر /api/health')">عرض سجل الرام الحي</button>
       </div>
     </div>
 
@@ -733,15 +746,30 @@ async function loadRemedPlanIntoModal(){
     return;
   }
   document.getElementById('remedBody').innerHTML = plans.map(p => {
-    const items = p.changes || p.items || [];
+    const items = (Array.isArray(p.items) && p.items.length) ? p.items : (p.changes || []);
     if(!items.length) return '';
     return `<div class="sub-box">
       <div style="font-weight:700;margin-bottom:8px;color:var(--brand-fg)">${esc(p.hostname || p.ip)} (<span class="mono">${esc(p.ip)}</span>)</div>
-      ${items.map(it => {
-        const iid = it.item_id || `${p.ip}::${it.rule_id || it.id || ''}`;
-        return `<label class="chk-inline" style="display:flex;margin-bottom:6px;width:100%">
-          <input type="checkbox" class="rem-item-chk" data-ip="${esc(p.ip)}" data-rule="${esc(it.rule_id || it.id || '')}" data-item-id="${esc(iid)}" checked>
-          <span><strong>${esc(it.title || it.rule_id || 'تحسين')}</strong> — <span style="color:var(--muted)">${esc(it.detail || it.reason || '')}</span></span>
+      ${items.map((rawIt, idx) => {
+        const it = (typeof rawIt === 'string')
+          ? {rule_id: 'note_' + idx, title: 'ملاحظة إصلاح', detail: rawIt, default_selected: true}
+          : (rawIt || {});
+        const rid = it.rule_id || it.id || '';
+        const iid = it.item_id || `${p.ip}::${rid || idx}`;
+        const chk = (it.default_selected !== false) ? 'checked' : '';
+        const diffHtml = (it.current || it.proposed)
+          ? `<div style="font-size:.78rem;margin-top:3px"><span style="color:var(--warn-fg)">الحالي: ${esc(it.current || '—')}</span> ← <span style="color:var(--ok-fg)">المقترح: ${esc(it.proposed || '—')}</span></div>`
+          : '';
+        return `<label class="chk-inline" style="display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;width:100%;padding:7px 9px;background:var(--surface);border:1px solid var(--border);border-radius:8px">
+          <input type="checkbox" class="rem-item-chk" data-ip="${esc(p.ip)}" data-rule="${esc(rid)}" data-item-id="${esc(iid)}" ${chk} style="margin-top:3px">
+          <span style="flex:1">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <strong>${esc(it.title || it.rule_title || rid || 'تحسين')}</strong>
+              ${it.category ? `<span class="badge b-info" style="font-size:.7rem">${esc(it.category)}</span>` : ''}
+            </div>
+            ${diffHtml}
+            ${it.detail || it.description || it.reason ? `<div style="font-size:.79rem;color:var(--muted);margin-top:3px">${esc(it.detail || it.description || it.reason)}</div>` : ''}
+          </span>
         </label>`;
       }).join('')}
     </div>`;
@@ -900,7 +928,34 @@ function switchRootTab(n, btn){
   const p = document.getElementById('rtab-' + n);
   if(p) p.classList.add('active');
   if(n === 3) loadRootProfiles();
+  if(n === 4) loadRootSshStatus();
   if(n === 5) loadRootWatchdog();
+}
+async function loadRootSshStatus(){
+  const txtEl = document.getElementById('rootSshStatusTxt');
+  const bdg = document.getElementById('rootSshBadge');
+  if(!txtEl || !bdg) return;
+  txtEl.textContent = 'جاري فحص خدمة Dropbear...';
+  const r = await apiFetch('/api/root/ssh_status');
+  const j = await r.json();
+  if(!j.ok){ txtEl.textContent = j.error || 'تعذر الفحص'; return; }
+  txtEl.textContent = j.summary || '';
+  if(!j.installed){
+    bdg.className = 'badge b-muted'; bdg.textContent = 'غير مثبت';
+  } else if(j.active){
+    bdg.className = 'badge b-ok'; bdg.textContent = 'مفتوح (Port 22)';
+  } else {
+    bdg.className = 'badge b-crit'; bdg.textContent = 'مغلق 🔒';
+  }
+}
+async function toggleRootSsh(enable){
+  if(!enable && !confirm('تأكيد إغلاق وتعطيل خدمة SSH (المنفذ 22) على جهاز المراقبة؟ ستظل قادراً على إعادة فتحه من هنا أو عبر Rescue IP إذا كان مسموحاً.')) return;
+  const r = await apiFetch('/api/root/ssh_toggle', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: !!enable})
+  });
+  const j = await r.json();
+  toast(j.ok ? (j.message || 'تم التحديث ✓') : (j.error || 'تعذر التبديل'));
+  loadRootSshStatus();
 }
 async function loadRootProfiles(){
   const r = await apiFetch('/api/root/profiles');

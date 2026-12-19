@@ -176,6 +176,59 @@ impl RouterOsClient {
     }
 }
 
+async fn extract_bypassed_from_api(api: &mut RouterOsClient, exclude_mac: &str) -> Vec<Value> {
+    let mut bypassed = Vec::new();
+    let ex = exclude_mac.trim().to_uppercase();
+    if let Ok(binds) = api.query("/ip/hotspot/ip-binding/print", &["mac-address", "address", "type", "comment", "disabled"]).await {
+        for b in binds {
+            if b.get("disabled").map(|s| s == "true").unwrap_or(false) {
+                continue;
+            }
+            if b.get("type").map(|s| s.to_lowercase()).as_deref() != Some("bypassed") {
+                continue;
+            }
+            let bmac = b.get("mac-address").map(|s| s.trim().to_uppercase()).unwrap_or_default();
+            if bmac.is_empty() || (!ex.is_empty() && bmac == ex) {
+                continue;
+            }
+            let label = b.get("comment").filter(|s| !s.is_empty())
+                .or_else(|| b.get("address").filter(|s| !s.is_empty()))
+                .cloned()
+                .unwrap_or_else(|| bmac.clone());
+            bypassed.push(json!({"mac": bmac, "address": b.get("address").cloned().unwrap_or_default(), "label": label}));
+        }
+    }
+    bypassed
+}
+
+pub async fn fetch_live_bypass(
+    mt_ip: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+    server_mac: &str,
+) -> Result<Vec<Value>, String> {
+    let mut api = RouterOsClient::connect(mt_ip, port, user, pass).await?;
+    Ok(extract_bypassed_from_api(&mut api, server_mac).await)
+}
+
+pub fn format_duration_ar(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 60 {
+        format!("{} ثانية", s)
+    } else if s < 3600 {
+        format!("{} دقيقة", s / 60)
+    } else {
+        let h = s / 3600;
+        let m = (s % 3600) / 60;
+        if m == 0 {
+            format!("{} ساعة", h)
+        } else {
+            format!("{} ساعة و{} دقيقة", h, m)
+        }
+    }
+}
+
 pub async fn verify_and_locate(
     mt_ip: &str,
     api_port: u16,
@@ -257,8 +310,11 @@ pub async fn verify_and_locate(
         String::new()
     };
 
+    let is_lb = role == "lb" || role == "loadbalancer";
+    let is_dist = role == "distribution";
     let mut wan_ifaces = Vec::new();
     let mut vlans = Vec::new();
+    let mut seen_vlan_names = HashSet::new();
     if let Ok(ifaces) = api.query("/interface/print", &["name", "type", "running", "disabled", "comment"]).await {
         for it in ifaces {
             let name = it.get("name").cloned().unwrap_or_default();
@@ -269,36 +325,41 @@ pub async fn verify_and_locate(
                 continue;
             }
             let nl = name.to_lowercase();
-            if itype == "vlan" || nl.starts_with("vlan") || nl.contains("vln") {
-                vlans.push(json!({"name": name, "type": itype, "running": running}));
-            }
-            let rec = itype == "pppoe-out" || nl.starts_with("pppoe") || nl.starts_with("wan");
-            if rec || matches!(itype.as_str(), "ether" | "lte" | "l2tp-out" | "pptp-out") || nl.starts_with("isp") {
-                wan_ifaces.push(json!({"name": name, "type": itype, "running": running, "recommended": rec}));
+            if is_lb {
+                let rec = itype == "pppoe-out" || nl.starts_with("pppoe") || nl.starts_with("wan");
+                if rec || matches!(itype.as_str(), "ether" | "lte" | "l2tp-out" | "pptp-out") || nl.starts_with("isp") {
+                    wan_ifaces.push(json!({"name": name, "type": itype, "running": running, "recommended": rec}));
+                }
+            } else if is_dist {
+                let is_vlan = itype == "vlan" || nl.starts_with("vlan") || nl.contains("vln");
+                let is_est_or_port = matches!(itype.as_str(), "bridge" | "ether") && nl != "lo";
+                if (is_vlan || is_est_or_port) && seen_vlan_names.insert(name.clone()) {
+                    let est_cand = !is_vlan || nl.contains("est") || nl.contains("hest") || nl.contains("rest");
+                    vlans.push(json!({"name": name, "type": itype, "running": running, "is_estiraha_cand": est_cand}));
+                }
+            } else {
+                // Single unified router: keep WANs separate from VLANs / bridge ports
+                let is_vlan = itype == "vlan" || nl.starts_with("vlan") || nl.contains("vln");
+                let is_est_bridge = itype == "bridge" || nl.contains("est") || nl.contains("hest") || nl.contains("rest");
+                if is_vlan || is_est_bridge {
+                    if seen_vlan_names.insert(name.clone()) {
+                        vlans.push(json!({"name": name, "type": itype, "running": running, "is_estiraha_cand": is_est_bridge}));
+                    }
+                } else {
+                    let rec = itype == "pppoe-out" || nl.starts_with("pppoe") || nl.starts_with("wan");
+                    if rec || matches!(itype.as_str(), "ether" | "lte" | "l2tp-out" | "pptp-out") || nl.starts_with("isp") {
+                        wan_ifaces.push(json!({"name": name, "type": itype, "running": running, "recommended": rec}));
+                    }
+                }
             }
         }
     }
 
-    let mut bypassed = Vec::new();
-    if let Ok(binds) = api.query("/ip/hotspot/ip-binding/print", &["mac-address", "address", "type", "comment", "disabled"]).await {
-        for b in binds {
-            if b.get("disabled").map(|s| s == "true").unwrap_or(false) {
-                continue;
-            }
-            if b.get("type").map(|s| s.to_lowercase()).as_deref() != Some("bypassed") {
-                continue;
-            }
-            let bmac = b.get("mac-address").map(|s| s.trim().to_uppercase()).unwrap_or_default();
-            if bmac.is_empty() || bmac == mac_target {
-                continue;
-            }
-            let label = b.get("comment").filter(|s| !s.is_empty())
-                .or_else(|| b.get("address").filter(|s| !s.is_empty()))
-                .cloned()
-                .unwrap_or_else(|| bmac.clone());
-            bypassed.push(json!({"mac": bmac, "address": b.get("address").cloned().unwrap_or_default(), "label": label}));
-        }
-    }
+    let bypassed = if !is_lb {
+        extract_bypassed_from_api(&mut api, &mac_target).await
+    } else {
+        Vec::new()
+    };
 
     Ok(json!({
         "ok": true,
@@ -326,6 +387,14 @@ struct RouterRuntime {
     known_wans: HashSet<String>,
     prev_host: HashMap<String, (u64, u64, f64)>, // mac -> (bytes_in, bytes_out, epoch_sec)
     prev_online: Option<bool>,
+    fail_streak: u32,
+    ok_streak: u32,
+    confirmed_down: bool,
+    down_since_epoch: Option<i64>,
+    wan_fail_streak: HashMap<String, u32>,
+    wan_ok_streak: HashMap<String, u32>,
+    wan_confirmed_down: HashSet<String>,
+    wan_down_epoch: HashMap<String, i64>,
 }
 
 #[derive(Default)]
@@ -773,8 +842,14 @@ pub async fn poll_mikrotik_cycle(
             {
                 let mut rt = rt_mutex.lock().unwrap();
                 let entry = rt.lbs.entry(rt_key.clone()).or_default();
-                if entry.prev_online == Some(true) {
-                    should_alert_down = true;
+                entry.ok_streak = 0;
+                if entry.prev_online.is_some() {
+                    entry.fail_streak += 1;
+                    if entry.fail_streak >= 3 && !entry.confirmed_down {
+                        entry.confirmed_down = true;
+                        entry.down_since_epoch = Some(now_epoch as i64);
+                        should_alert_down = true;
+                    }
                 }
                 entry.prev_online = Some(false);
             }
@@ -803,10 +878,21 @@ pub async fn poll_mikrotik_cycle(
         let ifaces = poll_interfaces_snmp(&lb.ip, comm).await;
         let cur_up = health.get("uptime_sec").and_then(|v| v.as_i64());
 
-        let (prev_if, prev_run, mut down_since, mut known_wans, rebooted, back_online) = {
+        let (prev_if, prev_run, mut down_since, mut known_wans, mut wan_fail, mut wan_ok, mut wan_conf_down, mut wan_down_ep, rebooted, back_online, down_dur_s) = {
             let mut rt = rt_mutex.lock().unwrap();
             let entry = rt.lbs.entry(rt_key.clone()).or_default();
-            let back = entry.prev_online == Some(false);
+            entry.fail_streak = 0;
+            let mut back = false;
+            let mut dur_s = 0i64;
+            if entry.confirmed_down {
+                entry.ok_streak += 1;
+                if entry.ok_streak >= 2 {
+                    entry.confirmed_down = false;
+                    dur_s = entry.down_since_epoch.map(|e| (now_epoch as i64 - e).max(0)).unwrap_or(0);
+                    entry.down_since_epoch = None;
+                    back = true;
+                }
+            }
             entry.prev_online = Some(true);
             let reb = matches!((entry.prev_uptime, cur_up), (Some(pu), Some(cu)) if cu + 10 < pu);
             if reb {
@@ -818,13 +904,18 @@ pub async fn poll_mikrotik_cycle(
                 entry.prev_running.clone(),
                 entry.down_since.clone(),
                 entry.known_wans.clone(),
+                entry.wan_fail_streak.clone(),
+                entry.wan_ok_streak.clone(),
+                entry.wan_confirmed_down.clone(),
+                entry.wan_down_epoch.clone(),
                 reb,
                 back,
+                dur_s,
             )
         };
 
         if back_online {
-            let msg = format!("عاد راوتر الدمج {} ({}) للعمل ✓", lb.name, lb.ip);
+            let msg = format!("عاد راوتر الدمج {} ({}) للعمل ✓ (مدة الانقطاع: {})", lb.name, lb.ip, format_duration_ar(down_dur_s));
             db.add_mikrotik_wan_event(ts, "loadbalancer", &lb.ip, "", "router_up", "ok", &msg);
             alerts.push(("mt_up".into(), lb.ip.clone(), "ok".into(), msg));
         }
@@ -834,7 +925,13 @@ pub async fn poll_mikrotik_cycle(
             alerts.push(("mt_reboot".into(), lb.ip.clone(), "warn".into(), msg));
         }
 
-        let sel_set: HashSet<String> = lb.selected_wans.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let est_set: HashSet<String> = db.get_estiraha_vlans().into_iter().collect();
+        let sel_set: HashSet<String> = lb
+            .selected_wans
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !est_set.contains(s))
+            .collect();
         let mut tracked_wans: HashSet<String> = if !sel_set.is_empty() {
             sel_set.clone()
         } else {
@@ -845,7 +942,7 @@ pub async fn poll_mikrotik_cycle(
                 .collect()
         };
         for kw in &known_wans {
-            if sel_set.is_empty() {
+            if sel_set.is_empty() && !est_set.contains(kw) {
                 tracked_wans.insert(kw.clone());
             }
         }
@@ -867,21 +964,45 @@ pub async fn poll_mikrotik_cycle(
             if snap.is_some() {
                 known_wans.insert(wname.clone());
             }
+            if snap.is_none() && !known_wans.contains(wname) {
+                // Skip interfaces never observed on this LB router (e.g., Dist-side Estiraha/VLAN port left over in old DB)
+                continue;
+            }
             let running = snap.map(|s| s.running).unwrap_or(false);
             let was_running = prev_run.get(wname).copied();
-            if was_running == Some(true) && !running {
-                let ds = ts.to_string();
-                down_since.insert(wname.clone(), ds);
-                let msg = format!("انقطع خط {} على {} ({})", wname, lb.name, lb.ip);
-                db.add_mikrotik_wan_event(ts, "loadbalancer", &lb.ip, wname, "line_down", "crit", &msg);
-                alerts.push(("wan_down".into(), format!("{}:{}", lb.ip, wname), "crit".into(), msg));
-            } else if was_running == Some(false) && running {
-                down_since.remove(wname);
-                let msg = format!("عاد خط {} للعمل على {} ({}) ✓", wname, lb.name, lb.ip);
-                db.add_mikrotik_wan_event(ts, "loadbalancer", &lb.ip, wname, "line_up", "ok", &msg);
-                alerts.push(("wan_up".into(), format!("{}:{}", lb.ip, wname), "ok".into(), msg));
-            } else if !running && !down_since.contains_key(wname) && was_running.is_some() {
-                down_since.insert(wname.clone(), ts.to_string());
+            if !running {
+                wan_ok.insert(wname.clone(), 0);
+                if was_running.is_some() {
+                    let fs = *wan_fail.get(wname).unwrap_or(&0) + 1;
+                    wan_fail.insert(wname.clone(), fs);
+                    if !down_since.contains_key(wname) {
+                        down_since.insert(wname.clone(), ts.to_string());
+                    }
+                    if fs >= 3 && !wan_conf_down.contains(wname) {
+                        wan_conf_down.insert(wname.clone());
+                        wan_down_ep.insert(wname.clone(), now_epoch as i64);
+                        let msg = format!("انقطع خط {} على {} ({})", wname, lb.name, lb.ip);
+                        db.add_mikrotik_wan_event(ts, "loadbalancer", &lb.ip, wname, "line_down", "crit", &msg);
+                        alerts.push(("wan_down".into(), format!("{}:{}", lb.ip, wname), "crit".into(), msg));
+                    }
+                }
+            } else {
+                wan_fail.insert(wname.clone(), 0);
+                if wan_conf_down.contains(wname) {
+                    let os = *wan_ok.get(wname).unwrap_or(&0) + 1;
+                    wan_ok.insert(wname.clone(), os);
+                    if os >= 2 {
+                        wan_conf_down.remove(wname);
+                        let dur_s = wan_down_ep.remove(wname).map(|e| (now_epoch as i64 - e).max(0)).unwrap_or(0);
+                        down_since.remove(wname);
+                        wan_ok.insert(wname.clone(), 0);
+                        let msg = format!("عاد خط {} للعمل على {} ({}) ✓ (مدة الانقطاع: {})", wname, lb.name, lb.ip, format_duration_ar(dur_s));
+                        db.add_mikrotik_wan_event(ts, "loadbalancer", &lb.ip, wname, "line_up", "ok", &msg);
+                        alerts.push(("wan_up".into(), format!("{}:{}", lb.ip, wname), "ok".into(), msg));
+                    }
+                } else {
+                    down_since.remove(wname);
+                }
             }
             new_prev_run.insert(wname.clone(), running);
 
@@ -962,6 +1083,10 @@ pub async fn poll_mikrotik_cycle(
             entry.prev_running = new_prev_run;
             entry.down_since = down_since;
             entry.known_wans = known_wans;
+            entry.wan_fail_streak = wan_fail;
+            entry.wan_ok_streak = wan_ok;
+            entry.wan_confirmed_down = wan_conf_down;
+            entry.wan_down_epoch = wan_down_ep;
         }
 
         let lb_dl_r = round2(lb_dl);
@@ -1039,7 +1164,16 @@ pub async fn poll_mikrotik_cycle(
         if !online {
             let should_alert = {
                 let mut rt = rt_mutex.lock().unwrap();
-                let a = rt.dist.prev_online == Some(true);
+                rt.dist.ok_streak = 0;
+                let mut a = false;
+                if rt.dist.prev_online.is_some() {
+                    rt.dist.fail_streak += 1;
+                    if rt.dist.fail_streak >= 3 && !rt.dist.confirmed_down {
+                        rt.dist.confirmed_down = true;
+                        rt.dist.down_since_epoch = Some(now_epoch as i64);
+                        a = true;
+                    }
+                }
                 rt.dist.prev_online = Some(false);
                 a
             };
@@ -1068,9 +1202,21 @@ pub async fn poll_mikrotik_cycle(
             obj
         } else {
             let cur_up = health.get("uptime_sec").and_then(|v| v.as_i64());
-            let (prev_if_copy, prev_host_copy, rebooted, back_online) = {
+            let (prev_if_copy, prev_host_copy, rebooted, back_online, dist_dur_s) = {
                 let mut rt = rt_mutex.lock().unwrap();
-                let back = rt.dist.prev_online == Some(false);
+                rt.dist.fail_streak = 0;
+                let mut back = false;
+                let mut dur_s = 0i64;
+                if rt.dist.confirmed_down {
+                    rt.dist.ok_streak += 1;
+                    if rt.dist.ok_streak >= 2 {
+                        rt.dist.confirmed_down = false;
+                        rt.dist.ok_streak = 0;
+                        dur_s = rt.dist.down_since_epoch.map(|e| (now_epoch as i64 - e).max(0)).unwrap_or(0);
+                        rt.dist.down_since_epoch = None;
+                        back = true;
+                    }
+                }
                 rt.dist.prev_online = Some(true);
                 let reb = matches!((rt.dist.prev_uptime, cur_up), (Some(pu), Some(cu)) if cu + 10 < pu);
                 if reb {
@@ -1078,10 +1224,10 @@ pub async fn poll_mikrotik_cycle(
                     rt.dist.prev_host.clear();
                 }
                 rt.dist.prev_uptime = cur_up;
-                (rt.dist.prev_if.clone(), rt.dist.prev_host.clone(), reb, back)
+                (rt.dist.prev_if.clone(), rt.dist.prev_host.clone(), reb, back, dur_s)
             };
             if back_online {
-                let msg = format!("عاد راوتر التوزيع ({}) للعمل ✓", dist_ip);
+                let msg = format!("عاد راوتر التوزيع ({}) للعمل ✓ (مدة الانقطاع: {})", dist_ip, format_duration_ar(dist_dur_s));
                 db.add_mikrotik_wan_event(ts, "distribution", &dist_ip, "", "router_up", "ok", &msg);
                 alerts.push(("mt_up".into(), dist_ip.clone(), "ok".into(), msg));
             }

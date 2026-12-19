@@ -85,6 +85,7 @@ dependencies = [
  "pbkdf2",
  "rand 0.8.8",
  "regex",
+ "ring",
  "rusqlite",
  "russh",
  "serde",

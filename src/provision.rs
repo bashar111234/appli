@@ -1393,6 +1393,9 @@ echo "===BOARD==="
 ubus call system board 2>/dev/null || true
 echo "===BOARD_JSON==="
 cat /etc/board.json 2>/dev/null | head -c 16000 || true
+echo "===UNAME_CMD==="
+uname -a 2>/dev/null || true
+cat /proc/cmdline 2>/dev/null || true
 echo "===MTD==="
 cat /proc/mtd 2>/dev/null || true
 echo "===UBI==="
@@ -1404,24 +1407,50 @@ df -k / /overlay /tmp 2>/dev/null || true
 echo "===DTS==="
 tr '\0' ',' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true
 echo ""
+echo "===DT_PATHS==="
+find /sys/firmware/devicetree/base -maxdepth 3 2>/dev/null | head -n 120 || true
 echo "===RELEASE==="
 cat /etc/openwrt_release 2>/dev/null || true
 echo "===LINKS==="
 ip -br link 2>/dev/null || ip link 2>/dev/null | head -n 40 || true
 echo "===LSMOD==="
-lsmod 2>/dev/null | head -n 40 || true
+lsmod 2>/dev/null | head -n 80 || true
 echo "===OPKG==="
-opkg list-installed 2>/dev/null | head -n 180 || true
-echo "===FDT_B64==="
+if command -v opkg >/dev/null 2>&1 && [ -s /usr/lib/opkg/status -o -d /usr/lib/opkg/info ]; then
+  opkg list-installed 2>/dev/null | head -n 600 || true
+fi
+if command -v apk >/dev/null 2>&1; then
+  apk info -v 2>/dev/null | head -n 600 || true
+fi
+echo "===PCI==="
+lspci 2>/dev/null || (head -n 20 /sys/bus/pci/devices/*/uevent 2>/dev/null) || true
+echo "===LEDS==="
+ls -la /sys/class/leds 2>/dev/null || true
+echo "===GPIO==="
+cat /sys/kernel/debug/gpio 2>/dev/null | head -n 120 || true
+echo "===BOOTLOADER==="
+command -v fw_printenv >/dev/null 2>&1 && fw_printenv 2>/dev/null | head -n 80 || true
+for m in /dev/mtd0 /dev/mtd6 /dev/mtd5; do
+  [ -r "$m" ] && echo "---$m---" && tr -cd '\40-\176\n' < "$m" 2>/dev/null | grep -iE "u-boot|openwrt|bootcmd|baudrate|ipq|ath|qca|mt7|rt28|board" | head -n 20 || true
+done
+echo "===DMESG==="
+dmesg 2>/dev/null | head -n 120 || true
+echo "===FDT_RAW==="
 if [ -r /sys/firmware/fdt ]; then
   sz=$(wc -c < /sys/firmware/fdt 2>/dev/null || echo 0)
-  if [ "$sz" -gt 0 ] && [ "$sz" -le 98304 ]; then
-    base64 /sys/firmware/fdt 2>/dev/null | tr -d '\n' || true
+  if [ "$sz" -gt 0 ] && [ "$sz" -le 131072 ]; then
+    if command -v base64 >/dev/null 2>&1; then
+      echo -n "B64:"
+      base64 /sys/firmware/fdt 2>/dev/null | tr -d '\n' || true
+    elif command -v hexdump >/dev/null 2>&1; then
+      echo -n "HEX:"
+      hexdump -v -e '1/1 "%02x"' /sys/firmware/fdt 2>/dev/null || true
+    fi
   fi
 fi
 echo ""
 "#;
-    let res = conn.exec_script(script, 25).await;
+    let res = conn.exec_script(script, 35).await;
     conn.close().await;
     let (_, out, _) = res?;
 
@@ -1436,6 +1465,19 @@ echo ""
         }
     }
     let sec_str = |k: &str| secs.get(k).map(|v| v.join("\n").trim().to_string()).unwrap_or_default();
+
+    let fdt_raw = sec_str("FDT_RAW");
+    let fdt_b64 = if let Some(b) = fdt_raw.strip_prefix("B64:") {
+        b.trim().to_string()
+    } else if let Some(hx) = fdt_raw.strip_prefix("HEX:") {
+        let clean_hx: String = hx.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        match hex::decode(&clean_hx) {
+            Ok(bytes) if !bytes.is_empty() => B64_STD.encode(&bytes),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
 
     let board: Value = serde_json::from_str(&sec_str("BOARD")).unwrap_or_else(|_| json!({}));
     let rel = board.get("release").cloned().unwrap_or_else(|| json!({}));
@@ -1457,6 +1499,8 @@ echo ""
         "overlay_free_kb": ovl_free,
         "dts_info": {
             "compatible": sec_str("DTS"),
+            "dt_paths": sec_str("DT_PATHS"),
+            "uname_cmdline": sec_str("UNAME_CMD"),
             "mtd": sec_str("MTD"),
             "ubi": sec_str("UBI"),
             "cpuinfo": sec_str("CPU"),
@@ -1465,8 +1509,13 @@ echo ""
             "links": sec_str("LINKS"),
             "lsmod": sec_str("LSMOD"),
             "opkg_installed": sec_str("OPKG"),
+            "pci_devices": sec_str("PCI"),
+            "leds": sec_str("LEDS"),
+            "gpio": sec_str("GPIO"),
+            "bootloader": sec_str("BOOTLOADER"),
+            "dmesg": sec_str("DMESG"),
             "board_json": sec_str("BOARD_JSON"),
-            "fdt_dtb_base64": sec_str("FDT_B64"),
+            "fdt_dtb_base64": fdt_b64,
         }
     }))
 }

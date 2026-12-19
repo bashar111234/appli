@@ -59,6 +59,7 @@ body{
 .step-pill.done{border-color:var(--ok-border);border-top:3px solid var(--ok-solid)}
 .step-pill.done .num{background:var(--ok-solid);border-color:var(--ok-solid);color:#fff}
 .step-pill.done .lbl{color:var(--ok-fg)}
+.step-pill.locked{opacity:.52;cursor:not-allowed}
 
 /* High-Contrast 2-Layer Panels */
 .panel{
@@ -288,7 +289,16 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
     <div class="nav-foot">
       <span></span>
-      <button class="btn btn-primary" type="button" onclick="saveStep1()">حفظ والمتابعة ←</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        {% if setup_completed %}
+          <button class="btn" type="button" onclick="saveStep1(false, false)">💾 حفظ فقط</button>
+          <button class="btn btn-emerald" type="button" onclick="saveStep1(false, true)">✓ حفظ وخروج</button>
+          <button class="btn btn-primary" type="button" onclick="saveStep1(true, false)">حفظ والمتابعة ←</button>
+          <button class="btn" type="button" onclick="goStep(2)">متابعة ←</button>
+        {% else %}
+          <button class="btn btn-primary" type="button" onclick="saveStep1(true, false)">حفظ والمتابعة ←</button>
+        {% endif %}
+      </div>
     </div>
   </section>
 
@@ -323,7 +333,16 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
     <div class="nav-foot">
       <button class="btn" type="button" onclick="goStep(1)">→ السابق</button>
-      <button class="btn btn-primary" type="button" onclick="saveStep2()">حفظ الحساب والمتابعة ←</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        {% if setup_completed %}
+          <button class="btn" type="button" onclick="saveStep2(false, false)">💾 حفظ فقط</button>
+          <button class="btn btn-emerald" type="button" onclick="saveStep2(false, true)">✓ حفظ وخروج</button>
+          <button class="btn btn-primary" type="button" onclick="saveStep2(true, false)">حفظ والمتابعة ←</button>
+          <button class="btn" type="button" onclick="goStep(3)">متابعة ←</button>
+        {% else %}
+          <button class="btn btn-primary" type="button" onclick="saveStep2(true, false)">حفظ الحساب والمتابعة ←</button>
+        {% endif %}
+      </div>
     </div>
   </section>
 
@@ -460,25 +479,31 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
       <!-- 3D: Auto-Discovered WANs, Estiraha VLANs, Admin Bypassed -->
       <div id="mtDiscoveryBox" class="sub-box" style="display:none">
-        <h3>رابعاً: اختيار الخطوط والفيلانات المكتشفة تلقائياً</h3>
+        <h3>رابعاً: فصل وتصنيف الخطوط والفيلانات المكتشفة تلقائياً</h3>
 
-        <div style="margin-bottom:14px">
-          <label class="fld">1) خطوط الإنترنت (WAN / PPPoE) المطلوب مطابقة استهلاكها:</label>
+        <div class="sub-box" style="margin-bottom:12px;border-right:3px solid var(--brand)">
+          <label class="fld" style="color:var(--brand-fg)">1) خطوط الإنترنت — راوتر الدمج (WAN / PPPoE فقط):</label>
+          <div style="font-size:.78rem;color:var(--muted);margin-bottom:6px">مخصّصة لمطابقة سحب خطوط الدمج فقط — لا تُضمّ إليها فيلانات أو منافذ التوزيع.</div>
           <div class="chk-list" id="wanList"></div>
         </div>
 
-        <div style="margin-bottom:14px">
+        <div class="sub-box" style="margin-bottom:12px;border-right:3px solid var(--info-solid)">
+          <label class="fld" style="color:var(--info-fg)">2) منافذ وفيلانات راوتر التوزيع (الاستراحة / السيرفر المحلي):</label>
           <label class="chk-item" style="width:fit-content;margin-bottom:8px;border-color:var(--brand)">
             <input type="checkbox" id="hasEstirahaChk" onchange="toggleEstirahaList()">
-            <span>هل لديك فيلان استراحة أو سيرفر محلي مجاني يُخصم من استهلاك المشتركين؟</span>
+            <span>تخصيص فيلان أو منفذ استراحة/سيرفر محلي على راوتر التوزيع ليُخصم من استهلاك المشتركين</span>
           </label>
           <div id="estirahaWrap" style="display:none">
             <div class="chk-list" id="vlanList"></div>
           </div>
         </div>
 
-        <div>
-          <label class="fld">3) أجهزة الإدارة المستثناة (بدون كرت — IP Bindings Bypassed):</label>
+        <div class="sub-box" style="margin-bottom:0;border-right:3px solid var(--warn-solid)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <label class="fld" style="margin:0;color:var(--warn-fg)">3) أجهزة الإدارة المستثناة (بدون كرت — IP Bindings Bypassed):</label>
+            <button class="btn btn-sm" type="button" id="btnRefreshBypass" onclick="refreshLiveBypass(false)">🔄 تحديث حي من المايكروتك</button>
+          </div>
+          <div id="bypassStatusMsg" style="font-size:.78rem;color:var(--muted);margin-bottom:6px"></div>
           <div class="chk-list" id="bypassList"></div>
         </div>
       </div>
@@ -487,9 +512,15 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
     <div class="nav-foot">
       <button class="btn" type="button" onclick="goStep(2)">→ السابق</button>
-      <div style="display:flex;gap:8px">
-        <button class="btn" type="button" onclick="goStep(4)">تخطي</button>
-        <button class="btn btn-primary" type="button" onclick="saveStep3()">حفظ والمتابعة ←</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        {% if setup_completed %}
+          <button class="btn" type="button" onclick="saveStep3(false, false)">💾 حفظ فقط</button>
+          <button class="btn btn-emerald" type="button" onclick="saveStep3(false, true)">✓ حفظ وخروج</button>
+          <button class="btn btn-primary" type="button" onclick="saveStep3(true, false)">حفظ والمتابعة ←</button>
+          <button class="btn" type="button" onclick="goStep(4)">متابعة ←</button>
+        {% else %}
+          <button class="btn btn-primary" type="button" onclick="saveStep3(true, false)">حفظ والمتابعة ←</button>
+        {% endif %}
       </div>
     </div>
   </section>
@@ -540,9 +571,13 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
     <div class="nav-foot">
       <button class="btn" type="button" onclick="goStep(3)">→ السابق</button>
-      <div style="display:flex;gap:8px">
-        <button class="btn" type="button" onclick="goStep(5)">تخطي وإضافتها لاحقاً</button>
-        <button class="btn btn-primary" type="button" onclick="goStep(5)">المتابعة ←</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        {% if setup_completed %}
+          <a class="btn btn-emerald" href="/" style="text-decoration:none">✓ خروج إلى اللوحة</a>
+          <button class="btn btn-primary" type="button" onclick="goStep(5)">المتابعة ←</button>
+        {% else %}
+          <button class="btn btn-primary" type="button" onclick="continueFromStep4()">حفظ والمتابعة ←</button>
+        {% endif %}
       </div>
     </div>
   </section>
@@ -604,7 +639,16 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
     <div class="nav-foot">
       <button class="btn" type="button" onclick="goStep(4)">→ السابق</button>
-      <button class="btn btn-primary" type="button" onclick="saveStep5()">حفظ والمتابعة ←</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        {% if setup_completed %}
+          <button class="btn" type="button" onclick="saveStep5(false, false)">💾 حفظ فقط</button>
+          <button class="btn btn-emerald" type="button" onclick="saveStep5(false, true)">✓ حفظ وخروج</button>
+          <button class="btn btn-primary" type="button" onclick="saveStep5(true, false)">حفظ والمتابعة ←</button>
+          <button class="btn" type="button" onclick="goStep(6)">متابعة ←</button>
+        {% else %}
+          <button class="btn btn-primary" type="button" onclick="saveStep5(true, false)">حفظ والمتابعة ←</button>
+        {% endif %}
+      </div>
     </div>
   </section>
 
@@ -633,8 +677,10 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 
 <script>
 const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+const SETUP_COMPLETED = {{ 'true' if setup_completed else 'false' }};
 let CURRENT_STEP = 1;
 let STATE = {};
+let STEP_SAVED = {1: SETUP_COMPLETED, 2: SETUP_COMPLETED, 3: SETUP_COMPLETED, 4: SETUP_COMPLETED, 5: SETUP_COMPLETED};
 let SELECTED_TOPO = 'lb_dist';
 let AP_POLL_TIMER = null;
 let DISCOVERED_WANS = [];
@@ -672,15 +718,51 @@ function previewAsset(input, imgId){
   img.style.display = 'block';
 }
 
+function updateStepperLocks(){
+  document.querySelectorAll('.step-pill').forEach((p, idx) => {
+    const sNum = idx + 1;
+    let allowed = SETUP_COMPLETED || sNum <= CURRENT_STEP;
+    if(!allowed){
+      allowed = true;
+      for(let k = 1; k < sNum; k++){ if(!STEP_SAVED[k]){ allowed = false; break; } }
+    }
+    p.classList.toggle('locked', !allowed);
+  });
+}
+
 function goStep(n){
+  if(!SETUP_COMPLETED && n > CURRENT_STEP){
+    for(let k = 1; k < n; k++){
+      if(!STEP_SAVED[k]){
+        const msgElId = `step${CURRENT_STEP}Msg`;
+        showMsg(msgElId, 'في التثبيت الأولي يجب حفظ كل خطوة أولاً قبل المتابعة إلى الخطوة التالية.', 'err');
+        return;
+      }
+    }
+  }
   CURRENT_STEP = n;
   document.querySelectorAll('.panel').forEach((p, idx) => p.classList.toggle('active', idx + 1 === n));
   document.querySelectorAll('.step-pill').forEach((p, idx) => {
     p.classList.toggle('active', idx + 1 === n);
     if(idx + 1 < n) p.classList.add('done');
   });
+  updateStepperLocks();
+  if(n === 3 && STATE.mikrotik && STATE.mikrotik.dist_ip && (document.getElementById('mtApiUser').value.trim() || STATE.mikrotik.api_user)){
+    refreshLiveBypass(true);
+  }
   if(n === 6) renderSummary();
   window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function finishOrStay(msgId, msgText, advance, nextStep, exitAfter){
+  showMsg(msgId, msgText || 'تم الحفظ بنجاح ✓', 'ok');
+  if(exitAfter && SETUP_COMPLETED){
+    setTimeout(() => { window.location.href = '/'; }, 450);
+    return;
+  }
+  if(advance){
+    setTimeout(() => goStep(nextStep), 200);
+  }
 }
 
 function selectStartMode(m){
@@ -708,7 +790,7 @@ async function doRestoreBackup(){
   }
 }
 
-async function saveStep1(){
+async function saveStep1(advance = true, exitAfter = false){
   clearMsg('step1Msg');
   const name = document.getElementById('brandName').value.trim();
   if(!name){ showMsg('step1Msg', 'يرجى إدخال اسم الشبكة', 'err'); return; }
@@ -725,8 +807,9 @@ async function saveStep1(){
   const j = await r.json();
   if(!j.ok){ showMsg('step1Msg', j.error || 'تعذر الحفظ', 'err'); return; }
   STATE.brand = j.brand;
+  STEP_SAVED[1] = true;
   document.getElementById('topBrandName').textContent = j.brand.network_name || name;
-  goStep(2);
+  finishOrStay('step1Msg', 'تم حفظ هوية الشبكة ✓', advance, 2, exitAfter);
 }
 
 function checkPwStrength(){
@@ -744,14 +827,16 @@ function checkPwStrength(){
   else { fill.style.background = '#10b981'; hint.textContent = 'قوية ✓'; }
 }
 
-async function saveStep2(){
+async function saveStep2(advance = true, exitAfter = false){
   clearMsg('step2Msg');
   const u = document.getElementById('admUser').value.trim() || 'admin';
   const p1 = document.getElementById('admPass').value;
   const p2 = document.getElementById('admPass2').value;
   const curPw = document.getElementById('admCurPass').value;
   if(!p1 && STATE.admin_has_password && u === (STATE.admin_username || 'admin')){
-    goStep(3); return;
+    STEP_SAVED[2] = true;
+    finishOrStay('step2Msg', 'حساب المدير محفوظ ✓', advance, 3, exitAfter);
+    return;
   }
   const r = await apiFetch('/api/setup/admin', {
     method:'POST', headers:{'Content-Type':'application/json'},
@@ -761,10 +846,11 @@ async function saveStep2(){
   if(!j.ok){ showMsg('step2Msg', j.error || 'تعذر الحفظ', 'err'); return; }
   STATE.admin_username = j.username || u;
   STATE.admin_has_password = true;
+  STEP_SAVED[2] = true;
   document.getElementById('admPass').value = '';
   document.getElementById('admPass2').value = '';
   document.getElementById('admCurPass').value = '';
-  goStep(3);
+  finishOrStay('step2Msg', 'تم حفظ بيانات حساب المدير ✓', advance, 3, exitAfter);
 }
 
 function selectTopo(t){
@@ -834,30 +920,46 @@ async function refreshMonScripts(){
   }
 }
 
-function renderDiscoveryChecklists(){
-  const savedWans = new Set(STATE.selected_wans || []);
-  const savedEst = new Set(STATE.estiraha_vlans || []);
-  const savedByp = new Set((STATE.mikrotik && STATE.mikrotik.admin_bypass_devices || []).map(x => String(x.mac || '').toUpperCase()));
+function captureBypassSelections(){
+  const map = new Map();
+  const prevSaved = (STATE.mikrotik && STATE.mikrotik.admin_bypass_devices) || [];
+  prevSaved.forEach(x => {
+    const m = String(x.mac || '').toUpperCase();
+    if(m) map.set(m, {checked: true, label: x.label || m});
+  });
+  document.querySelectorAll('.byp-chk').forEach(chk => {
+    const m = String(chk.dataset.mac || '').toUpperCase();
+    if(m) map.set(m, {checked: chk.checked, label: chk.dataset.label || m});
+  });
+  return map;
+}
+
+function renderDiscoveryChecklists(bypassSelOverride){
+  const estSet = new Set(STATE.estiraha_vlans || []);
+  const savedWans = new Set((STATE.selected_wans || []).filter(n => !estSet.has(n)));
+  const savedEst = estSet;
+  const bypMap = bypassSelOverride || captureBypassSelections();
 
   const wanEl = document.getElementById('wanList');
-  wanEl.innerHTML = DISCOVERED_WANS.length
-    ? DISCOVERED_WANS.map(w => {
+  const cleanWans = DISCOVERED_WANS.filter(w => !estSet.has(w.name));
+  wanEl.innerHTML = cleanWans.length
+    ? cleanWans.map(w => {
         const chk = savedWans.size ? savedWans.has(w.name) : !!w.recommended;
         return `<label class="chk-item">
           <input type="checkbox" class="wan-chk" value="${esc(w.name)}" ${chk ? 'checked' : ''}>
           <span>${esc(w.name)} <small style="color:var(--muted)">(${esc(w.type || 'WAN')})</small></span>
         </label>`;
       }).join('')
-    : '<span style="color:var(--muted);font-size:.82rem">لم يتم العثور على واجهات WAN بعد</span>';
+    : '<span style="color:var(--muted);font-size:.82rem">اضغط «تحقق من راوتر الدمج وجلب خطوط الإنترنت» لجلب خطوط الدمج فقط</span>';
 
   const vlanEl = document.getElementById('vlanList');
   vlanEl.innerHTML = DISCOVERED_VLANS.length
     ? DISCOVERED_VLANS.map(v => `
       <label class="chk-item">
         <input type="checkbox" class="vlan-chk" value="${esc(v.name)}" ${savedEst.has(v.name) ? 'checked' : ''}>
-        <span>${esc(v.name)}</span>
+        <span>${esc(v.name)}${v.type ? ` <small style="color:var(--muted)">(${esc(v.type)})</small>` : ''}</span>
       </label>`).join('')
-    : '<span style="color:var(--muted);font-size:.82rem">لم يتم العثور على فيلانات</span>';
+    : '<span style="color:var(--muted);font-size:.82rem">اضغط «تحقق من راوتر التوزيع واكتشاف الواجهات» لجلب الفيلانات ومنافذ الاستراحة</span>';
 
   if(savedEst.size){
     document.getElementById('hasEstirahaChk').checked = true;
@@ -865,15 +967,67 @@ function renderDiscoveryChecklists(){
   }
 
   const bypEl = document.getElementById('bypassList');
-  bypEl.innerHTML = DISCOVERED_BYPASS.length
-    ? DISCOVERED_BYPASS.map(b => {
-        const chk = savedByp.size ? savedByp.has(String(b.mac || '').toUpperCase()) : true;
+  const mergedMap = new Map();
+  DISCOVERED_BYPASS.forEach(b => {
+    const m = String(b.mac || '').toUpperCase();
+    if(m) mergedMap.set(m, b);
+  });
+  // Keep previously checked admin devices even if temporarily absent from live list
+  bypMap.forEach((v, m) => {
+    if(v.checked && !mergedMap.has(m)){
+      mergedMap.set(m, {mac: m, label: v.label, offlineSaved: true});
+    }
+  });
+  const bypItems = Array.from(mergedMap.values());
+  bypEl.innerHTML = bypItems.length
+    ? bypItems.map(b => {
+        const m = String(b.mac || '').toUpperCase();
+        const prior = bypMap.get(m);
+        const chk = prior ? prior.checked : (bypMap.size === 0);
+        const lbl = b.label || (prior && prior.label) || m;
         return `<label class="chk-item">
-          <input type="checkbox" class="byp-chk" data-mac="${esc(b.mac)}" data-label="${esc(b.label)}" ${chk ? 'checked' : ''}>
-          <span>${esc(b.label)} <small style="color:var(--muted)">${esc(b.mac)}</small></span>
+          <input type="checkbox" class="byp-chk" data-mac="${esc(m)}" data-label="${esc(lbl)}" ${chk ? 'checked' : ''}>
+          <span>${esc(lbl)} <small style="color:var(--muted)">${esc(m)}${b.address ? ' · ' + esc(b.address) : ''}${b.offlineSaved ? ' (محفوظ مسبقاً)' : ''}</small></span>
         </label>`;
       }).join('')
     : '<span style="color:var(--muted);font-size:.82rem">لا توجد أجهزة مستثناة (Bypassed) حالياً</span>';
+}
+
+async function refreshLiveBypass(silent = false){
+  const statusEl = document.getElementById('bypassStatusMsg');
+  const btn = document.getElementById('btnRefreshBypass');
+  const distIp = document.getElementById('mtDistIp').value.trim() || (STATE.mikrotik && STATE.mikrotik.dist_ip) || '';
+  if(!distIp){
+    if(!silent && statusEl) statusEl.textContent = 'أدخل عنوان راوتر التوزيع أولاً.';
+    return;
+  }
+  const bypSelBefore = captureBypassSelections();
+  if(btn) btn.disabled = true;
+  if(statusEl) statusEl.textContent = 'جاري جلب قائمة IP Bindings (Bypassed) الحيّة من المايكروتك...';
+  try{
+    const r = await apiFetch('/api/setup/mikrotik/live_bypass', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        ip: distIp,
+        api_port: parseInt(document.getElementById('mtApiPort').value || '8728', 10),
+        api_user: document.getElementById('mtApiUser').value.trim(),
+        api_pass: document.getElementById('mtApiPass').value
+      })
+    });
+    const j = await r.json();
+    if(j.ok && Array.isArray(j.bypassed)){
+      DISCOVERED_BYPASS = j.bypassed;
+      document.getElementById('mtDiscoveryBox').style.display = 'block';
+      renderDiscoveryChecklists(bypSelBefore);
+      if(statusEl) statusEl.textContent = `✓ تم التحديث الحي (${j.bypassed.length} جهاز Bypassed) — ${j.ts || ''}`;
+    } else if(!silent && statusEl){
+      statusEl.textContent = j.error || 'تعذر جلب الأجهزة المستثناة حالياً';
+    }
+  }catch(e){
+    if(!silent && statusEl) statusEl.textContent = 'تعذر الاتصال بالمايكروتك للتحديث الحي';
+  }finally{
+    if(btn) btn.disabled = false;
+  }
 }
 
 async function verifyAndLocateMikrotik(role, overrideIp){
@@ -909,26 +1063,32 @@ async function verifyAndLocateMikrotik(role, overrideIp){
     }
   }
 
-  // Merge newly discovered interfaces without wiping previous router's items
-  const existingWans = new Set(DISCOVERED_WANS.map(x => x.name));
-  (j.wan_ifaces || []).forEach(w => { if(!existingWans.has(w.name)){ DISCOVERED_WANS.push(w); existingWans.add(w.name); } });
-  const existingVlans = new Set(DISCOVERED_VLANS.map(x => x.name));
-  (j.vlans || []).forEach(v => { if(!existingVlans.has(v.name)){ DISCOVERED_VLANS.push(v); existingVlans.add(v.name); } });
-  if(j.bypassed && j.bypassed.length){ DISCOVERED_BYPASS = j.bypassed; }
+  const bypSelBefore = captureBypassSelections();
+  // Strict role isolation: LB discovers WANs ONLY; Dist discovers VLANs/Estiraha & Bypassed ONLY
+  if(role === 'lb' || SELECTED_TOPO === 'single'){
+    const existingWans = new Set(DISCOVERED_WANS.map(x => x.name));
+    (j.wan_ifaces || []).forEach(w => { if(!existingWans.has(w.name)){ DISCOVERED_WANS.push(w); existingWans.add(w.name); } });
+  }
+  if(role === 'distribution' || SELECTED_TOPO === 'single'){
+    const existingVlans = new Set(DISCOVERED_VLANS.map(x => x.name));
+    (j.vlans || []).forEach(v => { if(!existingVlans.has(v.name)){ DISCOVERED_VLANS.push(v); existingVlans.add(v.name); } });
+    if(Array.isArray(j.bypassed)){ DISCOVERED_BYPASS = j.bypassed; }
+  }
 
   document.getElementById('mtDiscoveryBox').style.display = 'block';
-  renderDiscoveryChecklists();
+  renderDiscoveryChecklists(bypSelBefore);
 }
 
 function toggleEstirahaList(){
   document.getElementById('estirahaWrap').style.display = document.getElementById('hasEstirahaChk').checked ? 'block' : 'none';
 }
 
-async function saveStep3(){
+async function saveStep3(advance = true, exitAfter = false){
   clearMsg('step3Msg');
-  const wans = Array.from(document.querySelectorAll('.wan-chk:checked')).map(x => x.value);
   const estVlans = document.getElementById('hasEstirahaChk').checked
     ? Array.from(document.querySelectorAll('.vlan-chk:checked')).map(x => x.value) : [];
+  const estSet = new Set(estVlans);
+  const wans = Array.from(document.querySelectorAll('.wan-chk:checked')).map(x => x.value).filter(n => !estSet.has(n));
   const bypass = Array.from(document.querySelectorAll('.byp-chk:checked')).map(x => ({
     mac: x.dataset.mac, label: x.dataset.label
   }));
@@ -969,7 +1129,7 @@ async function saveStep3(){
     admin_bypass_devices: bypass,
     wans_loaded: DISCOVERED_WANS.length > 0,
     vlans_loaded: DISCOVERED_VLANS.length > 0 || !document.getElementById('hasEstirahaChk').checked,
-    bypass_loaded: DISCOVERED_BYPASS.length > 0,
+    bypass_loaded: DISCOVERED_BYPASS.length > 0 || document.querySelectorAll('.byp-chk').length > 0,
   };
   const r = await apiFetch('/api/setup/mikrotik/save', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
@@ -987,7 +1147,8 @@ async function saveStep3(){
     admin_bypass_devices: Array.isArray(j.admin_bypass_devices) ? j.admin_bypass_devices : (payload.bypass_loaded ? bypass : ((STATE.mikrotik && STATE.mikrotik.admin_bypass_devices) || []))
   });
   if(lbRouters.length) STATE.lb_routers = lbRouters;
-  goStep(4);
+  STEP_SAVED[3] = true;
+  finishOrStay('step3Msg', 'تم حفظ إعدادات المايكروتك والخطوط والفيلانات ✓', advance, 4, exitAfter);
 }
 
 /* Stage 4: Separate Subnet Boxes & Multi-Password Credential Groups */
@@ -1032,6 +1193,16 @@ function addCredRow(u, passwordsArr){
   wrap.appendChild(card);
 }
 
+async function continueFromStep4(){
+  clearMsg('step4Msg');
+  if(!SETUP_COMPLETED && !STEP_SAVED[4] && !(STATE.devices_count > 0)){
+    showMsg('step4Msg', 'يرجى تشغيل «بدء اكتشاف واعتماد الأكسسات» أولاً قبل المتابعة في التثبيت الأولي.', 'err');
+    return;
+  }
+  STEP_SAVED[4] = true;
+  goStep(5);
+}
+
 async function startApDiscovery(){
   clearMsg('step4Msg');
   const subnets = Array.from(document.querySelectorAll('.sub-inp')).map(i => i.value.trim()).filter(Boolean);
@@ -1056,6 +1227,8 @@ async function startApDiscovery(){
     showMsg('step4Msg', j.error || 'تعذر بدء الاكتشاف', 'err');
     return;
   }
+  STEP_SAVED[4] = true;
+  updateStepperLocks();
   showMsg('step4Msg', `بدأ الاكتشاف والتجهيز على ${j.count} عنوان...`, 'info');
   document.getElementById('apTbl').style.display = 'table';
   if(AP_POLL_TIMER) clearInterval(AP_POLL_TIMER);
@@ -1114,7 +1287,7 @@ async function testTelegram(){
   showMsg('tgMsg', j.ok ? j.message : (j.error || 'فشل الإرسال'), j.ok ? 'ok' : 'err');
 }
 
-async function saveStep5(){
+async function saveStep5(advance = true, exitAfter = false){
   clearMsg('step5Msg');
   const useUsb = document.getElementById('dbOnUsbChk').checked;
   const tok = document.getElementById('tgToken').value.trim();
@@ -1136,12 +1309,14 @@ async function saveStep5(){
   STATE.db_on_usb = useUsb;
   if(tok) STATE.has_telegram_token = true;
   STATE.telegram_chat_id = chat;
+  STEP_SAVED[5] = true;
   if(j.storage && j.storage.restart_required){
     showMsg('step5Msg', j.storage.message || 'تم ترحيل قاعدة البيانات إلى الفلاشة بنجاح ✓ — يُنصح بإعادة تشغيل الخدمة لتفعيل المسار الجديد.', 'ok');
-    setTimeout(() => goStep(6), 1100);
+    if(exitAfter && SETUP_COMPLETED){ setTimeout(() => { window.location.href = '/'; }, 1100); return; }
+    if(advance){ setTimeout(() => goStep(6), 1100); }
     return;
   }
-  goStep(6);
+  finishOrStay('step5Msg', 'تم حفظ إعدادات التخزين والتنبيهات ✓', advance, 6, exitAfter);
 }
 
 function renderSummary(){
@@ -1278,12 +1453,13 @@ async function initWizard(){
     j.lb_routers.slice(1).forEach(lb => addLbRow(lb.name || '', lb.ip || ''));
   }
 
-  // Pre-seed saved WANs, VLANs, and bypassed devices so reopening /setup shows them immediately
+  // Pre-seed saved WANs (excluding Dist Estiraha ports), VLANs, and bypassed devices cleanly
+  const estSetInit = new Set(j.estiraha_vlans || []);
   if(Array.isArray(j.selected_wans) && j.selected_wans.length){
-    DISCOVERED_WANS = j.selected_wans.map(n => ({name: n, type: 'محفوظة', recommended: true}));
+    DISCOVERED_WANS = j.selected_wans.filter(n => !estSetInit.has(n)).map(n => ({name: n, type: 'دمج محفوظ', recommended: true}));
   }
   if(Array.isArray(j.estiraha_vlans) && j.estiraha_vlans.length){
-    DISCOVERED_VLANS = j.estiraha_vlans.map(n => ({name: n}));
+    DISCOVERED_VLANS = j.estiraha_vlans.map(n => ({name: n, type: 'توزيع محفوظ'}));
   }
   if(j.mikrotik && Array.isArray(j.mikrotik.admin_bypass_devices) && j.mikrotik.admin_bypass_devices.length){
     DISCOVERED_BYPASS = j.mikrotik.admin_bypass_devices.slice();
@@ -1292,6 +1468,13 @@ async function initWizard(){
     document.getElementById('mtDiscoveryBox').style.display = 'block';
     renderDiscoveryChecklists();
   }
+  if(!SETUP_COMPLETED){
+    if(j.brand && j.brand.network_name) STEP_SAVED[1] = true;
+    if(j.admin_has_password) STEP_SAVED[2] = true;
+    if(j.mikrotik && (j.mikrotik.dist_ip || j.mikrotik.lb_ip)) STEP_SAVED[3] = true;
+    if(j.devices_count > 0) STEP_SAVED[4] = true;
+  }
+  updateStepperLocks();
 
   selectTopo(j.topology || 'lb_dist');
   refreshPrepScripts();
