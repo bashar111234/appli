@@ -45,6 +45,16 @@ jobs:
           cargo build --release --bin alqanas-sign
           ls -lh target/release/alqanas-sign
 
+      - name: Build static alqanas-agent C binaries (4 OpenWrt archs)
+        run: |
+          mkdir -p dist-agents
+          zig cc -Os -s -static -target arm-linux-musleabihf agent/alqanas_agent.c -o dist-agents/alqanas-agent-armv7
+          zig cc -Os -s -static -target aarch64-linux-musl agent/alqanas_agent.c -o dist-agents/alqanas-agent-aarch64
+          zig cc -Os -s -static -target mipsel-linux-musl agent/alqanas_agent.c -o dist-agents/alqanas-agent-mipsel
+          zig cc -Os -s -static -target mips-linux-musl agent/alqanas_agent.c -o dist-agents/alqanas-agent-mips
+          ls -lh dist-agents/
+          sha256sum dist-agents/alqanas-agent-* > dist-agents/SHA256SUMS
+
       - name: Package release artifacts
         run: |
           mkdir -p dist dist-cli
@@ -66,3 +76,9 @@ jobs:
         with:
           name: alqanas-sign-linux-x64
           path: dist-cli/
+
+      - name: Upload alqanas-agent static binaries (OpenWrt)
+        uses: actions/upload-artifact@v4
+        with:
+          name: alqanas-agent-binaries
+          path: dist-agents/

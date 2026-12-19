@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::process::Command;
 
+pub const AGENT_UDP_PORT: u16 = 16161;
 pub const OID_SYS_DESCR: &str = "1.3.6.1.2.1.1.1.0";
 pub const OID_SYS_UPTIME: &str = "1.3.6.1.2.1.1.3.0";
 pub const OID_SYS_NAME: &str = "1.3.6.1.2.1.1.5.0";
@@ -470,6 +471,34 @@ fn parse_band(v: Option<&String>) -> (Option<i64>, Option<i64>, Option<i64>, Opt
     (gi(0), gi(1), gi(2), gi(3), gi(4))
 }
 
+pub async fn poll_alqanas_agent(
+    ip: &str,
+    community: &str,
+    timeout_ms: u64,
+) -> Option<serde_json::Value> {
+    let target: SocketAddr = format!("{}:{}", ip, AGENT_UDP_PORT).parse().ok()?;
+    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let req = format!("ALQ1:{}", community);
+    sock.send_to(req.as_bytes(), target).await.ok()?;
+    let mut buf = [0u8; 2048];
+    let n = tokio::time::timeout(
+        Duration::from_millis(timeout_ms),
+        sock.recv(&mut buf),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if n == 0 {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&buf[..n]).ok()?;
+    if val.get("v").and_then(|v| v.as_i64()) == Some(1) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
 pub async fn poll_single_ap(
     ip: &str,
     hostname_hint: &str,
@@ -499,8 +528,51 @@ pub async fn poll_single_ap(
     let mut w5 = (None, None, None, None, None);
     let mut alerts: Vec<String> = Vec::new();
 
-    // Even if ping is dropped, attempt a quick UDP SNMP probe
-    let basic = snmp_get(
+    // 1. Try ultra-lightweight alqanas-agent (UDP Pull on port 16161) first
+    let agent_res = poll_alqanas_agent(ip, community, if online { 650 } else { 450 }).await;
+    if let Some(ref ag) = agent_res {
+        online = true;
+        snmp_ok = 1;
+        raw_stats = "alqanas_agent_v1".to_string();
+        if let Some(h) = ag.get("host").and_then(|v| v.as_str()) {
+            if !h.is_empty() {
+                hostname = h.to_string();
+            }
+        }
+        uptime_sec = ag.get("up").and_then(|v| v.as_i64());
+        load1 = ag.get("load").and_then(|v| v.as_f64());
+        cpu_pct = ag.get("cpu").and_then(|v| v.as_i64()).filter(|&c| (0..=100).contains(&c));
+        ram_total_mb = ag.get("mem_tot").and_then(|v| v.as_f64()).filter(|&x| x > 0.0);
+        ram_avail_mb = ag.get("mem_avail").and_then(|v| v.as_f64()).filter(|&x| x >= 0.0);
+        ram_used_pct = ag.get("mem_pct").and_then(|v| v.as_i64()).filter(|&c| (0..=100).contains(&c));
+        flash_pct = ag.get("flash_pct").and_then(|v| v.as_i64()).filter(|&c| (0..=100).contains(&c));
+        if let Some(ifn) = ag.get("eth").and_then(|v| v.as_str()) {
+            if ifn != "none" && !ifn.is_empty() {
+                eth_iface = ifn.to_string();
+            }
+        }
+        eth_speed = ag.get("eth_spd").and_then(|v| v.as_i64()).filter(|&x| x > 0);
+        eth_errors = ag.get("eth_err").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+        rx_b = ag.get("rx_b").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+        tx_b = ag.get("tx_b").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+        let parse_band_arr = |k: &str| -> (Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
+            if let Some(arr) = ag.get(k).and_then(|v| v.as_array()) {
+                let gi = |idx: usize| -> Option<i64> { arr.get(idx).and_then(|v| v.as_i64()) };
+                if gi(0).unwrap_or(0) > 0 || gi(4).unwrap_or(0) > 0 {
+                    return (gi(0), gi(1), gi(2), gi(3), gi(4));
+                }
+            }
+            (None, None, None, None, None)
+        };
+        w2 = parse_band_arr("w2");
+        w5 = parse_band_arr("w5");
+    }
+
+    // 2. Fallback to SNMPv2c if alqanas-agent is not installed on this AP
+    let basic = if agent_res.is_some() {
+        HashMap::new()
+    } else {
+        snmp_get(
         ip,
         community,
         &[
@@ -516,8 +588,9 @@ pub async fn poll_single_ap(
             OID_MEM_CACHE,
         ],
         if online { 1800 } else { 900 },
-    )
-    .await;
+        )
+        .await
+    };
 
     if !basic.is_empty() {
         online = true;

@@ -823,6 +823,99 @@ fn find_static_dropbear_for_target(cfg: &AppConfig, target: &str) -> Option<Vec<
     fs::read(candidate).ok()
 }
 
+pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(String, Vec<u8>)> {
+    let t = target.to_lowercase();
+    let arch_key = if t.contains("ipq") || t.contains("arm") {
+        "armv7"
+    } else if t.contains("mt7620") || t.contains("mt7621") || t.contains("mipsel") {
+        "mipsel"
+    } else if t.contains("aarch64") || t.contains("mt79") || t.contains("filogic") {
+        "aarch64"
+    } else if t.contains("ath79") || t.contains("ar71xx") || t.contains("mips") {
+        "mips"
+    } else {
+        return None;
+    };
+    let name = format!("alqanas-agent-{}", arch_key);
+    let candidate = cfg.patch_dir.join(&name);
+    fs::read(candidate).ok().map(|b| (name, b))
+}
+
+async fn deploy_alqanas_agent_over_ssh(
+    ip: &str,
+    creds: &[CredGroup],
+    ephem: Option<&EphemeralSshKey>,
+    agent_bytes: &[u8],
+    community: &str,
+    stop_flag: Option<&AtomicBool>,
+    log: &mut (dyn FnMut(&str) + Send),
+) -> Result<String, String> {
+    let conn = SshConn::connect(ip, creds, 10, true, false, ephem).await?;
+    let ssh_lbl = conn.auth_label.clone();
+
+    if let Ok((_, ovl_out, _)) = conn.exec_script("df -k /overlay 2>/dev/null | tail -n 1", 10).await {
+        if let Some(free_kb) = ovl_out.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
+            let need_kb = ((agent_bytes.len() as i64) / 1024) + 24;
+            if free_kb < need_kb {
+                conn.close().await;
+                return Err(format!("توقف أمان: المساحة في /overlay هي {} KB (المطلوب {} KB لوكيل alqanas-agent)", free_kb, need_kb));
+            }
+        }
+    }
+
+    log(&format!("  [{}] رفع وكيل alqanas-agent الخفيف ({} KB)...", ip, agent_bytes.len() / 1024));
+    let b64 = B64_STD.encode(agent_bytes);
+    let _ = conn.exec_script("rm -f /tmp/alqanas_agent.b64", 10).await;
+    for chunk in b64.as_bytes().chunks(24000) {
+        if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
+            conn.close().await;
+            return Err("تم الإيقاف أثناء رفع alqanas-agent".into());
+        }
+        let chunk_s = std::str::from_utf8(chunk).unwrap_or("");
+        let cmd = format!("printf '%s' '{}' >> /tmp/alqanas_agent.b64", chunk_s);
+        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
+        if code != 0 {
+            conn.close().await;
+            return Err(format!("فشل كتابة دفعة alqanas-agent: {}", serr));
+        }
+    }
+
+    let safe_key = community.replace('\'', "");
+    let apply_cmd = format!(
+        r#"base64 -d /tmp/alqanas_agent.b64 > /usr/sbin/alqanas-agent && \
+rm -f /tmp/alqanas_agent.b64 && \
+chmod +x /usr/sbin/alqanas-agent && \
+printf '%s\n' '{}' > /etc/alqanas_agent.key && \
+chmod 600 /etc/alqanas_agent.key && \
+cat << 'EOF_INIT' > /etc/init.d/alqanas-agent
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+USE_PROCD=1
+start_service() {{
+    procd_open_instance
+    procd_set_param command /usr/sbin/alqanas-agent
+    procd_set_param respawn
+    procd_close_instance
+}}
+EOF_INIT
+chmod +x /etc/init.d/alqanas-agent && \
+/etc/init.d/alqanas-agent enable 2>/dev/null || true && \
+/etc/init.d/alqanas-agent restart 2>/dev/null || true && \
+/usr/sbin/alqanas-agent --once | head -c 120 && echo "" && echo AGENT_DEPLOY_OK"#,
+        safe_key
+    );
+    let res = conn.exec_script(&apply_cmd, 30).await;
+    conn.close().await;
+    let (_, out, err) = res?;
+    if out.contains("AGENT_DEPLOY_OK") {
+        log(&format!("  [{}] تم تثبيت وتشغيل alqanas-agent بنجاح ✓", ip));
+        Ok(ssh_lbl)
+    } else {
+        Err(format!("فشل تفعيل alqanas-agent: {} {}", out, err))
+    }
+}
+
 async fn deploy_tar_over_ssh_zero_reboot(
     ip: &str,
     creds: &[CredGroup],
@@ -999,6 +1092,29 @@ pub async fn provision_single_ap(
 
     // Case A: SSH already open
     if was_ssh_open {
+        if mode != "ssh_only" && snmp_blocked {
+            // Tight-flash devices (e.g. Phicomm K2 X-WRT): deploy ~40KB alqanas-agent instead of 1.5MB net-snmp
+            if let Some((ag_name, ag_bytes)) = find_static_agent_for_target(cfg, &target) {
+                if let Ok(ssh_lbl) = deploy_alqanas_agent_over_ssh(ip, creds, None, &ag_bytes, community, stop_flag, log).await {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let ok_ag = snmp::poll_alqanas_agent(ip, community, 1200).await.is_some();
+                    return (
+                        Ok(json!({
+                            "ssh_banner": initial_banner,
+                            "snmp_raw": if ok_ag { "alqanas_agent_v1" } else { "" },
+                            "backup_file": "",
+                            "family": family,
+                            "auth_status": ssh_lbl,
+                            "was_ssh_open": true,
+                            "opened_by_us": false,
+                            "snmp_blocked": false,
+                            "strategy_used": format!("alqanas_agent_tight_flash ({})", ag_name),
+                        })),
+                        None,
+                    );
+                }
+            }
+        }
         if mode == "ssh_only" || snmp_blocked {
             return (
                 Ok(json!({
@@ -1031,6 +1147,27 @@ pub async fn provision_single_ap(
                 })),
                 None,
             );
+        }
+        // Prefer lightweight static alqanas-agent (~40KB) if no full patch exists or flash is tight
+        if patch_path.is_none() || min_overlay_kb < 300 {
+            if let Some((ag_name, ag_bytes)) = find_static_agent_for_target(cfg, &target) {
+                if let Ok(ssh_lbl) = deploy_alqanas_agent_over_ssh(ip, creds, None, &ag_bytes, community, stop_flag, log).await {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let ok_ag = snmp::poll_alqanas_agent(ip, community, 1200).await.is_some();
+                    return (
+                        Ok(json!({
+                            "ok": true,
+                            "ip": ip,
+                            "status": if ok_ag { "provisioned" } else { "discovered" },
+                            "strategy_used": format!("alqanas_agent_ssh ({})", ag_name),
+                            "auth_status": ssh_lbl,
+                            "has_snmpd": if ok_ag { 1 } else { 0 },
+                            "has_stats": if ok_ag { 1 } else { 0 },
+                        })),
+                        None,
+                    );
+                }
+            }
         }
         if let Some(ref pp) = patch_path {
             if spec_opt.as_ref().map(|s| s.supports_zero_reboot_ssh_tar).unwrap_or(false) {
