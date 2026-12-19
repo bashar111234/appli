@@ -53,13 +53,15 @@ fi
 echo "[4/4] Registering nand_do_upgrade in platform.sh ..."
 if ! grep -q "kt,kt9200ti" "${UPGRADE_SH}"; then
 	python3 - "${UPGRADE_SH}" << 'PYEOF'
-import sys
+import re, sys
 p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8").read()
-anchor = 'case "$board" in'
-insert = anchor + '\n\tkt,kt9200ti)\n\t\tnand_do_upgrade "$1"\n\t\t;;'
-assert anchor in txt, f"Anchor not found in {p}"
-open(p, "w", encoding="utf-8").write(txt.replace(anchor, insert, 1))
+m = re.search(r'(platform_do_upgrade\(\)\s*\{\s*
+\s*case\s+"(?:\$\(board_name\)|\$board)"\s+in)', txt)
+assert m, f"platform_do_upgrade case anchor not found in {p}"
+insert = m.group(1) + '\n\tkt,kt9200ti)\n\t\tnand_do_upgrade "$1"\n\t\t;;'
+txt = txt[:m.start(1)] + insert + txt[m.end(1):]
+open(p, "w", encoding="utf-8").write(txt)
 PYEOF
 fi
 
