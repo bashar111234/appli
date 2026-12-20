@@ -758,7 +758,7 @@ function goStep(n){
 function finishOrStay(msgId, msgText, advance, nextStep, exitAfter){
   showMsg(msgId, msgText || 'تم الحفظ بنجاح ✓', 'ok');
   if(exitAfter && SETUP_COMPLETED){
-    setTimeout(() => { window.location.href = '/'; }, 450);
+    setTimeout(() => { window.location.href = '/dashboard'; }, 450);
     return;
   }
   if(advance){
@@ -785,7 +785,7 @@ async function doRestoreBackup(){
   const j = await r.json();
   if(j.ok){
     showMsg('restoreMsg', j.message || 'تمت الاستعادة بنجاح ✓ — جاري التحويل...', 'ok');
-    setTimeout(() => { window.location.href = '/'; }, 1200);
+    setTimeout(() => { window.location.href = '/dashboard'; }, 1200);
   } else {
     showMsg('restoreMsg', j.error || 'تعذرت الاستعادة', 'err');
   }
@@ -1343,7 +1343,7 @@ async function saveStep5(advance = true, exitAfter = false){
   STEP_SAVED[5] = true;
   if(j.storage && j.storage.restart_required){
     showMsg('step5Msg', j.storage.message || 'تم ترحيل قاعدة البيانات إلى الفلاشة بنجاح ✓ — يُنصح بإعادة تشغيل الخدمة لتفعيل المسار الجديد.', 'ok');
-    if(exitAfter && SETUP_COMPLETED){ setTimeout(() => { window.location.href = '/'; }, 1100); return; }
+    if(exitAfter && SETUP_COMPLETED){ setTimeout(() => { window.location.href = '/dashboard'; }, 1100); return; }
     if(advance){ setTimeout(() => goStep(6), 1100); }
     return;
   }
@@ -1382,7 +1382,7 @@ async function finishSetup(){
   const j = await r.json();
   if(!j.ok){ showMsg('step6Msg', j.error || 'تعذر الإتمام', 'err'); return; }
   showMsg('step6Msg', 'تم تشغيل النظام بنجاح ✓ — جاري التحويل إلى لوحة الإدارة...', 'ok');
-  setTimeout(() => { window.location.href = j.redirect || '/'; }, 900);
+  setTimeout(() => { window.location.href = j.redirect || '/dashboard'; }, 900);
 }
 
 function copyText(elId, btn){

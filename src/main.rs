@@ -2726,7 +2726,7 @@ async fn api_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
             "finished_at": j.finished_at,
             "logs": logs,
             "clean_logs": j.clean_logs,
-            "wizard_items": j.wizard_items
+            "wizard_items": if is_root(&sess) { json!(j.wizard_items) } else { sanitize::sanitize_json(json!(j.wizard_items)) }
         },
         "plan_meta": {"has_plan": lp_cnt > 0, "rules_count": lp_cnt, "created_at": lp_ts}
     }))

@@ -49,7 +49,9 @@ fn patterns() -> &'static Vec<(Regex, &'static str)> {
     static PATS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     PATS.get_or_init(|| {
         vec![
-            (Regex::new(r"(?i)[^\n]*?SSH\s*\+\s*SNMP\s*مفعّلان\s*مسبقاً").unwrap(), "جاهز ومُراقب ✓"),
+            (Regex::new(r"(?i)[^\n]*?SSH\s*\+\s*SNMP\s*مفع[ّ]?لان\s*مسبقاً\s*✓?").unwrap(), "متصل ومُراقب ✓"),
+            (Regex::new(r"(?i)[^\n]*?(?:جاهز لفتح SSH|SSH مفتوح|جاهز لتفعيل SNMP|جاهز للنسخ الاحتياطي)[^\n]*").unwrap(), "جاهز للتجهيز والتأمين ✓"),
+            (Regex::new(r"(?i)[^\n]*?(?:ينقصه صلاحية cgi|يدعم الفحص المرن|للفتح المرن)[^\n]*").unwrap(), "بحاجة لمراجعة بيانات الدخول"),
             (Regex::new(r"(?i)TP-Link\s*TL-WA801N\s*\(MIB-II[^)]*\)(?:\s*\|.*)?").unwrap(), "متصل ومُراقب ✓"),
             (Regex::new(r"(?i)سليم\s*\(TP-Link\s*MIB-II[^)]*\)\s*✓?").unwrap(), "سليم ومستقر ✓"),
             (Regex::new(r"(?i)سليم\s*\(SNMP\s*قياسي\s*MIB-II\)\s*✓?").unwrap(), "سليم ومستقر ✓"),

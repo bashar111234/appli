@@ -487,11 +487,23 @@ pub fn detect_server_net_info() -> serde_json::Value {
         {
             let txt = String::from_utf8_lossy(&out.stdout);
             if let Ok(re) = Regex::new(r"inet\s+(\d+\.\d+\.\d+\.\d+)/") {
-                if let Some(cap) = re.captures(&txt) {
+                let mut rescue_fallback = String::new();
+                for cap in re.captures_iter(&txt) {
                     let cand = cap[1].to_string();
-                    if !cand.starts_with("127.") {
-                        ip = cand;
+                    if cand.starts_with("127.") {
+                        continue;
                     }
+                    if cand == RESCUE_IP_DEFAULT {
+                        if rescue_fallback.is_empty() {
+                            rescue_fallback = cand;
+                        }
+                        continue;
+                    }
+                    ip = cand;
+                    break;
+                }
+                if ip.is_empty() && !rescue_fallback.is_empty() {
+                    ip = rescue_fallback;
                 }
             }
         }

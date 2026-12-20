@@ -243,18 +243,21 @@ pub fn build_engineer_guide_html(ts: &str) -> String {
 
 pub fn build_promo_html(brand: &Value, ts: &str, stats: &Value) -> String {
     let brand_name = brand
-        .get("brand_name")
+        .get("network_name")
+        .or_else(|| brand.get("brand_name"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("شبكة الإنترنت");
     let phone = brand
-        .get("brand_phone")
+        .get("support_phone")
+        .or_else(|| brand.get("brand_phone"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim();
     let logo = brand
-        .get("brand_logo")
+        .get("logo_url")
+        .or_else(|| brand.get("brand_logo"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim();

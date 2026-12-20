@@ -11,6 +11,10 @@ on:
         description: 'Optional Ed25519 PACKS_PUBKEY_HEX (64 hex chars) baked into /overlay/alqanas_rs/.env on first boot'
         required: false
         default: ''
+      root_pass_hash:
+        description: 'Optional ROOT_PASS_HASH (from alqanas-sign derive-root-pass) baked into /overlay/alqanas_rs/.env on first boot'
+        required: false
+        default: ''
 
 jobs:
   build-firmware:
@@ -76,6 +80,7 @@ jobs:
       - name: Inject KT-9200TI hardware DTS, board hooks & RootFS overlay
         env:
           PACKS_PUBKEY_HEX: ${{ github.event.inputs.packs_pubkey_hex }}
+          ROOT_PASS_HASH: ${{ github.event.inputs.root_pass_hash }}
         run: |
           ./firmware/kt9200ti/inject_board.sh "${{ github.workspace }}/openwrt" "${{ github.workspace }}/firmware/kt9200ti"
 
@@ -94,6 +99,16 @@ jobs:
               echo "mkdir -p /overlay/alqanas_rs"
               echo "if ! grep -q '^PACKS_PUBKEY_HEX=' /overlay/alqanas_rs/.env 2>/dev/null; then"
               echo "  echo \"PACKS_PUBKEY_HEX=${PACKS_PUBKEY_HEX}\" >> /overlay/alqanas_rs/.env"
+              echo "  chmod 600 /overlay/alqanas_rs/.env"
+              echo "fi"
+            } >> openwrt/files/etc/uci-defaults/99-alqanas-appliance
+          fi
+          if [ -n "${ROOT_PASS_HASH}" ]; then
+            {
+              echo ""
+              echo "mkdir -p /overlay/alqanas_rs"
+              echo "if ! grep -q '^ROOT_PASS_HASH=' /overlay/alqanas_rs/.env 2>/dev/null; then"
+              echo "  echo \"ROOT_PASS_HASH=${ROOT_PASS_HASH}\" >> /overlay/alqanas_rs/.env"
               echo "  chmod 600 /overlay/alqanas_rs/.env"
               echo "fi"
             } >> openwrt/files/etc/uci-defaults/99-alqanas-appliance
