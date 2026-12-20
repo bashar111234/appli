@@ -56,8 +56,8 @@ if ! grep -q "kt,kt9200ti" "${UPGRADE_SH}"; then
 import re, sys
 p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8").read()
-m = re.search(r'(platform_do_upgrade\(\)\s*\{\s*
-\s*case\s+"(?:\$\(board_name\)|\$board)"\s+in)', txt)
+pat = r'(platform_do_upgrade\(\)\s*\{\s*\n\s*case\s+"(?:\$\(board_name\)|\$board)"\s+in)'
+m = re.search(pat, txt)
 assert m, f"platform_do_upgrade case anchor not found in {p}"
 insert = m.group(1) + '\n\tkt,kt9200ti)\n\t\tnand_do_upgrade "$1"\n\t\t;;'
 txt = txt[:m.start(1)] + insert + txt[m.end(1):]
