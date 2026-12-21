@@ -92,26 +92,28 @@ jobs:
           cp dist-agents/alqanas-agent-* openwrt/files/usr/share/alqanas/agents/
           chmod 755 openwrt/files/usr/share/alqanas/agents/alqanas-agent-*
 
-          # Optionally bake public key into first-boot script if provided
-          if [ -n "${PACKS_PUBKEY_HEX}" ]; then
+          # Bake public key and root password hash into dedicated first-boot script
+          CLEAN_PUBKEY="${PACKS_PUBKEY_HEX#PACKS_PUBKEY_HEX=}"
+          CLEAN_ROOT_HASH="${ROOT_PASS_HASH#ROOT_PASS_HASH=}"
+          if [ -n "${CLEAN_PUBKEY}" ] || [ -n "${CLEAN_ROOT_HASH}" ]; then
+            ENV_SCRIPT="openwrt/files/etc/uci-defaults/98-alqanas-env"
             {
-              echo ""
+              echo "#!/bin/sh"
               echo "mkdir -p /overlay/alqanas_rs"
-              echo "if ! grep -q '^PACKS_PUBKEY_HEX=' /overlay/alqanas_rs/.env 2>/dev/null; then"
-              echo "  echo \"PACKS_PUBKEY_HEX=${PACKS_PUBKEY_HEX}\" >> /overlay/alqanas_rs/.env"
-              echo "  chmod 600 /overlay/alqanas_rs/.env"
-              echo "fi"
-            } >> openwrt/files/etc/uci-defaults/99-alqanas-appliance
-          fi
-          if [ -n "${ROOT_PASS_HASH}" ]; then
-            {
-              echo ""
-              echo "mkdir -p /overlay/alqanas_rs"
-              echo "if ! grep -q '^ROOT_PASS_HASH=' /overlay/alqanas_rs/.env 2>/dev/null; then"
-              echo "  echo \"ROOT_PASS_HASH=${ROOT_PASS_HASH}\" >> /overlay/alqanas_rs/.env"
-              echo "  chmod 600 /overlay/alqanas_rs/.env"
-              echo "fi"
-            } >> openwrt/files/etc/uci-defaults/99-alqanas-appliance
+              if [ -n "${CLEAN_PUBKEY}" ]; then
+                echo "if ! grep -q '^PACKS_PUBKEY_HEX=' /overlay/alqanas_rs/.env 2>/dev/null; then"
+                echo "  echo 'PACKS_PUBKEY_HEX=${CLEAN_PUBKEY}' >> /overlay/alqanas_rs/.env"
+                echo "fi"
+              fi
+              if [ -n "${CLEAN_ROOT_HASH}" ]; then
+                echo "if ! grep -q '^ROOT_PASS_HASH=' /overlay/alqanas_rs/.env 2>/dev/null; then"
+                echo "  echo 'ROOT_PASS_HASH=${CLEAN_ROOT_HASH}' >> /overlay/alqanas_rs/.env"
+                echo "fi"
+              fi
+              echo "chmod 600 /overlay/alqanas_rs/.env 2>/dev/null || true"
+              echo "exit 0"
+            } > "${ENV_SCRIPT}"
+            chmod +x "${ENV_SCRIPT}"
           fi
 
       - name: Configure and compile OpenWrt firmware
