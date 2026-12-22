@@ -4099,11 +4099,13 @@ async fn api_root_ssh_toggle(State(state): State<Arc<AppState>>, headers: Header
     if want_on {
         let _ = Command::new("/etc/init.d/dropbear").arg("enable").status();
         let _ = Command::new("/etc/init.d/dropbear").arg("start").status();
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     } else {
         let _ = Command::new("/etc/init.d/dropbear").arg("disable").status();
         let _ = Command::new("/etc/init.d/dropbear").arg("stop").status();
-        // Immediately terminate any active embedded Web Terminal sessions
+        let _ = Command::new("killall").arg("dropbear").status();
         let _ = state.ssh_kill_tx.send(());
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     }
     let mut after = read_dropbear_status();
     let web_allowed = is_root_ssh_allowed(&state).is_ok();

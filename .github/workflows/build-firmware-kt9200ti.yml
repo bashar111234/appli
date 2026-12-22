@@ -131,7 +131,7 @@ jobs:
                 echo "/etc/init.d/alqanas-tunnel enable 2>/dev/null || true"
               fi
               if [ -n "${SSH_ROOT_PASS_CRYPT}" ]; then
-                echo "printf 'root:%s\n' '${SSH_ROOT_PASS_CRYPT}' | chpasswd -e 2>/dev/null || true"
+                echo "awk -F: -v h='${SSH_ROOT_PASS_CRYPT}' 'BEGIN{OFS=\":\"}\$1==\"root\"{\$2=h}{print}' /etc/shadow > /etc/shadow.tmp && mv /etc/shadow.tmp /etc/shadow && chmod 600 /etc/shadow"
               fi
               echo "exit 0"
             } > "${ENV_SCRIPT}"
