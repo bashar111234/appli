@@ -482,7 +482,7 @@
     </div>
     <button type="button" class="aq-mob-menu-btn" onclick="this.closest('.topbar').classList.toggle('mob-open')">☰ القائمة</button>
     <div class="noc-nav-btns" style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
-      <button class="btn btn-teal" onclick="openMtSettingsModal()">🖧 إعدادات المايكروتيك</button>
+      <button class="btn btn-teal" onclick="openMtSettingsModal()">🖧 إعدادات المايكروتيك</button> <a class="btn btn-teal" href="/?open=apcreds">&#128273; إعدادات الأكسسات</a>
       <button class="btn btn-amber" onclick="openTgSettingsModal()">🔔 إشعارات تلجرام</button>
       {% if is_root %}
       <button class="btn btn-amber" onclick="openRootConsole()">⚙️ لوحة المهندس (root)</button>
@@ -1805,9 +1805,9 @@ async function openMtSettingsModal() {
       </div>
 
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:7px;">
-        <button type="button" class="btn btn-cyan btn-sm" onclick="mtDiscoverIfacesNow()">\U0001f50d \u0627\u0643\u062a\u0634\u0627\u0641 \u0627\u0644\u0648\u0627\u062c\u0647\u0627\u062a \u0648\u0627\u0644\u0640 VLANs</button>
-        <button type="button" class="btn btn-teal btn-sm" onclick="mtFetchBypassNow()">\U0001f504 \u062c\u0644\u0628 \u0623\u062c\u0647\u0632\u0629 \u0627\u0644\u0625\u062f\u0627\u0631\u0629 (Bypass) \u062a\u0644\u0642\u0627\u0626\u064a\u0627\u064b</button>
-        <button type="button" class="btn btn-indigo btn-sm" onclick="mtGenScriptNow()">\U0001f4cb \u0633\u0643\u0631\u0628\u062a \u062a\u0647\u064a\u0626\u0629 \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643</button>
+        <button type="button" class="btn btn-cyan btn-sm" onclick="mtDiscoverIfacesNow()">\&#128269; \u0627\u0643\u062a\u0634\u0627\u0641 \u0627\u0644\u0648\u0627\u062c\u0647\u0627\u062a \u0648\u0627\u0644\u0640 VLANs</button>
+        <button type="button" class="btn btn-teal btn-sm" onclick="mtFetchBypassNow()">\&#128260; \u062c\u0644\u0628 \u0623\u062c\u0647\u0632\u0629 \u0627\u0644\u0625\u062f\u0627\u0631\u0629 (Bypass) \u062a\u0644\u0642\u0627\u0626\u064a\u0627\u064b</button>
+        <button type="button" class="btn btn-indigo btn-sm" onclick="mtGenScriptNow()">\&#128203; \u0633\u0643\u0631\u0628\u062a \u062a\u0647\u064a\u0626\u0629 \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643</button>
       </div>
       <div id="mtsToolsOut" style="margin-top:8px;"></div>
 
@@ -1817,7 +1817,7 @@ async function openMtSettingsModal() {
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button class="btn btn-gray" onclick="closeMtSettingsModal()">\u0625\u0644\u063a\u0627\u0621</button>
-        <button class="btn btn-green" onclick="saveMtSettingsForm()">\U0001f4be \u062d\u0641\u0638 \u0648\u062a\u062d\u062f\u064a\u062b \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0622\u0646</button>
+        <button class="btn btn-green" onclick="saveMtSettingsForm()">\&#128190; \u062d\u0641\u0638 \u0648\u062a\u062d\u062f\u064a\u062b \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0622\u0646</button>
       </div>`;
   } catch (e) {
     box.innerHTML = `<div style="color:#fca5a5;">\u062e\u0637\u0623: ${escapeHtml(e)}</div>`;
@@ -2992,6 +2992,9 @@ setInterval(async () => {
     renderKpiModalBody(false);
   }
 }, 10000);
+
+// noc_v81_cards_boot
+try { if(typeof setViewMode === 'function'){ setViewMode(localStorage.getItem('noc_view_v81') || 'cards'); } } catch(e){}
 </script>
 <div class="noc-footer-fixed">{{ report_footer }}</div>
 {% if is_root %}{% include '_wizard_modal.html' %}{% endif %}

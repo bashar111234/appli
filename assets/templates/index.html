@@ -432,8 +432,8 @@ tbody tr:hover td{background:var(--row-hover)}
         </div>
         <div id="vcStateBadge" style="font-size:12px;color:var(--muted);margin-bottom:10px">اضغط تحديث لعرض الحالة...</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:10px">
-          <div><label class="fld">اسم الجهاز / المهندس (يظهر في إشعاراتك)</label><input id="vcBoxLabel" class="inp" type="text" placeholder="Box-Eng-01"></div>
-          <div><label class="fld">سبب التجميد (اختياري)</label><input id="vcFreezeReason" class="inp" type="text" placeholder="مراجعة الاشتراك أو الدعم"></div>
+          <div><label class="fld">اسم الجهاز / المهندس (يظهر في إشعاراتك)</label><input id="vcBoxLabel" class="inp" type="text" autocomplete="off" placeholder="Box-Eng-01"></div>
+          <div><label class="fld">سبب التجميد (اختياري)</label><input id="vcFreezeReason" class="inp" type="text" autocomplete="off" placeholder="مراجعة الاشتراك أو الدعم"></div>
         </div>
         <div class="stub-grid" style="margin-bottom:10px">
           <button class="btn btn-danger btn-sm" type="button" onclick="toggleVendorFreeze(true)">&#10052;&#65039; تجميد الجهاز فوراً</button>
@@ -450,8 +450,8 @@ tbody tr:hover td{background:var(--row-hover)}
             <input type="checkbox" id="vcTgEnabled"> <span>&#128276; تفعيل إشعارات تلجرام المالك (مستقل عن بوت العميل)</span>
           </label>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-            <div><label class="fld">Bot Token (اتركه فارغاً للإبقاء على المحفوظ)</label><input id="vcTgToken" class="inp mono" type="password" placeholder="123456:ABC..."></div>
-            <div><label class="fld">Chat ID</label><input id="vcTgChat" class="inp mono" type="text" placeholder="123456789"></div>
+            <div><label class="fld">Bot Token (اتركه فارغاً للإبقاء على المحفوظ)</label><input id="vcTgToken" class="inp mono" type="password" autocomplete="new-password" placeholder="123456:ABC..."></div>
+            <div><label class="fld">Chat ID</label><input id="vcTgChat" class="inp mono" type="text" autocomplete="off" placeholder="123456789"></div>
           </div>
           <div class="stub-grid">
             <button class="btn btn-primary btn-sm" type="button" onclick="saveVendorControl(false)">&#128190; حفظ إعدادات المالك</button>
@@ -1686,8 +1686,7 @@ async function loadVendorControl(){
     const lg = document.getElementById('vcRecentLog');
     if(lg && Array.isArray(v.recent_log) && v.recent_log.length){
       lg.style.display = 'block';
-      lg.textContent = v.recent_log.slice(-12).reverse().map(x => `[${x.ts}] ${x.event}`).join('
-');
+      lg.textContent = v.recent_log.slice(-12).reverse().map(x => `[${x.ts}] ${x.event}`).join('\n');
     }
   } catch(e){}
 }
@@ -1730,6 +1729,8 @@ async function saveVendorControl(sendTest){
 }
 if(document.getElementById('vendorCtrlBox')){ setTimeout(loadVendorControl, 600); }
 
+
+try { if(location.search.includes('open=apcreds') && typeof openApCredsModal === 'function'){ setTimeout(openApCredsModal, 350); } } catch(e){}
 </script>
 
 <footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>
