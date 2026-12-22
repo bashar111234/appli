@@ -1651,7 +1651,7 @@ async function saveApCredsModal(){
 async function confirmEngineerReset(){
   if(!confirm('تصفير بيانات الشبكة الحالية للانتقال لشبكة جديدة؟\n\nسيتم مسح الأجهزة المكتشفة وإعدادات المايكروتيك وكلمات مرور أجهزة البث فقط (بدون المساس بالترخيص أو النظام).')) return;
   try {
-    const r = await fetch('/api/network/reset', {method:'POST', headers:{'X-CSRF-Token': CSRF}});
+    const r = await fetch('/api/network/reset', {method:'POST', headers:{'X-CSRF-Token': CSRF_TOKEN}});
     const j = await r.json();
     toast(j.ok ? (j.message || 'تم التصفير ✓') : (j.error || 'تعذر التصفير'));
     if(j.ok) setTimeout(() => location.reload(), 900);
@@ -1696,7 +1696,7 @@ async function toggleVendorFreeze(freeze){
   if(freeze && !confirm('تأكيد تجميد الجهاز فوراً؟ سينقفل حساب admin ويظل root مفتوحاً لك.')) return;
   const r = await fetch('/api/root/vendor_control', {
     method:'POST',
-    headers:{'Content-Type':'application/json','X-CSRF-Token': CSRF},
+    headers:{'Content-Type':'application/json','X-CSRF-Token': CSRF_TOKEN},
     body: JSON.stringify({frozen: freeze, freeze_reason: reason})
   });
   const j = await r.json();
@@ -1717,7 +1717,7 @@ async function saveVendorControl(sendTest){
   };
   const r = await fetch('/api/root/vendor_control', {
     method:'POST',
-    headers:{'Content-Type':'application/json','X-CSRF-Token': CSRF},
+    headers:{'Content-Type':'application/json','X-CSRF-Token': CSRF_TOKEN},
     body: JSON.stringify(payload)
   });
   const j = await r.json();

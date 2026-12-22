@@ -1843,6 +1843,7 @@ async function mtDiscoverIfacesNow(){
     const r = await fetch('/api/setup/mikrotik/verify_and_locate', {
       method:'POST', headers: mtCsrfHeaders(),
       body: JSON.stringify({
+        ip: document.getElementById('mtsDistIp').value.trim(),
         dist_ip: document.getElementById('mtsDistIp').value.trim(),
         snmp_community: document.getElementById('mtsComm').value.trim() || 'public',
         api_port: Number(document.getElementById('mtsPort').value)||8728,
@@ -1866,6 +1867,7 @@ async function mtFetchBypassNow(){
     const r = await fetch('/api/mikrotik/live_bypass', {
       method:'POST', headers: mtCsrfHeaders(),
       body: JSON.stringify({
+        ip: document.getElementById('mtsDistIp').value.trim(),
         dist_ip: document.getElementById('mtsDistIp').value.trim(),
         api_port: Number(document.getElementById('mtsPort').value)||8728,
         api_user: document.getElementById('mtsUser').value.trim(),
@@ -2994,7 +2996,7 @@ setInterval(async () => {
 }, 10000);
 
 // noc_v81_cards_boot
-try { if(typeof setViewMode === 'function'){ setViewMode(localStorage.getItem('noc_view_v81') || 'cards'); } } catch(e){}
+try { if(typeof setNocView === 'function'){ setNocView(localStorage.getItem('noc_view_v81') || 'cards'); } } catch(e){}
 </script>
 <div class="noc-footer-fixed">{{ report_footer }}</div>
 {% if is_root %}{% include '_wizard_modal.html' %}{% endif %}
