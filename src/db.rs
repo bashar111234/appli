@@ -655,12 +655,10 @@ impl Db {
         let raw = self.get_setting("ap_credentials_enc", "");
         if let Ok(mut list) = serde_json::from_str::<Vec<CredGroup>>(&raw) {
             for g in &mut list {
-                if decrypt {
-                    g.passwords = g.passwords.iter().map(|p| decrypt_secret(&self.enc_key, p)).filter(|p| !p.is_empty()).collect();
-                } else {
-                    g.passwords = g.passwords.iter().map(|_| "••••••••".to_string()).collect();
-                }
+                let valid: Vec<String> = g.passwords.iter().map(|p| decrypt_secret(&self.enc_key, p)).filter(|p| !p.is_empty()).collect();
+                g.passwords = if decrypt { valid } else { valid.iter().map(|_| "••••••••".to_string()).collect() };
             }
+            list.retain(|g| !g.passwords.is_empty());
             return list;
         }
         Vec::new()
@@ -1946,6 +1944,101 @@ impl Db {
              DELETE FROM mikrotik_wan_events;",
         );
     }
+
+    pub fn bump_vendor_counter(&self, key: &str, delta: i64) -> i64 {
+        let cur = self.get_setting(key, "0").parse::<i64>().unwrap_or(0);
+        let next = cur.saturating_add(delta);
+        self.set_setting(key, &next.to_string());
+        next
+    }
+
+    pub fn append_vendor_log(&self, event: &str) {
+        let raw = self.get_setting("vendor_audit_log", "[]");
+        let mut arr: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
+        arr.push(serde_json::json!({
+            "ts": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            "event": event
+        }));
+        if arr.len() > 40 {
+            let drain_n = arr.len() - 40;
+            arr.drain(0..drain_n);
+        }
+        if let Ok(j) = serde_json::to_string(&arr) {
+            self.set_setting("vendor_audit_log", &j);
+        }
+    }
+
+    pub fn reset_network_for_engineer(&self) -> serde_json::Value {
+        let prev_devices: i64 = {
+            let conn = self.conn.lock().unwrap();
+            let cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+                .unwrap_or(0);
+            let _ = conn.execute_batch(
+                "DELETE FROM devices;
+                 DELETE FROM raw_snmp_samples;
+                 DELETE FROM snmp_rollups;
+                 DELETE FROM snmp_state;
+                 DELETE FROM snmp_samples;
+                 DELETE FROM snmp_events;
+                 DELETE FROM mikrotik_rollups;
+                 DELETE FROM mikrotik_samples;
+                 DELETE FROM mikrotik_wan_samples;
+                 DELETE FROM mikrotik_admin_samples;
+                 DELETE FROM mikrotik_wan_events;
+                 DELETE FROM reports;
+                 DELETE FROM remediations;
+                 DELETE FROM device_backups;
+                 DELETE FROM temp_ssh_sessions;",
+            );
+            cnt
+        };
+        let net_cnt = self.bump_vendor_counter("vendor_networks_count", 1);
+        let dev_tot = self.bump_vendor_counter("vendor_total_devices_seen", prev_devices);
+        let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        self.set_setting("vendor_last_reset_at", &now);
+        self.set_setting("mikrotik_settings", "{}");
+        self.set_setting("ap_credentials_enc", "[]");
+        self.set_setting("scan_subnets", "");
+        self.append_vendor_log(&format!("reset_network: prev_devices={}, total_networks={}", prev_devices, net_cnt));
+        serde_json::json!({
+            "prev_devices": prev_devices,
+            "networks_count": net_cnt,
+            "devices_seen": dev_tot,
+            "last_reset_at": now
+        })
+    }
+
+    pub fn get_vendor_telemetry(&self) -> serde_json::Value {
+        let tok = self.get_setting("vendor_tg_token", "");
+        let masked = if tok.len() > 10 {
+            format!("{}...{}", &tok[..5], &tok[tok.len()-4..])
+        } else if !tok.is_empty() {
+            "***".to_string()
+        } else {
+            String::new()
+        };
+        let log_raw = self.get_setting("vendor_audit_log", "[]");
+        let recent_log: Vec<serde_json::Value> = serde_json::from_str(&log_raw).unwrap_or_default();
+        serde_json::json!({
+            "box_label": self.get_setting("vendor_box_label", ""),
+            "frozen": self.get_setting("device_frozen", "0") == "1",
+            "freeze_reason": self.get_setting("device_freeze_reason", ""),
+            "tunnel_only": self.get_setting("tunnel_only", "0") == "1",
+            "hw_buttons_disabled": self.get_setting("hw_buttons_disabled", "0") == "1",
+            "tg_enabled": self.get_setting("vendor_tg_enabled", "0") == "1",
+            "tg_chat_id": self.get_setting("vendor_tg_chat_id", ""),
+            "tg_token_set": !tok.is_empty(),
+            "tg_token_masked": masked,
+            "networks_count": self.get_setting("vendor_networks_count", "0").parse::<i64>().unwrap_or(0),
+            "scans_count": self.get_setting("vendor_scans_count", "0").parse::<i64>().unwrap_or(0),
+            "devices_seen": self.get_setting("vendor_total_devices_seen", "0").parse::<i64>().unwrap_or(0),
+            "failed_root_logins": self.get_setting("vendor_failed_root_logins", "0").parse::<i64>().unwrap_or(0),
+            "last_reset_at": self.get_setting("vendor_last_reset_at", ""),
+            "recent_log": recent_log
+        })
+    }
+
 
     pub fn migrate_to_usb(&self, usb_mount: &str) -> Result<String, String> {
         let target_dir = Path::new(usb_mount).join("alqanas_data");

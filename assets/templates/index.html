@@ -211,9 +211,11 @@ tbody tr:hover td{background:var(--row-hover)}
         </div>
       </div>
     </div>
+    <button type="button" class="aq-mob-menu-btn" onclick="this.closest('.topbar').classList.toggle('mob-open')">☰ القائمة</button>
     <nav class="nav-btns">
       <a class="btn btn-emerald" href="/noc">المراقبة الحية</a>
       <a class="btn btn-teal" href="/noc?open=mt">إعدادات المايكروتيك</a>
+      <button class="btn btn-cyan" type="button" onclick="openApCredsModal()">🔑 إعدادات الأكسسات وكلمات المرور</button> <button class="btn btn-warn" type="button" onclick="confirmEngineerReset()">&#129529; تصفير الشبكة</button>
       <button class="btn btn-cyan" type="button" onclick="openMonitorSettings()">إعدادات المراقبة</button>
       <button class="btn btn-amber" type="button" onclick="openTgSettingsModal()">🔔 إشعارات تلجرام</button>
       <a class="btn btn-indigo" href="/manual/preview" target="_blank">دليل الاستخدام</a>
@@ -222,7 +224,6 @@ tbody tr:hover td{background:var(--row-hover)}
       {% if is_root %}
       <a class="btn btn-amber" href="/manual/engineer/preview" target="_blank">دليل المهندس</a>
       {% endif %}
-      <a class="btn btn-teal" href="/setup">معالج الإعداد</a>
       <button type="button" class="aq-theme-btn" data-theme-toggle>
         <span class="aq-theme-icon-slot" aria-hidden="true">
           <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -418,6 +419,48 @@ tbody tr:hover td{background:var(--row-hover)}
           <button class="btn btn-danger btn-sm" type="button" onclick="rootSecAction('/api/root/security/factory_reset', 'تأكيد إعادة ضبط المصنع وفك ربط العتاد والشبكة وتصفير الإعداد؟')">♻️ إعادة ضبط المصنع</button>
         </div>
       </div>
+      <div class="sub-box" id="vendorCtrlBox" style="margin-bottom:12px;border-right:4px solid #38bdf8">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <div style="font-weight:700">&#127899; تحكم المالك (التجميد، الرابط السحابي، العدادات، وإشعارات المالك)</div>
+          <button class="btn btn-sm" type="button" onclick="loadVendorControl()">&#128260; تحديث</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px">
+          <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center"><div style="font-size:11px;color:var(--muted)">الشبكات المفحوصة</div><div id="vcNets" style="font-size:18px;font-weight:800;color:#38bdf8">0</div></div>
+          <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center"><div style="font-size:11px;color:var(--muted)">إجمالي الفحوصات</div><div id="vcScans" style="font-size:18px;font-weight:800;color:#34d399">0</div></div>
+          <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center"><div style="font-size:11px;color:var(--muted)">الأجهزة المفحوصة</div><div id="vcDevs" style="font-size:18px;font-weight:800;color:#a78bfa">0</div></div>
+          <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center"><div style="font-size:11px;color:var(--muted)">محاولات root فاشلة</div><div id="vcFails" style="font-size:18px;font-weight:800;color:#f87171">0</div></div>
+        </div>
+        <div id="vcStateBadge" style="font-size:12px;color:var(--muted);margin-bottom:10px">اضغط تحديث لعرض الحالة...</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:10px">
+          <div><label class="fld">اسم الجهاز / المهندس (يظهر في إشعاراتك)</label><input id="vcBoxLabel" class="inp" type="text" placeholder="Box-Eng-01"></div>
+          <div><label class="fld">سبب التجميد (اختياري)</label><input id="vcFreezeReason" class="inp" type="text" placeholder="مراجعة الاشتراك أو الدعم"></div>
+        </div>
+        <div class="stub-grid" style="margin-bottom:10px">
+          <button class="btn btn-danger btn-sm" type="button" onclick="toggleVendorFreeze(true)">&#10052;&#65039; تجميد الجهاز فوراً</button>
+          <button class="btn btn-emerald btn-sm" type="button" onclick="toggleVendorFreeze(false)">&#9989; فك التجميد</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer">
+          <input type="checkbox" id="vcTunnelOnly"> <span>&#127760; قفل الدخول المحلي (الدخول عبر الرابط السحابي فقط)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer">
+          <input type="checkbox" id="vcHwBtns"> <span>&#128280; تعطيل الأزرار الفيزيائية للجهاز (Reset / WPS) أثناء التشغيل</span>
+        </label>
+        <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:8px;cursor:pointer">
+            <input type="checkbox" id="vcTgEnabled"> <span>&#128276; تفعيل إشعارات تلجرام المالك (مستقل عن بوت العميل)</span>
+          </label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
+            <div><label class="fld">Bot Token (اتركه فارغاً للإبقاء على المحفوظ)</label><input id="vcTgToken" class="inp mono" type="password" placeholder="123456:ABC..."></div>
+            <div><label class="fld">Chat ID</label><input id="vcTgChat" class="inp mono" type="text" placeholder="123456789"></div>
+          </div>
+          <div class="stub-grid">
+            <button class="btn btn-primary btn-sm" type="button" onclick="saveVendorControl(false)">&#128190; حفظ إعدادات المالك</button>
+            <button class="btn btn-emerald btn-sm" type="button" onclick="saveVendorControl(true)">&#128232; حفظ وإرسال رسالة تجربة</button>
+          </div>
+        </div>
+        <pre id="vcRecentLog" dir="ltr" style="margin:10px 0 0;background:rgba(2,6,23,.7);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:110px;overflow:auto;font-size:11px;color:#94a3b8;display:none"></pre>
+      </div>
+
       <div class="stub-grid">
         <a class="btn" href="/manual/engineer/preview" target="_blank">دليل المهندس التفصيلي (HTML)</a>
         <a class="btn" href="/manual/engineer/pdf" target="_blank">تنزيل دليل المهندس (PDF)</a>
@@ -739,10 +782,19 @@ async function loadDevices(){
   document.getElementById('stage3Wrap').style.display = DEVICES.length ? 'inline-flex' : 'none';
 }
 
+function isDevWarn(d){
+  const v = String(d.health || d.status || '').toLowerCase();
+  return ['warn','warning','crit','critical','auth_failed','error','offline'].includes(v) || d.status === 'auth_failed';
+}
+function isDevOk(d){
+  if(isDevWarn(d)) return false;
+  const v = String(d.health || d.status || '').toLowerCase();
+  return ['ok','healthy','provisioned','other_device'].includes(v);
+}
 function updateKpis(){
   const total = DEVICES.length;
-  const ok = DEVICES.filter(d => d.health === 'ok' || d.health === 'healthy' || d.status === 'other_device').length;
-  const warn = DEVICES.filter(d => ['warn','warning','crit','critical','auth_failed'].includes(d.health) || d.status === 'auth_failed').length;
+  const ok = DEVICES.filter(isDevOk).length;
+  const warn = DEVICES.filter(isDevWarn).length;
   const mon = DEVICES.filter(d => !!d.has_snmpd).length;
   document.getElementById('kpiTotal').textContent = total;
   document.getElementById('kpiOk').textContent = ok;
@@ -1142,10 +1194,10 @@ function openKpiListModal(kind){
   let label = 'إجمالي الأجهزة المكتشفة';
   if(kind === 'ok'){
     label = 'الأجهزة السليمة';
-    list = list.filter(d => d.health === 'ok' || d.health === 'healthy');
+    list = list.filter(isDevOk);
   } else if(kind === 'warn'){
     label = 'الأجهزة التي تحتاج مراجعة / تنبيه';
-    list = list.filter(d => ['warn','warning','crit','critical'].includes(d.health || ''));
+    list = list.filter(isDevWarn);
   } else if(kind === 'mon'){
     label = 'الأجهزة المفعّلة فيها المراقبة';
     list = list.filter(d => !!d.has_snmpd);
@@ -1528,5 +1580,158 @@ async function closeWd(ip){
   setInterval(pollStatus, 2500);
 })();
 </script>
+
+<div id="apCredsModal" class="modal" style="display:none;position:fixed;inset:0;z-index:1100;background:rgba(2,6,23,.76);backdrop-filter:blur(6px);align-items:center;justify-content:center;padding:14px">
+  <div style="background:var(--surface,#0f172a);border:1px solid var(--border-strong,rgba(255,255,255,.16));border-radius:18px;max-width:640px;width:100%;max-height:88vh;overflow:auto;padding:18px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h3 style="margin:0;font-size:16px">🔑 إعدادات الاتصال بالأكسسات وكلمات المرور</h3>
+      <button type="button" class="btn btn-sm" onclick="document.getElementById('apCredsModal').style.display='none'">✕ إغلاق</button>
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="display:block;font-size:12.5px;margin-bottom:5px;color:var(--muted,#94a3b8)">نطاقات عناوين الأكسسات (مثال: 10.0.2.2-115 أو 10.0.2.0/24 — سطر لكل نطاق)</label>
+      <textarea id="apSubnetsInp" rows="2" class="mono" style="width:100%;padding:9px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)"></textarea>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <strong style="font-size:13px">حسابات وكلمات مرور أجهزة البث المحفوظة</strong>
+      <button type="button" class="btn btn-sm" onclick="addApCredRow('root','')">+ إضافة كلمة مرور</button>
+    </div>
+    <div id="apCredRows" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"></div>
+    <div id="apCredMsg" style="font-size:12.5px;margin-bottom:10px;color:#34d399"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-emerald" onclick="saveApCredsModal()">💾 حفظ إعدادات الأكسسات</button>
+    </div>
+  </div>
+</div>
+<script>
+function addApCredRow(user, pass){
+  const wrap = document.getElementById('apCredRows');
+  const row = document.createElement('div');
+  row.className = 'ap-cred-row';
+  row.style.cssText = 'display:grid;grid-template-columns:110px 1fr auto auto;gap:6px;align-items:center';
+  row.innerHTML = `<input class="ap-u mono" value="${(user||'root').replace(/"/g,'&quot;')}" placeholder="root" style="padding:8px;border-radius:9px;border:1px solid var(--border);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)">
+    <input class="ap-p mono" type="password" value="${(pass||'').replace(/"/g,'&quot;')}" placeholder="كلمة المرور" style="padding:8px;border-radius:9px;border:1px solid var(--border);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)">
+    <button type="button" class="btn btn-sm" onclick="const i=this.previousElementSibling;i.type=i.type==='password'?'text':'password';this.textContent=i.type==='text'?'إخفاء':'إظهار'">إظهار</button>
+    <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">✕</button>`;
+  wrap.appendChild(row);
+}
+async function openApCredsModal(){
+  const m = document.getElementById('apCredsModal');
+  const wrap = document.getElementById('apCredRows');
+  const msg = document.getElementById('apCredMsg');
+  m.style.display = 'flex'; wrap.innerHTML = ''; msg.textContent = 'جاري التحميل...';
+  try{
+    const r = await apiFetch('/api/settings/ap_credentials');
+    const j = await r.json();
+    document.getElementById('apSubnetsInp').value = j.subnets || (j.subnet ? j.subnet + '.2-115' : '');
+    let cnt = 0;
+    (j.groups || []).forEach(g => (g.passwords || []).forEach(pw => { addApCredRow(g.username, pw); cnt++; }));
+    if(!cnt) addApCredRow('root', '');
+    msg.textContent = cnt ? ('تم تحميل ' + cnt + ' كلمة مرور فعلية محفوظة') : 'لا توجد كلمات مرور صالحة حالياً — أضف كلمات المرور واضغط حفظ.';
+  }catch(e){ msg.textContent = 'خطأ: ' + e.message; }
+}
+async function saveApCredsModal(){
+  const msg = document.getElementById('apCredMsg');
+  const map = {};
+  document.querySelectorAll('#apCredRows .ap-cred-row').forEach(r => {
+    const u = (r.querySelector('.ap-u').value || 'root').trim() || 'root';
+    const p = r.querySelector('.ap-p').value.trim();
+    if(p){ if(!map[u]) map[u]=[]; if(!map[u].includes(p)) map[u].push(p); }
+  });
+  const groups = Object.entries(map).map(([username, passwords]) => ({username, passwords}));
+  const subnets = document.getElementById('apSubnetsInp').value.trim();
+  msg.textContent = 'جاري الحفظ...';
+  const r = await apiFetch('/api/settings/ap_credentials', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({groups, subnets})
+  });
+  const j = await r.json();
+  msg.textContent = j.ok ? ('✓ تم الحفظ بنجاح (' + (j.count||0) + ' كلمة مرور)') : (j.error || 'فشل الحفظ');
+}
+
+async function confirmEngineerReset(){
+  if(!confirm('تصفير بيانات الشبكة الحالية للانتقال لشبكة جديدة؟\n\nسيتم مسح الأجهزة المكتشفة وإعدادات المايكروتيك وكلمات مرور أجهزة البث فقط (بدون المساس بالترخيص أو النظام).')) return;
+  try {
+    const r = await fetch('/api/network/reset', {method:'POST', headers:{'X-CSRF-Token': CSRF}});
+    const j = await r.json();
+    toast(j.ok ? (j.message || 'تم التصفير ✓') : (j.error || 'تعذر التصفير'));
+    if(j.ok) setTimeout(() => location.reload(), 900);
+  } catch(e) { toast('تعذر الاتصال'); }
+}
+
+async function loadVendorControl(){
+  try {
+    const r = await fetch('/api/root/vendor_control');
+    const j = await r.json();
+    if(!j.ok || !j.vendor) return;
+    const v = j.vendor;
+    const setT = (id, val) => { const el = document.getElementById(id); if(el) el.textContent = val; };
+    setT('vcNets', v.networks_count ?? 0);
+    setT('vcScans', v.scans_count ?? 0);
+    setT('vcDevs', v.devices_seen ?? 0);
+    setT('vcFails', v.failed_root_logins ?? 0);
+    const bl = document.getElementById('vcBoxLabel'); if(bl) bl.value = v.box_label || '';
+    const fr = document.getElementById('vcFreezeReason'); if(fr) fr.value = v.freeze_reason || '';
+    const to = document.getElementById('vcTunnelOnly'); if(to) to.checked = !!v.tunnel_only;
+    const hb = document.getElementById('vcHwBtns'); if(hb) hb.checked = !!v.hw_buttons_disabled;
+    const te = document.getElementById('vcTgEnabled'); if(te) te.checked = !!v.tg_enabled;
+    const tc = document.getElementById('vcTgChat'); if(tc) tc.value = v.tg_chat_id || '';
+    const tt = document.getElementById('vcTgToken'); if(tt) tt.placeholder = v.tg_token_set ? ('محفوظ: ' + v.tg_token_masked) : '123456:ABC...';
+    const sb = document.getElementById('vcStateBadge');
+    if(sb){
+      const fTxt = v.frozen ? '<span class="badge b-crit">مجمّد ❄️</span>' : '<span class="badge b-ok">نشط ✓</span>';
+      const tTxt = v.tunnel_only ? '<span class="badge b-warn">الرابط السحابي فقط</span>' : '<span class="badge b-muted">محلي + سحابي</span>';
+      const lr = v.last_reset_at ? (' | آخر تصفير: ' + v.last_reset_at) : '';
+      sb.innerHTML = fTxt + ' ' + tTxt + lr;
+    }
+    const lg = document.getElementById('vcRecentLog');
+    if(lg && Array.isArray(v.recent_log) && v.recent_log.length){
+      lg.style.display = 'block';
+      lg.textContent = v.recent_log.slice(-12).reverse().map(x => `[${x.ts}] ${x.event}`).join('
+');
+    }
+  } catch(e){}
+}
+
+async function toggleVendorFreeze(freeze){
+  const reason = (document.getElementById('vcFreezeReason')?.value || '').trim();
+  if(freeze && !confirm('تأكيد تجميد الجهاز فوراً؟ سينقفل حساب admin ويظل root مفتوحاً لك.')) return;
+  const r = await fetch('/api/root/vendor_control', {
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-CSRF-Token': CSRF},
+    body: JSON.stringify({frozen: freeze, freeze_reason: reason})
+  });
+  const j = await r.json();
+  toast(j.ok ? (j.message || 'تم ✓') : (j.error || 'تعذر'));
+  loadVendorControl();
+}
+
+async function saveVendorControl(sendTest){
+  const payload = {
+    box_label: (document.getElementById('vcBoxLabel')?.value || '').trim(),
+    freeze_reason: (document.getElementById('vcFreezeReason')?.value || '').trim(),
+    tunnel_only: !!document.getElementById('vcTunnelOnly')?.checked,
+    hw_buttons_disabled: !!document.getElementById('vcHwBtns')?.checked,
+    tg_enabled: !!document.getElementById('vcTgEnabled')?.checked,
+    tg_chat_id: (document.getElementById('vcTgChat')?.value || '').trim(),
+    tg_token: (document.getElementById('vcTgToken')?.value || '').trim(),
+    send_test: !!sendTest
+  };
+  const r = await fetch('/api/root/vendor_control', {
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-CSRF-Token': CSRF},
+    body: JSON.stringify(payload)
+  });
+  const j = await r.json();
+  toast(j.ok ? (j.message || 'تم الحفظ ✓') : (j.error || 'تعذر الحفظ'));
+  if(j.ok){
+    const tt = document.getElementById('vcTgToken'); if(tt) tt.value = '';
+    loadVendorControl();
+  }
+}
+if(document.getElementById('vendorCtrlBox')){ setTimeout(loadVendorControl, 600); }
+
+</script>
+
+<footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>
 </body>
 </html>

@@ -15,7 +15,7 @@ use std::str::FromStr;
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub const APP_VERSION: &str = "8.0.0";
+pub const APP_VERSION: &str = "8.1.0";
 pub const FIXED_REPORT_FOOTER: &str = "نظام القناص لإدارة الشبكات - للتواصل 772432226";
 pub const RESCUE_IP_DEFAULT: &str = "192.168.99.1";
 pub const DEFAULT_MONITOR_COMMUNITY: &str = "net_mon_ro";

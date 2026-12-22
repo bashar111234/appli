@@ -709,7 +709,7 @@ pub async fn poll_single_ap(
         "غير متصل (انقطاع عن الشبكة)".to_string()
     } else if snmp_ok == 0 {
         severity = "warn";
-        "متصل Ping لكن خدمة SNMP لا ترد".to_string()
+        "متصل بالشبكة لكن خدمة المراقبة لا ترد".to_string()
     } else {
         // Ported live RF & hardware evaluation from 172.16.255.10 (snmp_monitor.py)
         if let Some(b2) = w2.3 {
@@ -818,8 +818,8 @@ pub async fn poll_single_ap(
         "eth_info": eth_info,
         "rx_bytes_total": rx_b,
         "tx_bytes_total": tx_b,
-        "w2_ch": w2.0, "w2_tx": w2.1, "w2_noise": w2.2, "w2_busy": w2.3, "w2_clients": w2.4,
-        "w5_ch": w5.0, "w5_tx": w5.1, "w5_noise": w5.2, "w5_busy": w5.3, "w5_clients": w5.4,
+        "w2_ch": w2.0, "w2_tx": w2.1, "w2_noise": w2.2, "w2_busy": w2.3.filter(|&v| (0..=100).contains(&v)), "w2_clients": w2.4,
+        "w5_ch": w5.0, "w5_tx": w5.1, "w5_noise": w5.2, "w5_busy": w5.3.filter(|&v| (0..=100).contains(&v)), "w5_clients": w5.4,
         "raw_stats": raw_stats,
         "alerts": alerts,
         "severity": severity,

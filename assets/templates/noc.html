@@ -480,13 +480,13 @@
         <small>{% if is_root %}مراقبة حية للمعالج CPU والرام RAM والفلاش واستخدام الإنترنت (Mbps) والعملاء وإشغال الترددات عبر SNMP{% else %}مراقبة حية لأداء الأجهزة واستخدام الإنترنت والعملاء وإشغال الترددات{% endif %}{% if brand and brand.support_phone %} • الدعم الفني: {{ brand.support_phone }}{% endif %}</small>
       </div>
     </div>
-    <div style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
-      <a class="btn btn-teal" href="/setup">🧭 معالج الإعداد</a>
+    <button type="button" class="aq-mob-menu-btn" onclick="this.closest('.topbar').classList.toggle('mob-open')">☰ القائمة</button>
+    <div class="noc-nav-btns" style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
       <button class="btn btn-teal" onclick="openMtSettingsModal()">🖧 إعدادات المايكروتيك</button>
       <button class="btn btn-amber" onclick="openTgSettingsModal()">🔔 إشعارات تلجرام</button>
       {% if is_root %}
       <button class="btn btn-amber" onclick="openRootConsole()">⚙️ لوحة المهندس (root)</button>
-      <button class="btn btn-cyan" onclick="openSnmpSetupModal()">🔌 إعدادات اتصال SNMP</button>
+      {% if is_root %}<button class="btn btn-cyan" onclick="openSnmpSetupModal()">🔌 إعدادات اتصال SNMP</button>{% endif %}
       {% endif %}
       <a class="btn btn-blue" href="/">⚙ لوحة الإدارة والفحص والإصلاح</a>
       <button class="btn btn-indigo" onclick="openPreviewModal('/manual/preview', '/manual/pdf', '📚 الدليل التعليمي الشامل')">📚 الدليل التعليمي</button>
@@ -1774,35 +1774,144 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
 async function openMtSettingsModal() {
   document.getElementById('mtSettingsModal').style.display = 'flex';
   const box = document.getElementById('mtSettingsBody');
-  box.innerHTML = '<div style="text-align:center; padding:20px; color:#94a3b8;">جاري تحميل إعدادات المايكروتيك...</div>';
+  box.innerHTML = '<div style="text-align:center; padding:20px; color:#94a3b8;">\u062c\u0627\u0631\u064a \u062a\u062d\u0645\u064a\u0644 \u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643...</div>';
   try {
     const r = await fetch('/api/mikrotik/settings');
     const j = await r.json();
-    if (!j.ok) { box.innerHTML = 'تعذر الجلب'; return; }
-    const s = j.settings;
+    if (!j.ok) { box.innerHTML = '\u062a\u0639\u0630\u0631 \u0627\u0644\u062c\u0644\u0628'; return; }
+    const s = j.settings || {};
     const admTxt = (s.admin_bypass_devices || []).map(a => `${a.mac} | ${a.label}`).join('\n');
+    const lbs = (Array.isArray(s.load_balancers) && s.load_balancers.length)
+      ? s.load_balancers
+      : (s.lb_ip ? [{name: 'LB-1', ip: s.lb_ip}] : []);
+    const lbRowsHtml = lbs.map(lb => mtLbRowHtml(lb.name || 'LB', lb.ip || '')).join('');
     box.innerHTML = `
-      <div class="kv-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
-        <div class="field"><label>IP راوتر التوزيع (v6)</label><input type="text" id="mtsDistIp" value="${escapeHtml(s.dist_ip)}"></div>
-        <div class="field"><label>IP راوتر الدمج (v7)</label><input type="text" id="mtsLbIp" value="${escapeHtml(s.lb_ip)}"></div>
-        <div class="field"><label>{% if is_root %}كلمة SNMP (Community){% else %}مفتاح المراقبة{% endif %}</label><input type="text" id="mtsComm" value="${escapeHtml(s.snmp_community)}"></div>
-        <div class="field"><label>منفذ API (الأخف: 8728)</label><input type="text" id="mtsPort" value="${escapeHtml(s.api_port)}"></div>
-        <div class="field"><label>مستخدم API (قراءة فقط)</label><input type="text" id="mtsUser" value="${escapeHtml(s.api_user)}"></div>
-        <div class="field"><label>كلمة مرور API (اتركه فارغاً للإبقاء على الحالية)</label><input type="text" id="mtsPass" placeholder="${s.has_api_pass ? 'محفوظة ✓' : 'أدخل كلمة المرور'}"></div>
-        <div class="field"><label>عتبة فلترة ضوضاء الفيلان الفارغ (Mbps)</label><input type="text" id="mtsNoise" value="${escapeHtml(s.vlan_noise_floor_mbps)}"></div>
-        <div class="field" style="justify-content:center;"><label style="display:flex; align-items:center; gap:6px; margin-top:14px; cursor:pointer;"><input type="checkbox" id="mtsEnabled" ${s.enabled ? 'checked' : ''}> تفعيل مراقبة المايكروتيك والدمج</label></div>
+      <div class="kv-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));">
+        <div class="field"><label>IP \u0631\u0627\u0648\u062a\u0631 \u0627\u0644\u062a\u0648\u0632\u064a\u0639 (v6)</label><input type="text" id="mtsDistIp" value="${escapeHtml(s.dist_ip || '')}"></div>
+        <div class="field"><label>\u0645\u0641\u062a\u0627\u062d \u0627\u0644\u0645\u0631\u0627\u0642\u0628\u0629 (SNMP)</label><input type="text" id="mtsComm" value="${escapeHtml(s.snmp_community || 'public')}"></div>
+        <div class="field"><label>\u0645\u0646\u0641\u0630 API (\u0627\u0644\u0623\u062e\u0641: 8728)</label><input type="text" id="mtsPort" value="${escapeHtml(s.api_port || 8728)}"></div>
+        <div class="field"><label>\u0645\u0633\u062a\u062e\u062f\u0645 API (\u0642\u0631\u0627\u0621\u0629 \u0641\u0642\u0637)</label><input type="text" id="mtsUser" value="${escapeHtml(s.api_user || '')}"></div>
+        <div class="field"><label>\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 API</label><input type="text" id="mtsPass" placeholder="${s.has_api_pass ? '\u0645\u062d\u0641\u0648\u0638\u0629 \u2713' : '\u0623\u062f\u062e\u0644 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631'}"></div>
+        <div class="field"><label>\u0639\u062a\u0628\u0629 \u0636\u0648\u0636\u0627\u0621 \u0627\u0644\u0641\u064a\u0644\u0627\u0646 (Mbps)</label><input type="text" id="mtsNoise" value="${escapeHtml(s.vlan_noise_floor_mbps ?? 0.05)}"></div>
+        <div class="field" style="justify-content:center;"><label style="display:flex;align-items:center;gap:6px;margin-top:12px;cursor:pointer;"><input type="checkbox" id="mtsEnabled" ${s.enabled ? 'checked' : ''}> \u062a\u0641\u0639\u064a\u0644 \u0645\u0631\u0627\u0642\u0628\u0629 \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643</label></div>
       </div>
+
+      <div style="margin-top:12px;padding:10px;border-radius:11px;border:1px solid #1e293b;background:rgba(15,23,42,.45);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:12.5px;">\u0631\u0627\u0648\u062a\u0631\u0627\u062a \u0627\u0644\u062f\u0645\u062c (Multi-LB)</strong>
+          <button type="button" class="btn btn-sm" onclick="document.getElementById('mtsLbList').insertAdjacentHTML('beforeend', mtLbRowHtml('LB-'+(document.querySelectorAll('.mts-lb-row').length+1), ''))">+ \u0625\u0636\u0627\u0641\u0629 \u0631\u0627\u0648\u062a\u0631 \u062f\u0645\u062c</button>
+        </div>
+        <div id="mtsLbList" style="display:flex;flex-direction:column;gap:6px;">${lbRowsHtml}</div>
+      </div>
+
+      <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:7px;">
+        <button type="button" class="btn btn-cyan btn-sm" onclick="mtDiscoverIfacesNow()">\U0001f50d \u0627\u0643\u062a\u0634\u0627\u0641 \u0627\u0644\u0648\u0627\u062c\u0647\u0627\u062a \u0648\u0627\u0644\u0640 VLANs</button>
+        <button type="button" class="btn btn-teal btn-sm" onclick="mtFetchBypassNow()">\U0001f504 \u062c\u0644\u0628 \u0623\u062c\u0647\u0632\u0629 \u0627\u0644\u0625\u062f\u0627\u0631\u0629 (Bypass) \u062a\u0644\u0642\u0627\u0626\u064a\u0627\u064b</button>
+        <button type="button" class="btn btn-indigo btn-sm" onclick="mtGenScriptNow()">\U0001f4cb \u0633\u0643\u0631\u0628\u062a \u062a\u0647\u064a\u0626\u0629 \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643</button>
+      </div>
+      <div id="mtsToolsOut" style="margin-top:8px;"></div>
+
       <div class="field" style="margin-top:10px;">
-        <label>أجهزة الإدارة (بدون حساب — سطر لكل جهاز بصيغة: MAC | الاسم):</label>
-        <textarea id="mtsAdmins" rows="7" style="background:#070d1a; border:1px solid #334155; color:#f8fafc; border-radius:8px; padding:8px; font-family:monospace; font-size:12px; direction:ltr;">${escapeHtml(admTxt)}</textarea>
+        <label>\u0623\u062c\u0647\u0632\u0629 \u0627\u0644\u0625\u062f\u0627\u0631\u0629 (\u0628\u062f\u0648\u0646 \u062d\u0633\u0627\u0628 \u2014 MAC | \u0627\u0644\u0627\u0633\u0645):</label>
+        <textarea id="mtsAdmins" rows="6" style="background:#070d1a;border:1px solid #334155;color:#f8fafc;border-radius:8px;padding:8px;font-family:monospace;font-size:12px;direction:ltr;">${escapeHtml(admTxt)}</textarea>
       </div>
-      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
-        <button class="btn btn-gray" onclick="closeMtSettingsModal()">إلغاء</button>
-        <button class="btn btn-green" onclick="saveMtSettingsForm()">💾 حفظ وتحديث القراءة الآن</button>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button class="btn btn-gray" onclick="closeMtSettingsModal()">\u0625\u0644\u063a\u0627\u0621</button>
+        <button class="btn btn-green" onclick="saveMtSettingsForm()">\U0001f4be \u062d\u0641\u0638 \u0648\u062a\u062d\u062f\u064a\u062b \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0622\u0646</button>
       </div>`;
   } catch (e) {
-    box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
+    box.innerHTML = `<div style="color:#fca5a5;">\u062e\u0637\u0623: ${escapeHtml(e)}</div>`;
   }
+}
+function mtLbRowHtml(name, ip){
+  return `<div class="mts-lb-row" style="display:grid;grid-template-columns:120px 1fr auto;gap:6px;align-items:center;">
+    <input type="text" class="mts-lb-name" value="${escapeHtml(name)}" placeholder="LB-1">
+    <input type="text" class="mts-lb-ip mono" value="${escapeHtml(ip)}" placeholder="192.168.254.1">
+    <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">\u2715</button>
+  </div>`;
+}
+function mtCsrfHeaders(){
+  const m = document.querySelector('meta[name="csrf-token"]');
+  const h = {'Content-Type':'application/json'};
+  if(m && m.content) h['X-CSRF-Token'] = m.content;
+  return h;
+}
+async function mtDiscoverIfacesNow(){
+  const out = document.getElementById('mtsToolsOut');
+  out.innerHTML = '<div style="font-size:12px;color:#38bdf8;">\u062c\u0627\u0631\u064a \u0627\u0643\u062a\u0634\u0627\u0641 \u0627\u0644\u0648\u0627\u062c\u0647\u0627\u062a \u0645\u0646 \u0631\u0627\u0648\u062a\u0631 \u0627\u0644\u062a\u0648\u0632\u064a\u0639...</div>';
+  try{
+    const r = await fetch('/api/setup/mikrotik/verify_and_locate', {
+      method:'POST', headers: mtCsrfHeaders(),
+      body: JSON.stringify({
+        dist_ip: document.getElementById('mtsDistIp').value.trim(),
+        snmp_community: document.getElementById('mtsComm').value.trim() || 'public',
+        api_port: Number(document.getElementById('mtsPort').value)||8728,
+        api_user: document.getElementById('mtsUser').value.trim(),
+        api_pass: document.getElementById('mtsPass').value
+      })
+    });
+    const j = await r.json();
+    if(!j.ok){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${escapeHtml(j.error||'\u062a\u0639\u0630\u0631 \u0627\u0644\u0627\u0643\u062a\u0634\u0627\u0641')}</div>`; return; }
+    const vlans = j.vlans || j.interfaces || [];
+    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;font-size:12px;">
+      <strong style="color:#34d399;">\u2713 \u062a\u0645 \u0627\u0644\u0627\u062a\u0635\u0627\u0644 — \u0627\u0644\u0648\u0627\u062c\u0647\u0627\u062a \u0627\u0644\u0645\u0643\u062a\u0634\u0641\u0629 (${vlans.length}):</strong>
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${vlans.slice(0,80).map(v => `<span class="badge" style="direction:ltr;font-family:monospace;">${escapeHtml(typeof v==='string'?v:(v.name||JSON.stringify(v)))}</span>`).join('')}</div>
+    </div>`;
+  }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${escapeHtml(e)}</div>`; }
+}
+async function mtFetchBypassNow(){
+  const out = document.getElementById('mtsToolsOut');
+  out.innerHTML = '<div style="font-size:12px;color:#38bdf8;">\u062c\u0627\u0631\u064a \u062c\u0644\u0628 \u0623\u062c\u0647\u0632\u0629 Bypass \u0645\u0646 \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643...</div>';
+  try{
+    const r = await fetch('/api/mikrotik/live_bypass', {
+      method:'POST', headers: mtCsrfHeaders(),
+      body: JSON.stringify({
+        dist_ip: document.getElementById('mtsDistIp').value.trim(),
+        api_port: Number(document.getElementById('mtsPort').value)||8728,
+        api_user: document.getElementById('mtsUser').value.trim(),
+        api_pass: document.getElementById('mtsPass').value
+      })
+    });
+    const j = await r.json();
+    const rows = j.devices || j.bypass || j.rows || [];
+    if(!j.ok || !rows.length){ out.innerHTML = `<div style="color:#fbbf24;font-size:12px;">${escapeHtml(j.error||'\u0644\u0627 \u062a\u0648\u062c\u062f \u0623\u062c\u0647\u0632\u0629 Bypass \u0645\u0643\u062a\u0634\u0641\u0629')}</div>`; return; }
+    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;font-size:12px;">
+      <strong style="color:#34d399;">\u0627\u0636\u063a\u0637 \u0639\u0644\u0649 \u0623\u064a \u062c\u0647\u0627\u0632 \u0644\u0625\u0636\u0627\u0641\u062a\u0647 \u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0625\u062f\u0627\u0631\u0629 (${rows.length}):</strong>
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${rows.map(d => {
+        const mac = d.mac || d['mac-address'] || '';
+        const lbl = d.label || d.comment || d.address || mac;
+        return `<button type="button" class="btn btn-sm" onclick="mtAddBypassLine('${escapeHtml(mac)}','${escapeHtml(lbl)}')">+ ${escapeHtml(lbl)} (${escapeHtml(mac)})</button>`;
+      }).join('')}</div>
+    </div>`;
+  }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${escapeHtml(e)}</div>`; }
+}
+function mtAddBypassLine(mac, lbl){
+  const ta = document.getElementById('mtsAdmins');
+  if(!mac || ta.value.toUpperCase().includes(mac.toUpperCase())) return;
+  ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + mac + ' | ' + lbl;
+}
+async function mtGenScriptNow(){
+  const out = document.getElementById('mtsToolsOut');
+  try{
+    const r = await fetch('/api/setup/mikrotik/monitoring_script', {
+      method:'POST', headers: mtCsrfHeaders(),
+      body: JSON.stringify({
+        snmp_community: document.getElementById('mtsComm').value.trim() || 'public',
+        api_user: document.getElementById('mtsUser').value.trim() || 'alqanas_ro',
+        api_pass: document.getElementById('mtsPass').value || 'Alqanas@RO123',
+        api_port: Number(document.getElementById('mtsPort').value)||8728
+      })
+    });
+    const j = await r.json();
+    const sc = j.script || j.dist_script || JSON.stringify(j, null, 2);
+    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+        <strong style="font-size:12px;color:#38bdf8;">\u0633\u0643\u0631\u0628\u062a \u062a\u0647\u064a\u0626\u0629 \u0627\u0644\u0645\u0627\u064a\u0643\u0631\u0648\u062a\u064a\u0643 (RouterOS):</strong>
+        <button type="button" class="btn btn-sm" onclick="navigator.clipboard.writeText(this.parentElement.nextElementSibling.textContent)">\u0646\u0633\u062e</button>
+      </div>
+      <pre style="margin:0;white-space:pre-wrap;direction:ltr;font-size:11px;color:#e2e8f0;max-height:130px;overflow:auto;">${escapeHtml(sc)}</pre>
+    </div>`;
+  }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${escapeHtml(e)}</div>`; }
 }
 function closeMtSettingsModal() { document.getElementById('mtSettingsModal').style.display = 'none'; }
 
@@ -1817,10 +1926,17 @@ async function saveMtSettingsForm() {
     const label = (parts[1] || mac).trim();
     if (mac) adms.push({ mac, label });
   }
+  const lbs = [];
+  document.querySelectorAll('.mts-lb-row').forEach(r => {
+    const name = (r.querySelector('.mts-lb-name').value || 'LB').trim();
+    const ip = (r.querySelector('.mts-lb-ip').value || '').trim();
+    if (ip) lbs.push({ name, ip });
+  });
   const payload = {
     enabled: document.getElementById('mtsEnabled').checked,
     dist_ip: document.getElementById('mtsDistIp').value.trim(),
-    lb_ip: document.getElementById('mtsLbIp').value.trim(),
+    lb_ip: lbs.length ? lbs[0].ip : '',
+    load_balancers: lbs,
     snmp_community: document.getElementById('mtsComm').value.trim(),
     api_port: Number(document.getElementById('mtsPort').value) || 8728,
     api_user: document.getElementById('mtsUser').value.trim(),
@@ -1829,7 +1945,7 @@ async function saveMtSettingsForm() {
     admin_bypass_devices: adms,
   };
   const r = await fetch('/api/mikrotik/settings', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
+    method: 'POST', headers: mtCsrfHeaders(),
     body: JSON.stringify(payload),
   });
   const j = await r.json();
@@ -1837,7 +1953,7 @@ async function saveMtSettingsForm() {
     closeMtSettingsModal();
     setTimeout(loadLive, 1200);
   } else {
-    alert('تعذر الحفظ');
+    alert(j.error || '\u062a\u0639\u0630\u0631 \u0627\u0644\u062d\u0641\u0638');
   }
 }
 
@@ -2582,7 +2698,7 @@ function renderNocDevices() {
           <div class="mono" style="font-size:11px; color:#cbd5e1; margin-top:4px;">⏱ ${escapeHtml(d.uptime_str || '—')}</div>
         </div>
       </div>
-      <div style="display:grid; grid-template-columns:1.3fr 1fr; gap:8px; margin-bottom:8px;">
+      <div class="noc-res-grid">
         <div>${renderResourceStack(d)}</div>
         <div style="background:#08101f; border-radius:8px; padding:6px 8px; border:1px solid #162238;">
           ${renderNetCell(d)}
@@ -2591,7 +2707,7 @@ function renderNocDevices() {
             : `<div style="margin-top:4px; font-size:11px; color:#c4b5fd;">👥 العملاء: <strong>${d.clients_total ?? 0}</strong> <span class="mono" style="color:#94a3b8;">(${d.w2_clients ?? 0}+${d.w5_clients ?? 0})</span></div>`}
         </div>
       </div>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:7px;">
+      <div class="noc-radio-grid">
         <div><div style="font-size:10px; color:#94a3b8; margin-bottom:2px;">2.4GHz</div>${renderRadioCard(d.w2_ch, d.w2_tx, d.w2_noise, d.w2_busy, d.w2_clients)}</div>
         <div><div style="font-size:10px; color:#94a3b8; margin-bottom:2px;">5GHz</div>${renderRadioCard(d.w5_ch, d.w5_tx, d.w5_noise, d.w5_busy, d.w5_clients)}</div>
       </div>
@@ -2879,5 +2995,6 @@ setInterval(async () => {
 </script>
 <div class="noc-footer-fixed">{{ report_footer }}</div>
 {% if is_root %}{% include '_wizard_modal.html' %}{% endif %}
+<footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>
 </body>
 </html>

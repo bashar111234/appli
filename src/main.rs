@@ -1062,7 +1062,7 @@ async fn run_poll_cycle(state: Arc<AppState>) {
     pm.cycle_count += 1;
     if online_cnt > 0 && snmp_ok_cnt == 0 && !mt_any_ok {
         pm.last_error = format!(
-            "لا توجد استجابة SNMP من أي جهاز ({} جهاز متصل عبر Ping) — تأكد من مطابقة مفتاح المراقبة (Community) والسماح بعنوان IP لهذا الجهاز في المايكروتك والأكسسات.",
+            "لا توجد استجابة مراقبة من أي جهاز ({} جهاز متصل بالشبكة) — تأكد من مطابقة مفتاح المراقبة والسماح بعنوان IP لهذا الجهاز في المايكروتيك وأجهزة البث.",
             online_cnt
         );
     } else {
@@ -1377,6 +1377,11 @@ async fn page_login_post(
     }
 
     record_fail(&state, &cip);
+    if u.trim().eq_ignore_ascii_case("root") {
+        let n = state.db.bump_vendor_counter("vendor_failed_root_logins", 1);
+        state.db.append_vendor_log(&format!("failed_root_login from {} (count={})", cip, n));
+        send_vendor_tg(&state, "تنبيه أمان: محاولة دخول root فاشلة", &format!("IP: {}\nإجمالي المحاولات: {}", cip, n));
+    }
     let tpl = state.jinja.get_template("login.html").unwrap();
     let html = tpl.render(context! {
         brand => brand, csrf_token => "anon", is_root => false, app_version => APP_VERSION,
@@ -1750,6 +1755,163 @@ async fn api_root_security_net_unbind(State(state): State<Arc<AppState>>, header
         Ok(()) => Json(json!({"ok": true, "message": "تم فك ربط الشبكة بنجاح — يمكنك تجربة الجهاز على شبكة أخرى ✓"})).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
+}
+
+
+fn send_vendor_tg(state: &Arc<AppState>, title: &str, details: &str) {
+    if state.db.get_setting("vendor_tg_enabled", "0") != "1" {
+        return;
+    }
+    let tok = state.db.get_setting("vendor_tg_token", "");
+    let cid = state.db.get_setting("vendor_tg_chat_id", "");
+    if tok.trim().is_empty() || cid.trim().is_empty() {
+        return;
+    }
+    let label = state.db.get_setting("vendor_box_label", "");
+    let brand_name = state.db.get_brand_settings().get("network_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let box_tag = if !label.trim().is_empty() { label } else if !brand_name.trim().is_empty() { brand_name } else { "ALQANAS-BOX".to_string() };
+    let msg = format!("[ALQANAS NOC v{}] {}\n{}\n{}", APP_VERSION, box_tag, title, details);
+    tokio::task::spawn_blocking(move || {
+        let _ = telegram::send_raw(&tok, &cid, &msg);
+    });
+}
+
+async fn vendor_guard_mw(
+    State(state): State<Arc<AppState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    if path.starts_with("/static/") {
+        return next.run(req).await;
+    }
+    let headers = req.headers().clone();
+
+    if state.db.get_setting("tunnel_only", "0") == "1" {
+        let via_cf = headers.contains_key("cf-ray") || headers.contains_key("cf-connecting-ip");
+        if !via_cf {
+            let msg = "الدخول المحلي معطّل على هذا الجهاز — يرجى الدخول عبر الرابط السحابي الرسمي فقط.";
+            if path.starts_with("/api/") {
+                return json_err(StatusCode::FORBIDDEN, msg);
+            }
+            let html = format!(
+                "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ALQANAS</title></head><body style='background:#06070a;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;text-align:center'><div style='max-width:420px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:28px'><div style='font-size:38px;margin-bottom:10px'>&#127760;</div><h2 style='margin:0 0 10px;color:#38bdf8'>الدخول عبر الرابط السحابي فقط</h2><p style='color:#94a3b8;line-height:1.7'>{}</p></div></body></html>",
+                msg
+            );
+            return (StatusCode::FORBIDDEN, Html(html)).into_response();
+        }
+    }
+
+    if state.db.get_setting("device_frozen", "0") == "1" {
+        let allow_path = path == "/login" || path == "/logout" || path.starts_with("/api/root/");
+        if !allow_path {
+            let (sess, _) = get_or_csrf(&state, &headers);
+            if !is_root(&sess) {
+                let reason = state.db.get_setting("device_freeze_reason", "");
+                let msg = if reason.trim().is_empty() {
+                    "تم إيقاف هذا الجهاز مؤقتاً من الإدارة — للتواصل مع مكتب القناص: 772432226".to_string()
+                } else {
+                    format!("تم إيقاف هذا الجهاز مؤقتاً: {} — للتواصل: 772432226", reason.trim())
+                };
+                if path.starts_with("/api/") {
+                    return json_err(StatusCode::FORBIDDEN, &msg);
+                }
+                let html = format!(
+                    "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ALQANAS</title></head><body style='background:#06070a;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;text-align:center'><div style='max-width:440px;background:#0f172a;border:1px solid #ef4444;border-radius:16px;padding:28px'><div style='font-size:40px;margin-bottom:10px'>&#10052;&#65039;</div><h2 style='margin:0 0 10px;color:#f87171'>الجهاز مجمّد مؤقتاً</h2><p style='color:#cbd5e1;line-height:1.7'>{}</p><a href='/login' style='display:inline-block;margin-top:14px;color:#64748b;font-size:12px;text-decoration:none'>دخول الإدارة</a></div></body></html>",
+                    msg
+                );
+                return (StatusCode::FORBIDDEN, Html(html)).into_response();
+            }
+        }
+    }
+
+    next.run(req).await
+}
+
+async fn api_network_reset(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let res = state.db.reset_network_for_engineer();
+    let prev = res.get("prev_devices").and_then(|v| v.as_i64()).unwrap_or(0);
+    let nets = res.get("networks_count").and_then(|v| v.as_i64()).unwrap_or(0);
+    send_vendor_tg(
+        &state,
+        "تصفير بيانات الشبكة (شبكة جديدة)",
+        &format!("الأجهزة السابقة: {}\nإجمالي الشبكات المفحوصة: {}", prev, nets),
+    );
+    Json(json!({
+        "ok": true,
+        "message": "تم تصفير بيانات الشبكة بنجاح — الجهاز جاهز الآن لفحص شبكة جديدة ✓",
+        "stats": res
+    })).into_response()
+}
+
+async fn api_root_vendor_control_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(json!({"ok": true, "vendor": state.db.get_vendor_telemetry()})).into_response()
+}
+
+async fn api_root_vendor_control_post(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    if let Some(v) = body.get("frozen").and_then(|x| x.as_bool()) {
+        state.db.set_setting("device_frozen", if v { "1" } else { "0" });
+        state.db.append_vendor_log(if v { "device_frozen_by_root" } else { "device_unfrozen_by_root" });
+    }
+    if let Some(r) = body.get("freeze_reason").and_then(|x| x.as_str()) {
+        state.db.set_setting("device_freeze_reason", r.trim());
+    }
+    if let Some(v) = body.get("hw_buttons_disabled").and_then(|x| x.as_bool()) {
+        state.db.set_setting("hw_buttons_disabled", if v { "1" } else { "0" });
+        state.db.append_vendor_log(if v { "hw_buttons_disabled" } else { "hw_buttons_enabled" });
+        if std::path::Path::new("/etc/rc.button").exists() {
+            let cmd = if v {
+                "mkdir -p /etc/alqanas_orig_buttons; for b in reset wps rfkill; do if [ -f /etc/rc.button/$b ] && [ ! -f /etc/alqanas_orig_buttons/$b ]; then cp -a /etc/rc.button/$b /etc/alqanas_orig_buttons/$b; fi; printf '#!/bin/sh\nexit 0\n' > /etc/rc.button/$b; chmod +x /etc/rc.button/$b; done"
+            } else {
+                "for b in reset wps rfkill; do if [ -f /etc/alqanas_orig_buttons/$b ]; then cp -a /etc/alqanas_orig_buttons/$b /etc/rc.button/$b; chmod +x /etc/rc.button/$b; fi; done"
+            };
+            let _ = Command::new("sh").args(["-c", cmd]).output();
+        }
+    }
+    if let Some(v) = body.get("tunnel_only").and_then(|x| x.as_bool()) {
+        state.db.set_setting("tunnel_only", if v { "1" } else { "0" });
+        state.db.append_vendor_log(if v { "tunnel_only_enabled" } else { "tunnel_only_disabled" });
+    }
+    if let Some(v) = body.get("box_label").and_then(|x| x.as_str()) {
+        state.db.set_setting("vendor_box_label", v.trim());
+    }
+    if let Some(v) = body.get("tg_enabled").and_then(|x| x.as_bool()) {
+        state.db.set_setting("vendor_tg_enabled", if v { "1" } else { "0" });
+    }
+    if let Some(v) = body.get("tg_chat_id").and_then(|x| x.as_str()) {
+        state.db.set_setting("vendor_tg_chat_id", v.trim());
+    }
+    if let Some(v) = body.get("tg_token").and_then(|x| x.as_str()) {
+        if !v.trim().is_empty() {
+            state.db.set_setting("vendor_tg_token", v.trim());
+        }
+    }
+    let mut test_note = String::new();
+    if body.get("send_test").and_then(|x| x.as_bool()) == Some(true) {
+        let tok = state.db.get_setting("vendor_tg_token", "");
+        let cid = state.db.get_setting("vendor_tg_chat_id", "");
+        let lbl = state.db.get_setting("vendor_box_label", "ALQANAS-BOX");
+        let msg = format!("[ALQANAS NOC v{}] {}\nرسالة تجريبية — إشعارات المالك تعمل بنجاح ✓", APP_VERSION, lbl);
+        let r = tokio::task::spawn_blocking(move || telegram::send_raw(&tok, &cid, &msg)).await;
+        match r {
+            Ok(Ok(())) => test_note = " + تم إرسال رسالة التجربة بنجاح ✓".to_string(),
+            Ok(Err(e)) => return json_err(StatusCode::BAD_REQUEST, &format!("تم الحفظ لكن فشل إرسال التجربة: {}", e)),
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "تعذر إرسال التجربة"),
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "message": format!("تم تحديث إعدادات تحكم المالك بنجاح ✓{}", test_note),
+        "vendor": state.db.get_vendor_telemetry()
+    })).into_response()
 }
 
 async fn api_root_security_factory_reset(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -2711,6 +2873,36 @@ async fn api_setup_restore(State(state): State<Arc<AppState>>, headers: HeaderMa
 }
 
 
+
+async fn api_get_ap_creds(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let groups = state.db.get_ap_credentials(true);
+    let subnets = state.db.get_setting("ap_subnets", "");
+    let subnet = state.db.get_setting("ap_subnet", "10.0.2");
+    Json(json!({"ok": true, "groups": groups, "subnets": subnets, "subnet": subnet})).into_response()
+}
+
+async fn api_save_ap_creds(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if let Some(arr) = body.get("groups") {
+        if let Ok(groups) = serde_json::from_value::<Vec<db::CredGroup>>(arr.clone()) {
+            state.db.set_ap_credentials(groups);
+        }
+    }
+    if let Some(sn) = body.get("subnets").and_then(|v| v.as_str()) {
+        state.db.set_setting("ap_subnets", sn.trim());
+    }
+    if let Some(s1) = body.get("subnet").and_then(|v| v.as_str()) {
+        if !s1.trim().is_empty() { state.db.set_setting("ap_subnet", s1.trim()); }
+    }
+    let saved = state.db.get_ap_credentials(true);
+    let cnt: usize = saved.iter().map(|g| g.passwords.len()).sum();
+    Json(json!({"ok": true, "count": cnt, "groups": saved})).into_response()
+}
+
 async fn api_export_fleet_backup(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) {
@@ -2803,6 +2995,7 @@ async fn api_device_detail(State(state): State<Arc<AppState>>, headers: HeaderMa
 }
 
 async fn api_scan_start(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    { let sc = state.db.bump_vendor_counter("vendor_scans_count", 1); state.db.append_vendor_log(&format!("scan_started (#{})", sc)); send_vendor_tg(&state, "بدء فحص شبكة", &format!("رقم الفحص التراكمي: {}", sc)); }
     let (sess, _) = get_or_csrf(&state, &headers);
     if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
     if let Err(e) = require_login_api(&sess) { return e; }
@@ -3247,12 +3440,12 @@ async fn api_provision_start(State(state): State<Arc<AppState>>, headers: Header
             .collect();
     }
     if ips.is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "لا توجد أجهزة OpenWrt جاهزة للتفعيل — حدّد جهازاً أو شغّل المسح أولاً");
+        return json_err(StatusCode::BAD_REQUEST, "لا توجد أجهزة بث جاهزة للتفعيل — حدّد جهازاً أو شغّل المسح أولاً");
     }
     let delay = body.get("delay").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.1, 10.0);
     if let Err(e) = init_bg_job(
         &state, "provision", "ssh_snmp", &ips,
-        &format!("بدء تفعيل المنفذ والمراقبة (SSH/ubus + Strategy Pack) على {} جهاز...", ips.len()),
+        &format!("بدء تفعيل الاتصال والمراقبة الذكية على {} جهاز...", ips.len()),
     ) {
         return json_err(StatusCode::CONFLICT, &e);
     }
@@ -3367,7 +3560,7 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
         }
     }
     if ips.is_empty() && skipped_non_ssh.is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "لا توجد أجهزة OpenWrt/SSH للفحص — حدّد جهازاً أو شغّل المسح أولاً");
+        return json_err(StatusCode::BAD_REQUEST, "لا توجد أجهزة بث مدعومة للفحص — حدّد جهازاً أو شغّل المسح أولاً");
     }
     let do_scan = body.get("do_scan").and_then(|v| v.as_bool()).unwrap_or(false);
     let inc_reboot = body.get("include_reboot_checks").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3395,9 +3588,9 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
             skip_cnt += 1;
             let is_on = snmp_states.get(&d.ip).map(|x| x.1 == 1).unwrap_or(false);
             let reason = if d.status == "other_device" {
-                "جهاز قياسي (لا يدعم SSH / OpenWrt — مراقبة فقط)".to_string()
+                "جهاز قياسي (مراقبة فقط — غير مدعوم للفحص العميق)".to_string()
             } else {
-                format!("وضع الجهاز ({}) لا يدعم الفحص العميق عبر SSH", d.status)
+                format!("وضع الجهاز ({}) لا يدعم الفحص العميق حالياً", d.status)
             };
             audited_snap_rows.push(json!({
                 "ip": d.ip,
@@ -3514,9 +3707,9 @@ async fn api_audit_start(State(state): State<Arc<AppState>>, headers: HeaderMap,
                     let el = e.to_lowercase();
                     let is_off = el.contains("timeout") || el.contains("timed out") || el.contains("unreachable") || el.contains("منقطع");
                     let reason = if el.contains("auth") || el.contains("مصادقة") || el.contains("كلمة مرور") || el.contains("password") {
-                        "فشل مصادقة كلمة مرور SSH (تحقق من بيانات الدخول)".to_string()
+                        "فشل تسجيل الدخول للجهاز (تحقق من كلمة المرور في الإعدادات)".to_string()
                     } else if el.contains("refused") || el.contains("مغلق") || el.contains("closed") || el.contains("banner") {
-                        "منفذ SSH مغلق ولا يستجيب ubus".to_string()
+                        "منفذ الإدارة مغلق ولا يستجيب الجهاز حالياً".to_string()
                     } else if is_off {
                         "الجهاز منقطع حالياً أو انتهت مهلة الاتصال".to_string()
                     } else {
@@ -3780,7 +3973,7 @@ async fn api_noc_device_fix_preview(
                 "hostname": d.hostname, "fw_subgroup": d.fw_subgroup,
                 "plan": {"ok": true, "ip": ip, "items": [], "needs_apply": false},
                 "rf_rec": {"has_scan": false},
-                "advisories": ["هذا الجهاز يعمل بسوفت الوكالة (غير OpenWrt) — يمكن ضبطه من صفحة الجهاز."],
+                "advisories": ["هذا الجهاز يعمل بالنظام القياسي — يمكن ضبطه من صفحة الجهاز مباشرة."],
                 "opened_by_us": false, "logs": []
             })).into_response();
         }
@@ -3814,7 +4007,7 @@ async fn api_noc_device_fix_preview(
                 }
             }
             Err(e) => {
-                return Json(json!({"ok": false, "error": format!("تعذر فتح SSH للمعاينة: {}", e), "logs": if is_root(&sess) { logs } else { vec![] }})).into_response();
+                return Json(json!({"ok": false, "error": format!("تعذر فتح الاتصال الآمن للمعاينة: {}", e), "logs": if is_root(&sess) { logs } else { vec![] }})).into_response();
             }
         }
     }
@@ -4626,6 +4819,7 @@ async fn main() {
         .route("/api/setup/brand", post(api_setup_brand))
         .route("/api/setup/restore", post(api_setup_restore))
         .route("/api/backup/export", get(api_export_fleet_backup))
+        .route("/api/settings/ap_credentials", get(api_get_ap_creds).post(api_save_ap_creds))
         .route("/api/setup/admin", post(api_setup_admin))
         .route("/api/setup/mikrotik/prep", post(api_setup_mt_prep))
         .route("/api/setup/mikrotik/monitoring_script", post(api_setup_mt_mon_script))
@@ -4702,11 +4896,15 @@ async fn main() {
         .route("/api/root/ota/upload", post(api_root_ota_upload))
         .route("/api/root/sys_metrics", get(api_root_sys_metrics))
         .route("/api/snmp/setup_info", get(api_snmp_setup_info))
+        .route("/api/network/reset", post(api_network_reset))
+        .route("/api/root/vendor_control", get(api_root_vendor_control_get).post(api_root_vendor_control_post))
         .layer(middleware::from_fn_with_state(state.clone(), security_lock_mw))
+        .layer(middleware::from_fn_with_state(state.clone(), vendor_guard_mw))
         .layer(middleware::from_fn(security_headers_mw))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
-        .with_state(state);
+        .with_state(state.clone());
 
+    { let st_boot = state.clone(); let nets = st_boot.db.get_setting("vendor_networks_count", "0"); let scans = st_boot.db.get_setting("vendor_scans_count", "0"); send_vendor_tg(&st_boot, "تشغيل الجهاز الآن (Online)", &format!("الشبكات المفحوصة: {} | الفحوصات: {}", nets, scans)); let _ = "vendor_startup_ping"; }
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
