@@ -7,12 +7,24 @@ on:
         description: 'OpenWrt release tag'
         required: true
         default: 'v23.05.5'
+      customer_name:
+        description: 'Customer / box name for firmware filename (e.g. lab, ahmed-net)'
+        required: false
+        default: 'clean'
       packs_pubkey_hex:
-        description: 'Optional Ed25519 PACKS_PUBKEY_HEX (64 hex chars) baked into /overlay/alqanas_rs/.env on first boot'
+        description: 'Ed25519 PACKS_PUBKEY_HEX (default: vendor key)'
+        required: false
+        default: '36564231bab63eb7afd3ea2c86cc765d2095093e3cfc39e823d3c220d14d9624'
+      root_pass_hash:
+        description: 'Device ROOT_PASS_HASH (from alqanas-sign derive-root-pass)'
         required: false
         default: ''
-      root_pass_hash:
-        description: 'Optional ROOT_PASS_HASH (from alqanas-sign derive-root-pass) baked into /overlay/alqanas_rs/.env on first boot'
+      ssh_root_pass_crypt:
+        description: 'Optional Linux SSH root shadow hash ($5$ or $6$) matching root password'
+        required: false
+        default: ''
+      cf_tunnel_token:
+        description: 'Optional Cloudflare Tunnel token (eyJ...) baked into device'
         required: false
         default: ''
 
@@ -81,6 +93,8 @@ jobs:
         env:
           PACKS_PUBKEY_HEX: ${{ github.event.inputs.packs_pubkey_hex }}
           ROOT_PASS_HASH: ${{ github.event.inputs.root_pass_hash }}
+          SSH_ROOT_PASS_CRYPT: ${{ github.event.inputs.ssh_root_pass_crypt }}
+          CF_TUNNEL_TOKEN: ${{ github.event.inputs.cf_tunnel_token }}
         run: |
           ./firmware/kt9200ti/inject_board.sh "${{ github.workspace }}/openwrt" "${{ github.workspace }}/firmware/kt9200ti"
 
@@ -111,10 +125,32 @@ jobs:
                 echo "fi"
               fi
               echo "chmod 600 /overlay/alqanas_rs/.env 2>/dev/null || true"
+              if [ -n "${CF_TUNNEL_TOKEN}" ]; then
+                echo "printf '%s\n' '${CF_TUNNEL_TOKEN}' > /overlay/alqanas_rs/.cf_token"
+                echo "chmod 600 /overlay/alqanas_rs/.cf_token"
+                echo "/etc/init.d/alqanas-tunnel enable 2>/dev/null || true"
+              fi
+              if [ -n "${SSH_ROOT_PASS_CRYPT}" ]; then
+                echo "printf 'root:%s\n' '${SSH_ROOT_PASS_CRYPT}' | chpasswd -e 2>/dev/null || true"
+              fi
               echo "exit 0"
             } > "${ENV_SCRIPT}"
             chmod +x "${ENV_SCRIPT}"
           fi
+          curl -fSL -o openwrt/files/usr/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-armhf
+          chmod 755 openwrt/files/usr/bin/cloudflared
+
+      - name: Cache OpenWrt dl and toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            openwrt/staging_dir/host
+            openwrt/staging_dir/toolchain-*
+            openwrt/build_dir/toolchain-*
+          key: openwrt-kt9200ti-${{ github.event.inputs.openwrt_tag }}-${{ hashFiles('firmware/kt9200ti/openwrt.config') }}
+          restore-keys: |
+            openwrt-kt9200ti-${{ github.event.inputs.openwrt_tag }}-
 
       - name: Configure and compile OpenWrt firmware
         working-directory: openwrt
@@ -127,9 +163,14 @@ jobs:
           make -j$(nproc) || make -j1 V=s
 
       - name: Collect sysupgrade image and checksums
+        env:
+          CUSTOMER_NAME: ${{ github.event.inputs.customer_name }}
         run: |
           mkdir -p dist-firmware
-          cp openwrt/bin/targets/ipq40xx/generic/*kt_kt9200ti*sysupgrade.bin dist-firmware/
+          SAFE_CUST="$(echo "${CUSTOMER_NAME:-clean}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+          [ -n "${SAFE_CUST}" ] || SAFE_CUST="clean"
+          SRC_BIN="$(ls openwrt/bin/targets/ipq40xx/generic/*kt_kt9200ti*sysupgrade.bin | head -n1)"
+          cp "${SRC_BIN}" "dist-firmware/alqanas-kt9200ti-${SAFE_CUST}-sysupgrade.bin"
           cd dist-firmware
           sha256sum *.bin > SHA256SUMS
           ls -lh
@@ -137,5 +178,5 @@ jobs:
       - name: Upload KT-9200TI Clean Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alqanas-kt9200ti-clean-firmware
+          name: alqanas-kt9200ti-${{ github.event.inputs.customer_name || 'clean' }}
           path: dist-firmware/

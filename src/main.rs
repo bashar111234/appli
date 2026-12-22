@@ -1539,7 +1539,7 @@ async fn page_unlock(State(state): State<Arc<AppState>>) -> Response {
     let fp = security::compute_hardware_fingerprint();
     let html = format!(
         r#"<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>قفل الحماية — ALQANAS</title>
+<title>قفل الحماية — ALQANAS</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2310b981' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%2310b981'/%3E%3Cpath d='M32 6v10M32 48v10M6 32h10M48 32h10' stroke='%2310b981' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
 body{{font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:#020617;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
 .card{{background:#0f172a;border:1px solid #ef4444;border-radius:16px;padding:26px;max-width:520px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.5)}}
@@ -1816,10 +1816,15 @@ async fn api_root_ota_upload(
         let _ = fs::remove_file(&staging);
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل استبدال الملف التنفيذي: {}", e));
     }
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        std::process::exit(0);
+    });
     Json(json!({
         "ok": true,
+        "restarting": true,
         "size_bytes": bytes.len(),
-        "message": "تم التحقق من توقيع Ed25519 وتثبيت التحديث OTA بنجاح ✓ — أعد تشغيل الخدمة لتفعيل النسخة الجديدة."
+        "message": "تم التحقق من توقيع Ed25519 وتثبيت التحديث OTA بنجاح ✓ — جاري إعادة تشغيل الخدمة تلقائياً..."
     })).into_response()
 }
 
@@ -2673,7 +2678,7 @@ async fn api_setup_restore(State(state): State<Arc<AppState>>, headers: HeaderMa
                 if let Ok(p) = ent.path() {
                     if p.file_name().and_then(|s| s.to_str()) == Some("fleet.db") {
                         let mut e = ent;
-                        let _ = e.read_to_end(&mut extracted);
+                        let _ = e.take(32 * 1024 * 1024).read_to_end(&mut extracted);
                         break;
                     }
                 }
@@ -2698,7 +2703,35 @@ async fn api_setup_restore(State(state): State<Arc<AppState>>, headers: HeaderMa
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("فشل استبدال القاعدة: {}", e));
     }
     let _ = fs::remove_file(&tmp_path);
-    Json(json!({"ok": true, "message": "تمت استعادة قاعدة البيانات بنجاح — أعد تشغيل الخدمة لتطبيقها بالكامل"})).into_response()
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        std::process::exit(0);
+    });
+    Json(json!({"ok": true, "restarting": true, "message": "تمت استعادة النسخة الاحتياطية بنجاح ✓ — جاري إعادة تشغيل الخدمة تلقائياً..."})).into_response()
+}
+
+
+async fn api_export_fleet_backup(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+    let db_path = std::path::PathBuf::from(state.db.db_path());
+    match fs::read(&db_path) {
+        Ok(bytes) => {
+            let fname = format!("alqanas-backup-{}.db", chrono::Local::now().format("%Y%m%d-%H%M"));
+            let mut resp = bytes.into_response();
+            resp.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/octet-stream"),
+            );
+            if let Ok(cd) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", fname)) {
+                resp.headers_mut().insert(axum::http::header::CONTENT_DISPOSITION, cd);
+            }
+            resp
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Backup read failed: {}", e)),
+    }
 }
 
 // ===================== CORE PANEL & NOC APIs =====================
@@ -4590,6 +4623,7 @@ async fn main() {
         .route("/api/setup/state", get(api_setup_state))
         .route("/api/setup/brand", post(api_setup_brand))
         .route("/api/setup/restore", post(api_setup_restore))
+        .route("/api/backup/export", get(api_export_fleet_backup))
         .route("/api/setup/admin", post(api_setup_admin))
         .route("/api/setup/mikrotik/prep", post(api_setup_mt_prep))
         .route("/api/setup/mikrotik/monitoring_script", post(api_setup_mt_mon_script))

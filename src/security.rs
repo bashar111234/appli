@@ -381,6 +381,7 @@ impl SecurityEngine {
     pub fn verify_hardware_binding_on_boot(&self) {
         let p = self.hwbind_path();
         if !p.exists() {
+            if !self.pubkey_hex.is_empty() { let _ = self.bind_hardware(); }
             return;
         }
         let Some(bound) = self.read_bound_hardware() else {

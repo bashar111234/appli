@@ -740,30 +740,30 @@ pub async fn poll_router_health_snmp(ip: &str, community: &str) -> Value {
 }
 
 async fn poll_interfaces_snmp(ip: &str, community: &str) -> HashMap<String, IfaceSnap> {
-    let mut names = snmp::snmp_walk(ip, community, snmp::OID_IF_NAME_TREE, 256, 2500).await;
+    let mut names = snmp::snmp_walk(ip, community, snmp::OID_IF_NAME_TREE, 4096, 2500).await;
     if names.is_empty() {
-        names = snmp::snmp_walk(ip, community, snmp::OID_IF_DESCR_TREE, 256, 2500).await;
+        names = snmp::snmp_walk(ip, community, snmp::OID_IF_DESCR_TREE, 4096, 2500).await;
     }
     if names.is_empty() {
         return HashMap::new();
     }
-    let opers: HashMap<String, i64> = snmp::snmp_walk(ip, community, snmp::OID_IF_OPER, 256, 2200)
+    let opers: HashMap<String, i64> = snmp::snmp_walk(ip, community, snmp::OID_IF_OPER, 4096, 2200)
         .await
         .into_iter()
         .filter_map(|(o, v)| Some((oid_idx(&o)?.to_string(), v.as_i64()?)))
         .collect();
-    let hc_in: HashMap<String, u64> = snmp::snmp_walk(ip, community, snmp::OID_IF_HC_IN, 256, 2200)
+    let hc_in: HashMap<String, u64> = snmp::snmp_walk(ip, community, snmp::OID_IF_HC_IN, 4096, 2200)
         .await
         .into_iter()
         .filter_map(|(o, v)| Some((oid_idx(&o)?.to_string(), v.as_u64()?)))
         .collect();
-    let hc_out: HashMap<String, u64> = snmp::snmp_walk(ip, community, snmp::OID_IF_HC_OUT, 256, 2200)
+    let hc_out: HashMap<String, u64> = snmp::snmp_walk(ip, community, snmp::OID_IF_HC_OUT, 4096, 2200)
         .await
         .into_iter()
         .filter_map(|(o, v)| Some((oid_idx(&o)?.to_string(), v.as_u64()?)))
         .collect();
     let in32: HashMap<String, u64> = if hc_in.is_empty() {
-        snmp::snmp_walk(ip, community, snmp::OID_IF_IN_32, 256, 2000)
+        snmp::snmp_walk(ip, community, snmp::OID_IF_IN_32, 4096, 2000)
             .await
             .into_iter()
             .filter_map(|(o, v)| Some((oid_idx(&o)?.to_string(), v.as_u64()?)))
@@ -772,7 +772,7 @@ async fn poll_interfaces_snmp(ip: &str, community: &str) -> HashMap<String, Ifac
         HashMap::new()
     };
     let out32: HashMap<String, u64> = if hc_out.is_empty() {
-        snmp::snmp_walk(ip, community, snmp::OID_IF_OUT_32, 256, 2000)
+        snmp::snmp_walk(ip, community, snmp::OID_IF_OUT_32, 4096, 2000)
             .await
             .into_iter()
             .filter_map(|(o, v)| Some((oid_idx(&o)?.to_string(), v.as_u64()?)))

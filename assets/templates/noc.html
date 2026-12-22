@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token }}">
-<title>{% if is_root %}مركز المراقبة الحية SNMP NOC{% else %}مركز المراقبة الحية{% endif %} — {{ brand.network_name if brand and brand.network_name else 'نظام القناص' }} (v{{ app_version }})</title>
+<title>مركز المراقبة الحية — {{ brand.network_name if brand and brand.network_name else 'نظام القناص لإدارة الشبكات' }}</title>
+<link rel="icon" href="{{ brand.logo_url if brand and brand.logo_url else 'data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2310b981' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%2310b981'/%3E%3Cpath d='M32 6v10M32 48v10M6 32h10M48 32h10' stroke='%2310b981' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E' }}">
 <link rel="stylesheet" href="/static/alqanas-theme.css">
 <script src="/static/alqanas-theme.js"></script>
 <style>
@@ -626,7 +627,7 @@
         </div>
         <div style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
           <input type="text" id="kpiModalSearch" placeholder="بحث سريع (IP / اسم / موديل)..." style="width:205px; padding:5px 9px; font-size:12px;" oninput="kpiModalState.search=this.value; renderKpiModalBody(false);">
-          <button class="btn btn-teal btn-sm" onclick="loadLive()">🔄 تحديث فوري</button>
+          <button class="btn btn-teal btn-sm" onclick="refreshActiveModalNow()">🔄 تحديث فوري</button>
           <button class="btn btn-gray btn-sm" onclick="closeKpiModal()">إغلاق</button>
         </div>
       </div>
@@ -2655,7 +2656,7 @@ async function loadLive() {
 
 async function pollNow() {
   await fetch('/api/noc/poll_now', { method: 'POST' });
-  setTimeout(loadLive, 900);
+  setTimeout(loadLive, 1200); setTimeout(loadLive, 3500);
 }
 async function toggleCollector() {
   await fetch('/api/noc/control', {
@@ -2847,9 +2848,34 @@ loadLive();
 if (new URLSearchParams(window.location.search).get('open') === 'mt') {
   openMtSettingsModal();
 }
-setInterval(() => {
-  if (document.getElementById('autoRefreshChk').checked) loadLive();
-}, 15000);
+async function refreshActiveModalNow() {
+  try { await pollNow(); } catch (e) {}
+  await loadLive();
+  if (activeKpiModal === 'mt_reconcile' || activeKpiModal === 'mt_lb') {
+    await loadMtReconciliation(mtReconcilePeriod || 'today');
+  } else if (activeKpiModal) {
+    renderKpiModalBody(false);
+  }
+  setTimeout(async () => {
+    await loadLive();
+    if (activeKpiModal === 'mt_reconcile' || activeKpiModal === 'mt_lb') {
+      await loadMtReconciliation(mtReconcilePeriod || 'today');
+    } else if (activeKpiModal) {
+      renderKpiModalBody(false);
+    }
+  }, 3000);
+}
+
+setInterval(async () => {
+  const chk = document.getElementById('autoRefreshChk');
+  if (chk && !chk.checked) return;
+  await loadLive();
+  if (activeKpiModal === 'mt_reconcile' || activeKpiModal === 'mt_lb') {
+    await loadMtReconciliation(mtReconcilePeriod || 'today');
+  } else if (activeKpiModal) {
+    renderKpiModalBody(false);
+  }
+}, 10000);
 </script>
 <div class="noc-footer-fixed">{{ report_footer }}</div>
 {% if is_root %}{% include '_wizard_modal.html' %}{% endif %}
