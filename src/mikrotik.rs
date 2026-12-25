@@ -1887,3 +1887,132 @@ pub async fn fetch_router_identity_anchor(
     }
     Ok((serial, macs))
 }
+
+pub async fn fetch_diag_mt_snapshot(
+    db: &Db,
+    mt_any_ok: bool,
+    fallback_uptime: Option<i64>,
+) -> crate::diagnostics::models::MtSnapshot {
+    let mut snap = crate::diagnostics::models::MtSnapshot {
+        ok: mt_any_ok,
+        uptime_sec: fallback_uptime,
+        local_carrier: 1,
+        ..Default::default()
+    };
+
+    let raw_cfg = db.get_setting("mikrotik_settings", "{}");
+    let mt_cfg: Value = serde_json::from_str(&raw_cfg).unwrap_or_else(|_| json!({}));
+    let dist_ip = mt_cfg
+        .get("dist_ip")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !validate_ipv4(&dist_ip) {
+        return snap;
+    }
+
+    let api_port = mt_cfg
+        .get("api_port")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8728)
+        .clamp(1, 65535) as u16;
+    let api_user = mt_cfg
+        .get("api_user")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let api_pass = if let Some(enc) = mt_cfg
+        .get("api_pass_enc")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        db.decrypt_value(enc)
+    } else {
+        mt_cfg
+            .get("api_pass")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    if api_user.is_empty() {
+        return snap;
+    }
+
+    let mut api = match RouterOsClient::connect(&dist_ip, api_port, &api_user, &api_pass).await {
+        Ok(c) => c,
+        Err(_) => return snap,
+    };
+    snap.ok = true;
+
+    if let Ok(rows) = api
+        .query(
+            "/ip/dhcp-server/lease/print",
+            &["address", "mac-address", "server", "status", "dynamic", "host-name"],
+        )
+        .await
+    {
+        snap.dhcp_lease = rows;
+    }
+    if let Ok(rows) = api
+        .query("/ip/arp/print", &["address", "mac-address", "interface", "dynamic", "complete"])
+        .await
+    {
+        snap.arp = rows;
+    }
+    if let Ok(rows) = api
+        .query(
+            "/ip/hotspot/host/print",
+            &["address", "to-address", "mac-address", "server", "bypassed", "authorized", "comment"],
+        )
+        .await
+    {
+        snap.hotspot_host = rows;
+    }
+    if let Ok(rows) = api
+        .query(
+            "/ip/hotspot/ip-binding/print",
+            &["mac-address", "address", "to-address", "type", "comment", "disabled"],
+        )
+        .await
+    {
+        snap.hotspot_binding = rows;
+    }
+    if let Ok(rows) = api.query("/ip/pool/print", &["name", "ranges"]).await {
+        snap.pool = rows;
+    }
+    if let Ok(rows) = api.query("/ip/pool/used/print", &["pool", "address", "mac-address"]).await {
+        snap.pool_used = rows;
+    }
+    if let Ok(rows) = api
+        .query("/ip/dhcp-server/alert/print", &["interface", "unknown-server", "valid-server"])
+        .await
+    {
+        snap.dhcp_alert = rows;
+    }
+    if let Ok(rows) = api
+        .query(
+            "/interface/ethernet/print",
+            &["name", "rx-broadcast", "loop-protect-status"],
+        )
+        .await
+    {
+        for r in rows {
+            if let Some(name) = r.get("name") {
+                if let Some(bcast) = r.get("rx-broadcast").and_then(|s| s.parse::<u64>().ok()) {
+                    snap.rx_broadcast_by_iface.insert(name.clone(), bcast);
+                }
+                if let Some(lps) = r.get("loop-protect-status") {
+                    let low = lps.to_lowercase();
+                    if low.contains("loop") || low.contains("trigger") || low.contains("disabled") {
+                        snap.loop_protect_triggered_ifaces.push(name.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    snap
+}

@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>التشخيص الجنائي وخريطة الصناديق - القناص</title>
 <link rel="stylesheet" href="/static/alqanas-theme.css">
+<script src="/static/alqanas-theme.js"></script>
 <style>
   body { margin:0; padding:0 0 68px 0; font-family: system-ui, -apple-system, sans-serif; }
   .diag-wrap { max-width: 1120px; margin: 0 auto; padding: 12px; }
@@ -12,16 +13,17 @@
   .diag-title { font-size:18px; font-weight:700; display:flex; align-items:center; gap:8px; }
   .diag-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
   .dtab { padding:8px 14px; border-radius:10px; border:1px solid rgba(148,163,184,.25); background:rgba(30,41,59,.55); color:inherit; cursor:pointer; font-weight:600; font-size:13px; }
+  [data-theme="light"] .dtab { background:#f1f5f9; border-color:#cbd5e1; color:#0f172a; }
   .dtab.active { background:#0ea5e9; color:#fff; border-color:#0ea5e9; }
   .dpanel { background:rgba(15,23,42,.68); border:1px solid rgba(148,163,184,.2); border-radius:14px; padding:14px; margin-bottom:14px; }
-  [data-theme="light"] .dpanel { background:#fff; border-color:#e2e8f0; }
+  [data-theme="light"] .dpanel { background:#fff; border-color:#e2e8f0; color:#0f172a; }
   .kpi-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:14px; }
   .kpi-box { padding:12px; border-radius:12px; background:rgba(30,41,59,.55); border:1px solid rgba(148,163,184,.18); text-align:center; }
-  [data-theme="light"] .kpi-box { background:#f8fafc; border-color:#e2e8f0; }
+  [data-theme="light"] .kpi-box { background:#f8fafc; border-color:#e2e8f0; color:#0f172a; }
   .kpi-num { font-size:22px; font-weight:800; }
   .kpi-lbl { font-size:12px; opacity:.8; margin-top:2px; }
   .vcard { border-radius:12px; padding:12px; margin-bottom:10px; border-right:4px solid #0ea5e9; background:rgba(30,41,59,.5); }
-  [data-theme="light"] .vcard { background:#f8fafc; }
+  [data-theme="light"] .vcard { background:#f8fafc; color:#0f172a; }
   .vcard.CRITICAL { border-right-color:#ef4444; }
   .vcard.WARNING { border-right-color:#f59e0b; }
   .vcard.INFO { border-right-color:#10b981; }
@@ -29,11 +31,13 @@
   .vbadge { font-size:11px; padding:2px 8px; border-radius:999px; background:rgba(14,165,233,.2); }
   .vbadge.crit { background:rgba(239,68,68,.2); color:#fca5a5; }
   .vbadge.warn { background:rgba(245,158,11,.2); color:#fcd34d; }
+  [data-theme="light"] .vbadge.crit { color:#b91c1c; }
+  [data-theme="light"] .vbadge.warn { color:#b45309; }
   .vact { font-size:13px; margin-top:6px; opacity:.92; }
-  .vmeta { font-size:11px; opacity:.7; margin-top:5px; direction:ltr; text-align:right; }
+  .vmeta { font-size:11px; opacity:.7; margin-top:5px; direction:ltr; text-align:right; word-break:break-word; }
   .tree-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px; }
   .box-card { border-radius:12px; padding:12px; background:rgba(30,41,59,.5); border:1px solid rgba(148,163,184,.2); }
-  [data-theme="light"] .box-card { background:#f8fafc; border-color:#e2e8f0; }
+  [data-theme="light"] .box-card { background:#f8fafc; border-color:#e2e8f0; color:#0f172a; }
   .form-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px; }
   .finput { width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid rgba(148,163,184,.3); background:rgba(15,23,42,.5); color:inherit; font-size:13px; }
   [data-theme="light"] .finput { background:#fff; border-color:#cbd5e1; color:#0f172a; }
@@ -46,6 +50,7 @@
   .sbtn.del { background:#dc2626; }
   .sbtn.ok { background:#059669; }
   .fixed-footer { position:fixed; bottom:0; left:0; right:0; padding:8px 14px; text-align:center; font-size:12px; background:rgba(15,23,42,.92); border-top:1px solid rgba(148,163,184,.18); z-index:40; }
+  [data-theme="light"] .fixed-footer { background:rgba(248,250,252,.96); color:#0f172a; border-top-color:#e2e8f0; }
 </style>
 </head>
 <body>
@@ -54,6 +59,7 @@
     <div class="diag-title">🩺 التشخيص الجنائي وخريطة الصناديق</div>
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
       <a class="sbtn alt" href="/noc" style="text-decoration:none;">← العودة إلى NOC</a>
+      <button class="sbtn alt" id="btnThemeToggle" onclick="toggleDiagTheme()">☀️ نهاري</button>
       <button class="sbtn ok" id="btnDeployAgent" onclick="deployAgentAll()">📦 نشر الصندوق الأسود (AP Agent)</button>
       <button class="sbtn" onclick="refreshAll()">↻ تحديث</button>
     </div>
@@ -121,7 +127,7 @@
       <h3 style="margin:0 0 10px 0; font-size:15px;">إضافة جهاز مصرّح به (مستقبل / مكرر إشارة / Bypass خاص)</h3>
       <div class="form-grid">
         <input class="finput" id="wMac" placeholder="عنوان MAC (مثال: AA:BB:CC:DD:EE:FF)" style="direction:ltr;">
-        <input class="finput" id="wLabel" placeholder="الوصف (مثال: مستقبل مستقبل فرعي معتمد)">
+        <input class="finput" id="wLabel" placeholder="الوصف (مثال: مستقبل فرعي معتمد)">
       </div>
       <div class="btn-row">
         <button class="sbtn ok" onclick="addWhitelist()">✓ إضافة إلى الاستثناءات</button>
@@ -136,6 +142,35 @@
 <script>
 const CSRF_TOKEN = "{{ csrf_token }}";
 let topoData = { boxes: [], ap_to_box: {}, devices: [], whitelist: [], peer_map: {} };
+
+function escapeHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function applyDiagTheme(theme) {
+  const t = (theme === 'light') ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  const btn = document.getElementById('btnThemeToggle');
+  if (btn) btn.textContent = (t === 'light') ? '🌙 ليلي' : '☀️ نهاري';
+}
+
+function toggleDiagTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  const nxt = (cur === 'light') ? 'dark' : 'light';
+  try { localStorage.setItem('alqanas_theme', nxt); } catch (e) {}
+  applyDiagTheme(nxt);
+}
+
+(function initTheme() {
+  let saved = 'dark';
+  try { saved = localStorage.getItem('alqanas_theme') || document.documentElement.getAttribute('data-theme') || 'dark'; } catch (e) {}
+  applyDiagTheme(saved);
+})();
 
 function switchDiagTab(tab) {
   document.getElementById('secVerdicts').style.display = tab === 'verdicts' ? '' : 'none';
@@ -166,6 +201,10 @@ async function refreshAll() {
   renderWhitelist(tRes.whitelist || []);
 }
 
+function safeSeverity(sev) {
+  return (sev === 'CRITICAL' || sev === 'WARNING' || sev === 'INFO') ? sev : 'INFO';
+}
+
 function renderSummary(data) {
   const active = data.active || [];
   const supp = data.suppressed || [];
@@ -180,17 +219,18 @@ function renderSummary(data) {
     al.innerHTML = '<div style="opacity:.75; font-size:13px;">الشبكة مستقرة — لا توجد أسباب جذرية نشطة الآن.</div>';
   } else {
     al.innerHTML = active.map(v => {
-      const bcls = v.severity === 'CRITICAL' ? 'crit' : (v.severity === 'WARNING' ? 'warn' : '');
+      const sev = safeSeverity(v.severity);
+      const bcls = sev === 'CRITICAL' ? 'crit' : (sev === 'WARNING' ? 'warn' : '');
       let extraBtn = '';
       if (v.fault_code === 'AP_CONFIG_TAMPERED') {
-        extraBtn = `<button class="sbtn ok" onclick="ackCfg('${v.target_id}')">✓ اعتماد الإعدادات كمرجع جديد</button>`;
+        extraBtn = `<button class="sbtn ok" data-act="ack-cfg" data-val="${escapeHtml(v.target_id)}">✓ اعتماد الإعدادات كمرجع جديد</button>`;
       } else if (v.module_id === 'M5_DUPLICATE_MAC' && v.scope === 'CLIENT') {
-        extraBtn = `<button class="sbtn alt" onclick="quickWhitelist('${v.target_id}')">✓ استثناء هذا الجهاز</button>`;
+        extraBtn = `<button class="sbtn alt" data-act="quick-wl" data-val="${escapeHtml(v.target_id)}">✓ استثناء هذا الجهاز</button>`;
       }
-      return `<div class="vcard ${v.severity}">
-        <div class="vhead"><span>${v.fault_code} — ${v.target_id}</span><span class="vbadge ${bcls}">${v.severity} | ${v.confidence}%</span></div>
-        <div class="vact">${v.action || ''}</div>
-        <div class="vmeta">${JSON.stringify(v.evidence || {})}</div>
+      return `<div class="vcard ${sev}">
+        <div class="vhead"><span>${escapeHtml(v.fault_code)} — ${escapeHtml(v.target_id)}</span><span class="vbadge ${bcls}">${escapeHtml(sev)} | ${escapeHtml(v.confidence)}%</span></div>
+        <div class="vact">${escapeHtml(v.action || '')}</div>
+        <div class="vmeta">${escapeHtml(JSON.stringify(v.evidence || {}))}</div>
         ${extraBtn ? '<div class="btn-row">' + extraBtn + '</div>' : ''}
       </div>`;
     }).join('');
@@ -200,13 +240,16 @@ function renderSummary(data) {
   if (!hist.length) {
     hl.innerHTML = '<div style="opacity:.7; font-size:13px;">لا توجد أحداث مسجّلة في السجل الجنائي بعد.</div>';
   } else {
-    hl.innerHTML = hist.slice(0, 30).map(h => `
-      <div class="vcard ${h.severity}" style="padding:8px 10px;">
+    hl.innerHTML = hist.slice(0, 30).map(h => {
+      const sev = safeSeverity(h.severity);
+      const ts = (h.ts_utc || '').slice(0, 19).replace('T', ' ');
+      return `<div class="vcard ${sev}" style="padding:8px 10px;">
         <div class="vhead" style="font-size:12px;">
-          <span>[${h.event}] ${h.fault_code} — ${h.target_id}</span>
-          <span style="opacity:.75; direction:ltr;">${(h.ts_utc || '').slice(0,19).replace('T',' ')}</span>
+          <span>[${escapeHtml(h.event)}] ${escapeHtml(h.fault_code)} — ${escapeHtml(h.target_id)}</span>
+          <span style="opacity:.75; direction:ltr;">${escapeHtml(ts)}</span>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
   }
 }
 
@@ -219,13 +262,13 @@ function renderTopology(t) {
   const sel = document.getElementById('fParent');
   const curVal = sel.value;
   sel.innerHTML = '<option value="">يتغذى من: المنفذ الرئيسي مباشرة</option>' +
-    boxes.map(b => `<option value="${b.id}">${b.name} (${b.line_name || b.bridge_port || b.id})</option>`).join('');
+    boxes.map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)} (${escapeHtml(b.line_name || b.bridge_port || b.id)})</option>`).join('');
   sel.value = curVal;
 
   const picks = document.getElementById('apCheckboxes');
   picks.innerHTML = devs.map(d => {
     const lbl = d.hostname ? `${d.ip} (${d.hostname})` : d.ip;
-    return `<label class="ap-pick"><input type="checkbox" class="ap-cb" value="${d.ip}"><span>${lbl}</span></label>`;
+    return `<label class="ap-pick"><input type="checkbox" class="ap-cb" value="${escapeHtml(d.ip)}"><span>${escapeHtml(lbl)}</span></label>`;
   }).join('') || '<div style="opacity:.7; font-size:12px;">لا توجد أكسسات مكتشفة بعد.</div>';
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -241,15 +284,15 @@ function renderTopology(t) {
     const aps = Object.entries(apMap).filter(([ip, bid]) => bid === b.id).map(([ip]) => ip);
     const parentName = b.parent_box_id && byId[b.parent_box_id] ? byId[b.parent_box_id].name : 'المنفذ الرئيسي مباشرة';
     const inMaint = b.maintenance_until > nowSec;
-    const apBadges = aps.map(ip => `<span class="vbadge" style="margin:2px;">${ip}${peers[ip] ? ' ↔ ' + peers[ip] : ''}</span>`).join(' ');
+    const apBadges = aps.map(ip => `<span class="vbadge" style="margin:2px;">${escapeHtml(ip)}${peers[ip] ? ' ↔ ' + escapeHtml(peers[ip]) : ''}</span>`).join(' ');
     return `<div class="box-card">
-      <div class="vhead"><span>📦 ${b.name}</span><span class="vbadge">${b.line_name || b.bridge_port || ''}</span></div>
-      <div style="font-size:12px; opacity:.8; margin-top:4px;">يتغذى من: <b>${parentName}</b> ${b.location_note ? ' | الموقع: ' + b.location_note : ''}</div>
+      <div class="vhead"><span>📦 ${escapeHtml(b.name)}</span><span class="vbadge">${escapeHtml(b.line_name || b.bridge_port || '')}</span></div>
+      <div style="font-size:12px; opacity:.8; margin-top:4px;">يتغذى من: <b>${escapeHtml(parentName)}</b>${b.location_note ? ' | الموقع: ' + escapeHtml(b.location_note) : ''}</div>
       <div style="margin-top:6px;">${apBadges || '<span style="font-size:12px; opacity:.6;">بدون أكسسات</span>'}</div>
       <div class="btn-row">
-        <button class="sbtn alt" onclick="editBox('${b.id}')">تعديل</button>
-        <button class="sbtn warn" onclick="toggleMaint('${b.id}', ${inMaint ? 0 : 2})">${inMaint ? 'إيقاف الصيانة' : '🔧 صيانة ساعتين'}</button>
-        <button class="sbtn del" onclick="delBox('${b.id}')">حذف</button>
+        <button class="sbtn alt" data-act="edit-box" data-val="${escapeHtml(b.id)}">تعديل</button>
+        <button class="sbtn warn" data-act="maint-box" data-val="${escapeHtml(b.id)}" data-hours="${inMaint ? 0 : 2}">${inMaint ? 'إيقاف الصيانة' : '🔧 صيانة ساعتين'}</button>
+        <button class="sbtn del" data-act="del-box" data-val="${escapeHtml(b.id)}">حذف</button>
       </div>
     </div>`;
   }).join('');
@@ -263,10 +306,23 @@ function renderWhitelist(list) {
   }
   el.innerHTML = list.map(w => `
     <div class="vcard INFO" style="display:flex; justify-content:space-between; align-items:center;">
-      <div><b style="direction:ltr; display:inline-block;">${w.mac}</b> — ${w.label || ''}</div>
-      <button class="sbtn del" onclick="delWhitelist('${w.mac}')">إزالة</button>
+      <div><b style="direction:ltr; display:inline-block;">${escapeHtml(w.mac)}</b> — ${escapeHtml(w.label || '')}</div>
+      <button class="sbtn del" data-act="del-wl" data-val="${escapeHtml(w.mac)}">إزالة</button>
     </div>`).join('');
 }
+
+document.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const act = btn.getAttribute('data-act');
+  const val = btn.getAttribute('data-val') || '';
+  if (act === 'ack-cfg') ackCfg(val);
+  else if (act === 'quick-wl') quickWhitelist(val);
+  else if (act === 'edit-box') editBox(val);
+  else if (act === 'del-box') delBox(val);
+  else if (act === 'maint-box') toggleMaint(val, parseInt(btn.getAttribute('data-hours') || '0', 10));
+  else if (act === 'del-wl') delWhitelist(val);
+});
 
 function editBox(bid) {
   const b = (topoData.boxes || []).find(x => x.id === bid);

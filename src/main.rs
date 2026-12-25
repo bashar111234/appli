@@ -58,6 +58,7 @@ const TPL_LOGIN: &str = include_str!("../assets/templates/login.html");
 const TPL_SETUP: &str = include_str!("../assets/templates/setup.html");
 const TPL_INDEX: &str = include_str!("../assets/templates/index.html");
 const TPL_NOC: &str = include_str!("../assets/templates/noc.html");
+const TPL_DIAG: &str = include_str!("../assets/templates/diag.html");
 const TPL_WIZARD_MODAL: &str = include_str!("../assets/templates/_wizard_modal.html");
 const STATIC_CSS: &[u8] = include_bytes!("../assets/static/alqanas-theme.css");
 const STATIC_JS: &[u8] = include_bytes!("../assets/static/alqanas-theme.js");
@@ -1794,7 +1795,14 @@ async fn vendor_guard_mw(
 
     if state.db.get_setting("tunnel_only", "0") == "1" {
         let via_cf = headers.contains_key("cf-ray") || headers.contains_key("cf-connecting-ip");
-        if !via_cf {
+        let host_hdr = headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let via_rescue = host_hdr == "192.168.99.1" || host_hdr.starts_with("192.168.99.1:");
+        let (sess_chk, _) = get_or_csrf(&state, &headers);
+        let root_bypass = is_root(&sess_chk);
+        if !via_cf && !via_rescue && !root_bypass {
             let msg = "الدخول المحلي معطّل على هذا الجهاز — يرجى الدخول عبر الرابط السحابي الرسمي فقط.";
             if path.starts_with("/api/") {
                 return json_err(StatusCode::FORBIDDEN, msg);
@@ -2913,8 +2921,24 @@ async fn api_export_fleet_backup(State(state): State<Arc<AppState>>, headers: He
     if let Err(e) = require_login_api(&sess) {
         return e;
     }
-    let db_path = std::path::PathBuf::from(state.db.db_path());
-    match fs::read(&db_path) {
+    if !is_root(&sess) {
+        return json_err(StatusCode::FORBIDDEN, "Root access required");
+    }
+    let tmp_path = std::path::PathBuf::from("/tmp/alqanas_fleet_export_tmp.db");
+    let _ = fs::remove_file(&tmp_path);
+    let vacuum_ok = state.db.with_conn(|c| {
+        let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        c.execute("VACUUM INTO ?1", rusqlite::params![tmp_path.to_string_lossy().as_ref()]).is_ok()
+    });
+    let read_res = if vacuum_ok && tmp_path.exists() {
+        let r = fs::read(&tmp_path);
+        let _ = fs::remove_file(&tmp_path);
+        r
+    } else {
+        let db_path = std::path::PathBuf::from(state.db.db_path());
+        fs::read(&db_path)
+    };
+    match read_res {
         Ok(bytes) => {
             let fname = format!("alqanas-backup-{}.db", chrono::Local::now().format("%Y%m%d-%H%M"));
             let mut resp = bytes.into_response();
@@ -4764,6 +4788,7 @@ async fn main() {
     jinja.add_template("setup.html", TPL_SETUP).expect("setup.html");
     jinja.add_template("index.html", TPL_INDEX).expect("index.html");
     jinja.add_template("noc.html", TPL_NOC).expect("noc.html");
+    jinja.add_template("diag.html", TPL_DIAG).expect("diag.html");
     jinja.add_template("_wizard_modal.html", TPL_WIZARD_MODAL).expect("_wizard_modal.html");
 
     let init_interval = db
@@ -5155,12 +5180,12 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
         let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
         let mut rows_out = Vec::new();
         if let Ok(mut st) = c.prepare(
-            "SELECT ip, COALESCE(status,''), COALESCE(model,''), COALESCE(ssh_open,0), COALESCE(has_snmpd,0) FROM devices"
+            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0) FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip"
         ) {
             if let Ok(rows) = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
@@ -5183,18 +5208,11 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
             .and_then(|d| d.get("uptime_sec"))
             .and_then(|v| v.as_i64())
     };
-    let mt = diagnostics::models::MtSnapshot {
-        ok: mt_any_ok,
-        uptime_sec: mt_uptime,
-        local_carrier: 1,
-        ..Default::default()
-    };
+    let mt = mikrotik::fetch_diag_mt_snapshot(&state.db, mt_any_ok, mt_uptime).await;
 
     let tier_a_online: Vec<String> = dev_rows
         .iter()
-        .filter(|(_, status, _, ssh_open, _)| {
-            *ssh_open > 0 && (status.eq_ignore_ascii_case("online") || status.eq_ignore_ascii_case("up"))
-        })
+        .filter(|(_, online_flag, _, ssh_open, _)| *ssh_open > 0 && *online_flag > 0)
         .map(|(ip, _, _, _, _)| ip.clone())
         .collect();
 
@@ -5219,8 +5237,8 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
         });
         diagnostics::collector::apply_probe_to_ap_state(ap, pr, now_epoch);
     }
-    for (ip, status, model, ssh_open, has_snmpd) in dev_rows {
-        let alive = status.eq_ignore_ascii_case("online") || status.eq_ignore_ascii_case("up");
+    for (ip, online_flag, model, ssh_open, has_snmpd) in dev_rows {
+        let alive = online_flag > 0;
         let tier = if ssh_open > 0 {
             "A"
         } else if has_snmpd > 0 {
@@ -5299,7 +5317,7 @@ async fn api_diag_deploy_agent(
             ips.push(ip.clone());
         } else if deploy_all {
             if let Ok(mut st) = c.prepare(
-                "SELECT ip FROM devices WHERE COALESCE(ssh_open,0) > 0 AND LOWER(COALESCE(status,'')) IN ('online','up')"
+                "SELECT d.ip FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE COALESCE(d.ssh_open,0) > 0 AND COALESCE(s.online,0) = 1"
             ) {
                 if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
                     for r in rows.flatten() {
