@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 mod config;
+mod diagnostics;
 mod db;
 mod mikrotik;
 mod packs;
@@ -175,6 +176,7 @@ struct AppState {
     ssh_kill_tx: broadcast::Sender<()>,
     sec: security::SecurityEngine,
     login_sem: Arc<Semaphore>,
+    diag_engine: Mutex<diagnostics::DiagnosticEngine>,
 }
 
 impl AppState {
@@ -1054,8 +1056,9 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             .map(|arr| arr.iter().any(|r| r.get("online").and_then(|v| v.as_bool()).unwrap_or(false)))
             .unwrap_or(false);
     let dur = start.elapsed().as_millis() as u64;
-    let mut pm = state.poll_meta.lock().unwrap();
-    pm.polling = false;
+    {
+        let mut pm = state.poll_meta.lock().unwrap();
+        pm.polling = false;
     pm.last_poll_ts = tz_now;
     pm.last_duration_ms = dur;
     pm.last_poll_instant = Some(Instant::now());
@@ -1068,7 +1071,9 @@ async fn run_poll_cycle(state: Arc<AppState>) {
     } else {
         pm.last_error.clear();
     }
-    pm.mt_payload = mt_payload;
+        pm.mt_payload = mt_payload;
+    }
+    run_diagnostics_cycle_hook(&state, mt_any_ok).await;
 }
 
 fn record_ram_snapshot(state: &AppState) {
@@ -4798,6 +4803,7 @@ async fn main() {
         ssh_kill_tx: broadcast::channel::<()>(16).0,
         sec: security::SecurityEngine::init(&cfg),
         login_sem: Arc::new(Semaphore::new(2)),
+        diag_engine: Mutex::new(diagnostics::DiagnosticEngine::new(chrono::Utc::now().timestamp())),
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
@@ -4811,6 +4817,16 @@ async fn main() {
         .route("/", get(page_index))
         .route("/dashboard", get(page_index))
         .route("/noc", get(page_noc))
+        .route("/diag", get(page_diag))
+        .route("/api/diag/summary", get(api_diag_summary))
+        .route("/api/diag/topology", get(api_diag_topology))
+        .route("/api/diag/box/save", post(api_diag_box_save))
+        .route("/api/diag/box/delete", post(api_diag_box_delete))
+        .route("/api/diag/box/maintenance", post(api_diag_box_maintenance))
+        .route("/api/diag/whitelist/add", post(api_diag_whitelist_add))
+        .route("/api/diag/whitelist/remove", post(api_diag_whitelist_remove))
+        .route("/api/diag/ack_config", post(api_diag_ack_config))
+        .route("/api/diag/deploy_agent", post(api_diag_deploy_agent))
         .route("/static/alqanas-theme.css", get(serve_css))
         .route("/static/alqanas-theme.js", get(serve_js))
         .route("/uploads/:filename", get(serve_upload))
@@ -4918,4 +4934,404 @@ async fn main() {
         cfg.db_path.display()
     );
     axum::serve(listener, app).await.expect("Server error");
+}
+
+
+// =============================================================================
+// Wave 4B: Forensic Diagnostics Page & Tree Topology APIs
+// =============================================================================
+
+async fn page_diag(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, csrf) = get_or_csrf(&state, &headers);
+    let sd = match sess {
+        Some(s) if s.logged_in => s,
+        _ => return Redirect::to("/login").into_response(),
+    };
+    let tmpl = match state.jinja.get_template("diag.html") {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Template error: {}", e)).into_response(),
+    };
+    let rendered = tmpl
+        .render(minijinja::context! {
+            csrf_token => csrf,
+            username => sd.username,
+            is_root => (sd.role == "root"),
+        })
+        .unwrap_or_else(|e| format!("Render error: {}", e));
+    Html(rendered).into_response()
+}
+
+async fn api_diag_summary(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let (active, suppressed) = {
+        let eng = state.diag_engine.lock().unwrap();
+        let mut act = Vec::new();
+        let mut sup = Vec::new();
+        for v in eng.correlator.open_verdicts.values() {
+            if v.suppressed_by.is_some() { sup.push(v.clone()); } else { act.push(v.clone()); }
+        }
+        (act, sup)
+    };
+    let history = state.db.with_conn(|c| {
+        diagnostics::storage::list_recent_verdicts(c, 50).unwrap_or_default()
+    });
+    Json(json!({
+        "ok": true,
+        "active": active,
+        "suppressed": suppressed,
+        "history": history
+    })).into_response()
+}
+
+async fn api_diag_topology(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let (topo_in, wl, devs) = state.db.with_conn(|c| {
+        let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
+        let w = diagnostics::storage::list_whitelist(c).unwrap_or_default();
+        let mut dlist = Vec::new();
+        if let Ok(mut st) = c.prepare("SELECT ip, COALESCE(custom_name, hostname, '') FROM devices ORDER BY ip") {
+            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for row in rows.flatten() {
+                    dlist.push(json!({"ip": row.0, "hostname": row.1}));
+                }
+            }
+        }
+        (t, w, dlist)
+    });
+
+    let tree = diagnostics::topology::TopologyTree::build(topo_in.clone());
+    let mut peer_map = HashMap::new();
+    for ip in topo_in.ap_to_box.keys() {
+        if let Some(peer) = tree.resolve_peer_ip(ip) {
+            peer_map.insert(ip.clone(), peer);
+        }
+    }
+    let wl_json: Vec<Value> = wl
+        .into_iter()
+        .map(|(mac, label, created_at)| json!({"mac": mac, "label": label, "created_at": created_at}))
+        .collect();
+
+    Json(json!({
+        "ok": true,
+        "boxes": topo_in.boxes,
+        "ap_to_box": topo_in.ap_to_box,
+        "peer_map": peer_map,
+        "whitelist": wl_json,
+        "devices": devs
+    })).into_response()
+}
+
+async fn api_diag_box_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+
+    let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if id.is_empty() || name.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "id and name are required");
+    }
+    let parent = payload
+        .get("parent_box_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != &id);
+    let node = diagnostics::models::BoxNode {
+        id: id.clone(),
+        name,
+        location_note: payload.get("location_note").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        line_name: payload.get("line_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        bridge_port: payload.get("bridge_port").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        parent_box_id: parent,
+        maintenance_until: 0,
+    };
+    let ap_ips: Vec<String> = payload
+        .get("ap_ips")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+
+    let res = state.db.with_conn(|c| -> Result<(), String> {
+        diagnostics::storage::upsert_box(c, &node)?;
+        diagnostics::storage::replace_box_aps(c, &id, &ap_ips)?;
+        Ok(())
+    });
+    match res {
+        Ok(_) => Json(json!({"ok": true, "id": id})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_diag_box_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if id.is_empty() { return json_err(StatusCode::BAD_REQUEST, "id required"); }
+    match state.db.with_conn(|c| diagnostics::storage::delete_box(c, id)) {
+        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_diag_box_maintenance(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let hours = payload.get("hours").and_then(|v| v.as_i64()).unwrap_or(0);
+    let until = if hours > 0 { chrono::Utc::now().timestamp() + hours * 3600 } else { 0 };
+    match state.db.with_conn(|c| diagnostics::storage::set_box_maintenance(c, id, until)) {
+        Ok(_) => Json(json!({"ok": true, "maintenance_until": until})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_diag_whitelist_add(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let mac = payload.get("mac").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let label = payload.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if mac.is_empty() { return json_err(StatusCode::BAD_REQUEST, "mac required"); }
+    match state.db.with_conn(|c| diagnostics::storage::add_whitelist_mac(c, mac, label)) {
+        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_diag_whitelist_remove(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let mac = payload.get("mac").and_then(|v| v.as_str()).unwrap_or("").trim();
+    match state.db.with_conn(|c| diagnostics::storage::remove_whitelist_mac(c, mac)) {
+        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_diag_ack_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let ip = payload.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let ok = state.diag_engine.lock().unwrap().ack_config_baseline(ip);
+    Json(json!({"ok": ok})).into_response()
+}
+
+
+async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
+    let now_epoch = chrono::Utc::now().timestamp();
+    let (topo_in, dev_rows) = state.db.with_conn(|c| {
+        let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
+        let mut rows_out = Vec::new();
+        if let Ok(mut st) = c.prepare(
+            "SELECT ip, COALESCE(status,''), COALESCE(model,''), COALESCE(ssh_open,0), COALESCE(has_snmpd,0) FROM devices"
+        ) {
+            if let Ok(rows) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    rows_out.push(row);
+                }
+            }
+        }
+        (t, rows_out)
+    });
+
+    let tree = diagnostics::topology::TopologyTree::build(topo_in);
+
+    let mt_uptime = {
+        let pm = state.poll_meta.lock().unwrap();
+        pm.mt_payload
+            .get("dist")
+            .and_then(|d| d.get("uptime_sec"))
+            .and_then(|v| v.as_i64())
+    };
+    let mt = diagnostics::models::MtSnapshot {
+        ok: mt_any_ok,
+        uptime_sec: mt_uptime,
+        local_carrier: 1,
+        ..Default::default()
+    };
+
+    let tier_a_online: Vec<String> = dev_rows
+        .iter()
+        .filter(|(_, status, _, ssh_open, _)| {
+            *ssh_open > 0 && (status.eq_ignore_ascii_case("online") || status.eq_ignore_ascii_case("up"))
+        })
+        .map(|(ip, _, _, _, _)| ip.clone())
+        .collect();
+
+    let storm_paused = {
+        let eng = state.diag_engine.lock().unwrap();
+        eng.is_ssh_storm_paused(now_epoch)
+    };
+
+    let ssh_probes = if !storm_paused && !tier_a_online.is_empty() && diagnostics::collector::should_run_ssh_probe(now_epoch) {
+        let creds = state.db.get_ap_credentials(true);
+        diagnostics::collector::probe_tier_a_aps(tier_a_online, creds).await
+    } else {
+        Vec::new()
+    };
+
+    let mut eng = state.diag_engine.lock().unwrap();
+    for pr in &ssh_probes {
+        let ap = eng.aps.entry(pr.ip.clone()).or_insert_with(|| diagnostics::models::ApDiagState {
+            ip: pr.ip.clone(),
+            tier: "A".to_string(),
+            ..Default::default()
+        });
+        diagnostics::collector::apply_probe_to_ap_state(ap, pr, now_epoch);
+    }
+    for (ip, status, model, ssh_open, has_snmpd) in dev_rows {
+        let alive = status.eq_ignore_ascii_case("online") || status.eq_ignore_ascii_case("up");
+        let tier = if ssh_open > 0 {
+            "A"
+        } else if has_snmpd > 0 {
+            "B"
+        } else {
+            "C"
+        };
+        let enr = state.mt_runtime.lock().unwrap().get_ap_enrichment(&ip);
+        let mac = enr.get("mac").and_then(|v| v.as_str()).map(|x| x.to_uppercase());
+        let bport = enr
+            .get("bridge_port")
+            .or_else(|| enr.get("interface"))
+            .and_then(|v| v.as_str())
+            .map(|x| x.to_string());
+
+        let ap = eng.aps.entry(ip.clone()).or_insert_with(|| diagnostics::models::ApDiagState {
+            ip: ip.clone(),
+            tier: tier.to_string(),
+            ..Default::default()
+        });
+        ap.tier = tier.to_string();
+        if !model.is_empty() {
+            ap.model = model;
+        }
+        if mac.is_some() {
+            ap.mac = mac;
+        }
+        if bport.is_some() {
+            ap.bridge_port = bport;
+        }
+        ap.alive = alive;
+        if alive {
+            ap.offline_since_sec = None;
+        } else if ap.offline_since_sec.is_none() {
+            ap.offline_since_sec = Some(now_epoch);
+        }
+    }
+
+    let (_act, _sup, deltas) = eng.run_normal_cycle(now_epoch, &tree, &mt);
+    drop(eng);
+
+    if !deltas.is_empty() {
+        let _ = state.db.with_conn(|c| diagnostics::storage::persist_verdict_deltas(c, &deltas));
+    }
+}
+
+async fn api_diag_deploy_agent(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+
+    let deploy_all = payload.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let single_ip = payload
+        .get("ip")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let explicit_gw = payload
+        .get("gw_ip")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let (topo_in, target_ips) = state.db.with_conn(|c| {
+        let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
+        let mut ips = Vec::new();
+        if let Some(ref ip) = single_ip {
+            ips.push(ip.clone());
+        } else if deploy_all {
+            if let Ok(mut st) = c.prepare(
+                "SELECT ip FROM devices WHERE COALESCE(ssh_open,0) > 0 AND LOWER(COALESCE(status,'')) IN ('online','up')"
+            ) {
+                if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                    for r in rows.flatten() {
+                        ips.push(r);
+                    }
+                }
+            }
+        }
+        (t, ips)
+    });
+
+    if target_ips.is_empty() {
+        return Json(json!({
+            "ok": false,
+            "error": "No online Tier A APs found for deployment",
+            "deployed": 0,
+            "failed": 0,
+            "results": []
+        })).into_response();
+    }
+
+    let tree = diagnostics::topology::TopologyTree::build(topo_in);
+    let creds = state.db.get_ap_credentials(true);
+    let results = diagnostics::collector::deploy_agent_to_targets(target_ips, creds, &tree, explicit_gw).await;
+    let deployed = results.iter().filter(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count();
+    let failed = results.len().saturating_sub(deployed);
+
+    Json(json!({
+        "ok": true,
+        "deployed": deployed,
+        "failed": failed,
+        "total": results.len(),
+        "results": results
+    })).into_response()
 }

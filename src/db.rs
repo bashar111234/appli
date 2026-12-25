@@ -403,6 +403,7 @@ impl Db {
                 status TEXT NOT NULL DEFAULT 'open'
             );"
         ).map_err(|e| format!("init_schema error: {}", e))?;
+        crate::diagnostics::storage::init_diag_tables(&conn)?;
         // Idempotent migrations for existing fleet.db created by earlier Rust lab build
         let migrations = [
             "ALTER TABLE mikrotik_samples ADD COLUMN admin_online INTEGER DEFAULT 0",
@@ -1991,6 +1992,7 @@ impl Db {
                  DELETE FROM device_backups;
                  DELETE FROM temp_ssh_sessions;",
             );
+            let _ = crate::diagnostics::storage::wipe_diag_tables(&conn);
             cnt
         };
         let net_cnt = self.bump_vendor_counter("vendor_networks_count", 1);
@@ -2176,5 +2178,13 @@ impl Db {
             "rollup_rows": rollup_rows,
             "db_size_kb": db_size_kb,
         })
+    }
+
+    pub fn with_conn<F, T>(&self, f: F) -> T
+    where
+        F: FnOnce(&rusqlite::Connection) -> T,
+    {
+        let conn = self.conn.lock().unwrap();
+        f(&conn)
     }
 }

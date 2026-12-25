@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>التشخيص الجنائي وخريطة الصناديق - القناص</title>
+<link rel="stylesheet" href="/static/alqanas-theme.css">
+<style>
+  body { margin:0; padding:0 0 68px 0; font-family: system-ui, -apple-system, sans-serif; }
+  .diag-wrap { max-width: 1120px; margin: 0 auto; padding: 12px; }
+  .diag-top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  .diag-title { font-size:18px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .diag-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .dtab { padding:8px 14px; border-radius:10px; border:1px solid rgba(148,163,184,.25); background:rgba(30,41,59,.55); color:inherit; cursor:pointer; font-weight:600; font-size:13px; }
+  .dtab.active { background:#0ea5e9; color:#fff; border-color:#0ea5e9; }
+  .dpanel { background:rgba(15,23,42,.68); border:1px solid rgba(148,163,184,.2); border-radius:14px; padding:14px; margin-bottom:14px; }
+  [data-theme="light"] .dpanel { background:#fff; border-color:#e2e8f0; }
+  .kpi-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:14px; }
+  .kpi-box { padding:12px; border-radius:12px; background:rgba(30,41,59,.55); border:1px solid rgba(148,163,184,.18); text-align:center; }
+  [data-theme="light"] .kpi-box { background:#f8fafc; border-color:#e2e8f0; }
+  .kpi-num { font-size:22px; font-weight:800; }
+  .kpi-lbl { font-size:12px; opacity:.8; margin-top:2px; }
+  .vcard { border-radius:12px; padding:12px; margin-bottom:10px; border-right:4px solid #0ea5e9; background:rgba(30,41,59,.5); }
+  [data-theme="light"] .vcard { background:#f8fafc; }
+  .vcard.CRITICAL { border-right-color:#ef4444; }
+  .vcard.WARNING { border-right-color:#f59e0b; }
+  .vcard.INFO { border-right-color:#10b981; }
+  .vhead { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-weight:700; font-size:14px; }
+  .vbadge { font-size:11px; padding:2px 8px; border-radius:999px; background:rgba(14,165,233,.2); }
+  .vbadge.crit { background:rgba(239,68,68,.2); color:#fca5a5; }
+  .vbadge.warn { background:rgba(245,158,11,.2); color:#fcd34d; }
+  .vact { font-size:13px; margin-top:6px; opacity:.92; }
+  .vmeta { font-size:11px; opacity:.7; margin-top:5px; direction:ltr; text-align:right; }
+  .tree-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px; }
+  .box-card { border-radius:12px; padding:12px; background:rgba(30,41,59,.5); border:1px solid rgba(148,163,184,.2); }
+  [data-theme="light"] .box-card { background:#f8fafc; border-color:#e2e8f0; }
+  .form-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px; }
+  .finput { width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid rgba(148,163,184,.3); background:rgba(15,23,42,.5); color:inherit; font-size:13px; }
+  [data-theme="light"] .finput { background:#fff; border-color:#cbd5e1; color:#0f172a; }
+  .ap-picks { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:6px; max-height:190px; overflow:auto; padding:8px; border-radius:8px; border:1px solid rgba(148,163,184,.2); margin-top:8px; }
+  .ap-pick { display:flex; align-items:center; gap:6px; font-size:12px; padding:4px 6px; border-radius:6px; background:rgba(148,163,184,.08); }
+  .btn-row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  .sbtn { padding:6px 11px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:600; background:#0ea5e9; color:#fff; }
+  .sbtn.alt { background:#475569; }
+  .sbtn.warn { background:#d97706; }
+  .sbtn.del { background:#dc2626; }
+  .sbtn.ok { background:#059669; }
+  .fixed-footer { position:fixed; bottom:0; left:0; right:0; padding:8px 14px; text-align:center; font-size:12px; background:rgba(15,23,42,.92); border-top:1px solid rgba(148,163,184,.18); z-index:40; }
+</style>
+</head>
+<body>
+<div class="diag-wrap">
+  <div class="diag-top">
+    <div class="diag-title">🩺 التشخيص الجنائي وخريطة الصناديق</div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <a class="sbtn alt" href="/noc" style="text-decoration:none;">← العودة إلى NOC</a>
+      <button class="sbtn ok" id="btnDeployAgent" onclick="deployAgentAll()">📦 نشر الصندوق الأسود (AP Agent)</button>
+      <button class="sbtn" onclick="refreshAll()">↻ تحديث</button>
+    </div>
+  </div>
+
+  <div id="agentDeployStatus" style="display:none; padding:10px 12px; border-radius:10px; margin-bottom:12px; font-size:13px; background:rgba(14,165,233,.16); border:1px solid rgba(14,165,233,.35);"></div>
+
+  <div class="diag-tabs">
+    <button class="dtab active" id="tabBtnVerdicts" onclick="switchDiagTab('verdicts')">🩺 الأسباب الجذرية والتشخيص</button>
+    <button class="dtab" id="tabBtnTopo" onclick="switchDiagTab('topo')">🗺️ خريطة الصناديق (الشجرة)</button>
+    <button class="dtab" id="tabBtnWhite" onclick="switchDiagTab('white')">✓ الاستثناءات المصرّح بها</button>
+  </div>
+
+  <!-- TAB 1: VERDICTS -->
+  <div id="secVerdicts">
+    <div class="kpi-row">
+      <div class="kpi-box"><div class="kpi-num" id="kpiActive">0</div><div class="kpi-lbl">أسباب جذرية نشطة</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiSupp">0</div><div class="kpi-lbl">إنذارات فرعية مكتومة</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiBoxes">0</div><div class="kpi-lbl">صناديق مرسومة</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiMapped">0</div><div class="kpi-lbl">أكسسات مربوطة بالخريطة</div></div>
+    </div>
+
+    <div class="dpanel">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">الأسباب الجذرية النشطة الآن</h3>
+      <div id="activeList"><div style="opacity:.7; font-size:13px;">الشبكة سليمة — لا توجد أعطال نشطة حالياً.</div></div>
+    </div>
+
+    <div class="dpanel">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">السجل الجنائي الأخير</h3>
+      <div id="historyList"><div style="opacity:.7; font-size:13px;">لا يوجد سجل محفوظ بعد.</div></div>
+    </div>
+  </div>
+
+  <!-- TAB 2: TREE TOPOLOGY -->
+  <div id="secTopo" style="display:none;">
+    <div class="dpanel">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">إضافة / تعديل صندوق في الشجرة</h3>
+      <div class="form-grid">
+        <input class="finput" id="fBoxId" placeholder="معرّف الصندوق (مثال: box_1)">
+        <input class="finput" id="fBoxName" placeholder="اسم الصندوق (مثال: صندوق 1)">
+        <input class="finput" id="fLineName" placeholder="اسم الخط (مثال: الخط الشمالي)">
+        <input class="finput" id="fLocation" placeholder="وصف الموقع (مثال: عمارة البقالة)">
+        <input class="finput" id="fPort" placeholder="منفذ التوزيع (مثال: ether5)">
+        <select class="finput" id="fParent">
+          <option value="">يتغذى من: المنفذ الرئيسي مباشرة</option>
+        </select>
+      </div>
+      <div style="font-size:12px; margin-top:10px; opacity:.85;">اختر الأكسسات الموجودة داخل هذا الصندوق:</div>
+      <div class="ap-picks" id="apCheckboxes"></div>
+      <div class="btn-row">
+        <button class="sbtn ok" onclick="saveBox()">💾 حفظ الصندوق في الخريطة</button>
+        <button class="sbtn alt" onclick="clearBoxForm()">مسح الحقول</button>
+      </div>
+    </div>
+
+    <div class="dpanel">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">الصناديق المسجّلة وعلاقات التفرّع</h3>
+      <div class="tree-grid" id="boxesGrid"></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: WHITELIST -->
+  <div id="secWhite" style="display:none;">
+    <div class="dpanel">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">إضافة جهاز مصرّح به (مستقبل / مكرر إشارة / Bypass خاص)</h3>
+      <div class="form-grid">
+        <input class="finput" id="wMac" placeholder="عنوان MAC (مثال: AA:BB:CC:DD:EE:FF)" style="direction:ltr;">
+        <input class="finput" id="wLabel" placeholder="الوصف (مثال: مستقبل مستقبل فرعي معتمد)">
+      </div>
+      <div class="btn-row">
+        <button class="sbtn ok" onclick="addWhitelist()">✓ إضافة إلى الاستثناءات</button>
+      </div>
+      <div id="whiteListArea" style="margin-top:12px;"></div>
+    </div>
+  </div>
+</div>
+
+<div class="fixed-footer">نظام القناص للتشخيص الجنائي الذكي — ALQANAS NOC</div>
+
+<script>
+const CSRF_TOKEN = "{{ csrf_token }}";
+let topoData = { boxes: [], ap_to_box: {}, devices: [], whitelist: [], peer_map: {} };
+
+function switchDiagTab(tab) {
+  document.getElementById('secVerdicts').style.display = tab === 'verdicts' ? '' : 'none';
+  document.getElementById('secTopo').style.display = tab === 'topo' ? '' : 'none';
+  document.getElementById('secWhite').style.display = tab === 'white' ? '' : 'none';
+  document.getElementById('tabBtnVerdicts').classList.toggle('active', tab === 'verdicts');
+  document.getElementById('tabBtnTopo').classList.toggle('active', tab === 'topo');
+  document.getElementById('tabBtnWhite').classList.toggle('active', tab === 'white');
+}
+
+async function apiPost(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+    body: JSON.stringify(body || {})
+  });
+  return await r.json();
+}
+
+async function refreshAll() {
+  const [sRes, tRes] = await Promise.all([
+    fetch('/api/diag/summary').then(r => r.json()),
+    fetch('/api/diag/topology').then(r => r.json())
+  ]);
+  topoData = tRes;
+  renderSummary(sRes);
+  renderTopology(tRes);
+  renderWhitelist(tRes.whitelist || []);
+}
+
+function renderSummary(data) {
+  const active = data.active || [];
+  const supp = data.suppressed || [];
+  const hist = data.history || [];
+  document.getElementById('kpiActive').textContent = active.length;
+  document.getElementById('kpiSupp').textContent = supp.length;
+  document.getElementById('kpiBoxes').textContent = (topoData.boxes || []).length;
+  document.getElementById('kpiMapped').textContent = Object.keys(topoData.ap_to_box || {}).length;
+
+  const al = document.getElementById('activeList');
+  if (!active.length) {
+    al.innerHTML = '<div style="opacity:.75; font-size:13px;">الشبكة مستقرة — لا توجد أسباب جذرية نشطة الآن.</div>';
+  } else {
+    al.innerHTML = active.map(v => {
+      const bcls = v.severity === 'CRITICAL' ? 'crit' : (v.severity === 'WARNING' ? 'warn' : '');
+      let extraBtn = '';
+      if (v.fault_code === 'AP_CONFIG_TAMPERED') {
+        extraBtn = `<button class="sbtn ok" onclick="ackCfg('${v.target_id}')">✓ اعتماد الإعدادات كمرجع جديد</button>`;
+      } else if (v.module_id === 'M5_DUPLICATE_MAC' && v.scope === 'CLIENT') {
+        extraBtn = `<button class="sbtn alt" onclick="quickWhitelist('${v.target_id}')">✓ استثناء هذا الجهاز</button>`;
+      }
+      return `<div class="vcard ${v.severity}">
+        <div class="vhead"><span>${v.fault_code} — ${v.target_id}</span><span class="vbadge ${bcls}">${v.severity} | ${v.confidence}%</span></div>
+        <div class="vact">${v.action || ''}</div>
+        <div class="vmeta">${JSON.stringify(v.evidence || {})}</div>
+        ${extraBtn ? '<div class="btn-row">' + extraBtn + '</div>' : ''}
+      </div>`;
+    }).join('');
+  }
+
+  const hl = document.getElementById('historyList');
+  if (!hist.length) {
+    hl.innerHTML = '<div style="opacity:.7; font-size:13px;">لا توجد أحداث مسجّلة في السجل الجنائي بعد.</div>';
+  } else {
+    hl.innerHTML = hist.slice(0, 30).map(h => `
+      <div class="vcard ${h.severity}" style="padding:8px 10px;">
+        <div class="vhead" style="font-size:12px;">
+          <span>[${h.event}] ${h.fault_code} — ${h.target_id}</span>
+          <span style="opacity:.75; direction:ltr;">${(h.ts_utc || '').slice(0,19).replace('T',' ')}</span>
+        </div>
+      </div>`).join('');
+  }
+}
+
+function renderTopology(t) {
+  const boxes = t.boxes || [];
+  const devs = t.devices || [];
+  const apMap = t.ap_to_box || {};
+  const peers = t.peer_map || {};
+
+  const sel = document.getElementById('fParent');
+  const curVal = sel.value;
+  sel.innerHTML = '<option value="">يتغذى من: المنفذ الرئيسي مباشرة</option>' +
+    boxes.map(b => `<option value="${b.id}">${b.name} (${b.line_name || b.bridge_port || b.id})</option>`).join('');
+  sel.value = curVal;
+
+  const picks = document.getElementById('apCheckboxes');
+  picks.innerHTML = devs.map(d => {
+    const lbl = d.hostname ? `${d.ip} (${d.hostname})` : d.ip;
+    return `<label class="ap-pick"><input type="checkbox" class="ap-cb" value="${d.ip}"><span>${lbl}</span></label>`;
+  }).join('') || '<div style="opacity:.7; font-size:12px;">لا توجد أكسسات مكتشفة بعد.</div>';
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const byId = {};
+  boxes.forEach(b => byId[b.id] = b);
+
+  const grid = document.getElementById('boxesGrid');
+  if (!boxes.length) {
+    grid.innerHTML = '<div style="opacity:.75; font-size:13px;">لم يتم رسم أي صندوق بعد — أضف أول صندوق من النموذج أعلاه.</div>';
+    return;
+  }
+  grid.innerHTML = boxes.map(b => {
+    const aps = Object.entries(apMap).filter(([ip, bid]) => bid === b.id).map(([ip]) => ip);
+    const parentName = b.parent_box_id && byId[b.parent_box_id] ? byId[b.parent_box_id].name : 'المنفذ الرئيسي مباشرة';
+    const inMaint = b.maintenance_until > nowSec;
+    const apBadges = aps.map(ip => `<span class="vbadge" style="margin:2px;">${ip}${peers[ip] ? ' ↔ ' + peers[ip] : ''}</span>`).join(' ');
+    return `<div class="box-card">
+      <div class="vhead"><span>📦 ${b.name}</span><span class="vbadge">${b.line_name || b.bridge_port || ''}</span></div>
+      <div style="font-size:12px; opacity:.8; margin-top:4px;">يتغذى من: <b>${parentName}</b> ${b.location_note ? ' | الموقع: ' + b.location_note : ''}</div>
+      <div style="margin-top:6px;">${apBadges || '<span style="font-size:12px; opacity:.6;">بدون أكسسات</span>'}</div>
+      <div class="btn-row">
+        <button class="sbtn alt" onclick="editBox('${b.id}')">تعديل</button>
+        <button class="sbtn warn" onclick="toggleMaint('${b.id}', ${inMaint ? 0 : 2})">${inMaint ? 'إيقاف الصيانة' : '🔧 صيانة ساعتين'}</button>
+        <button class="sbtn del" onclick="delBox('${b.id}')">حذف</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderWhitelist(list) {
+  const el = document.getElementById('whiteListArea');
+  if (!list.length) {
+    el.innerHTML = '<div style="opacity:.7; font-size:12px;">لا توجد أجهزة مستثناة حالياً.</div>';
+    return;
+  }
+  el.innerHTML = list.map(w => `
+    <div class="vcard INFO" style="display:flex; justify-content:space-between; align-items:center;">
+      <div><b style="direction:ltr; display:inline-block;">${w.mac}</b> — ${w.label || ''}</div>
+      <button class="sbtn del" onclick="delWhitelist('${w.mac}')">إزالة</button>
+    </div>`).join('');
+}
+
+function editBox(bid) {
+  const b = (topoData.boxes || []).find(x => x.id === bid);
+  if (!b) return;
+  document.getElementById('fBoxId').value = b.id;
+  document.getElementById('fBoxName').value = b.name;
+  document.getElementById('fLineName').value = b.line_name || '';
+  document.getElementById('fLocation').value = b.location_note || '';
+  document.getElementById('fPort').value = b.bridge_port || '';
+  document.getElementById('fParent').value = b.parent_box_id || '';
+  const apMap = topoData.ap_to_box || {};
+  document.querySelectorAll('.ap-cb').forEach(cb => { cb.checked = (apMap[cb.value] === bid); });
+}
+
+function clearBoxForm() {
+  ['fBoxId','fBoxName','fLineName','fLocation','fPort'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('fParent').value = '';
+  document.querySelectorAll('.ap-cb').forEach(cb => cb.checked = false);
+}
+
+async function saveBox() {
+  const id = document.getElementById('fBoxId').value.trim() || ('box_' + Date.now());
+  const name = document.getElementById('fBoxName').value.trim();
+  if (!name) return alert('أدخل اسم الصندوق');
+  const ap_ips = Array.from(document.querySelectorAll('.ap-cb:checked')).map(cb => cb.value);
+  await apiPost('/api/diag/box/save', {
+    id,
+    name,
+    line_name: document.getElementById('fLineName').value.trim(),
+    location_note: document.getElementById('fLocation').value.trim(),
+    bridge_port: document.getElementById('fPort').value.trim(),
+    parent_box_id: document.getElementById('fParent').value || null,
+    ap_ips
+  });
+  clearBoxForm();
+  await refreshAll();
+}
+
+async function delBox(bid) {
+  if (!confirm('حذف هذا الصندوق من الخريطة؟')) return;
+  await apiPost('/api/diag/box/delete', { id: bid });
+  await refreshAll();
+}
+
+async function toggleMaint(bid, hours) {
+  await apiPost('/api/diag/box/maintenance', { id: bid, hours });
+  await refreshAll();
+}
+
+async function addWhitelist() {
+  const mac = document.getElementById('wMac').value.trim();
+  const label = document.getElementById('wLabel').value.trim();
+  if (!mac) return alert('أدخل عنوان MAC');
+  await apiPost('/api/diag/whitelist/add', { mac, label });
+  document.getElementById('wMac').value = '';
+  document.getElementById('wLabel').value = '';
+  await refreshAll();
+}
+
+async function quickWhitelist(mac) {
+  await apiPost('/api/diag/whitelist/add', { mac, label: 'Approved from Diagnostics' });
+  await refreshAll();
+}
+
+async function delWhitelist(mac) {
+  await apiPost('/api/diag/whitelist/remove', { mac });
+  await refreshAll();
+}
+
+async function deployAgentAll() {
+  const btn = document.getElementById('btnDeployAgent');
+  const box = document.getElementById('agentDeployStatus');
+  if (btn) btn.disabled = true;
+  if (box) {
+    box.style.display = 'block';
+    box.textContent = 'جاري نشر وكيل الصندوق الأسود (RAM Black Box) على جميع الأكسسات المتصلة...';
+  }
+  try {
+    const r = await fetch('/api/diag/deploy_agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+      body: JSON.stringify({ all: true })
+    });
+    const d = await r.json();
+    if (box) {
+      if (d.ok) {
+        box.textContent = `اكتمل النشر: تم تفعيل الصندوق الأسود على ${d.deployed} من أصل ${d.total} أكسس (فشل: ${d.failed}).`;
+      } else {
+        box.textContent = d.error || 'تعذّر النشر — تأكد من وجود أكسسات متصلة بـ SSH.';
+      }
+    }
+  } catch (e) {
+    if (box) box.textContent = 'حدث خطأ أثناء الاتصال بالخادم.';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ackCfg(ip) {
+  await apiPost('/api/diag/ack_config', { ip });
+  await refreshAll();
+}
+
+refreshAll();
+</script>
+</body>
+</html>
