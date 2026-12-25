@@ -1,12 +1,13 @@
 use crate::config::{escape_routeros_str, validate_ipv4};
 use crate::db::{Db, LbRouter};
+use crate::diagnostics::models::{MtPortBranch, MtSnapshot, MtTopologyProfile, MtVlanMap};
 use crate::snmp;
 use md5::{Digest as _, Md5};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -165,7 +166,21 @@ impl RouterOsClient {
     }
 
     pub async fn query(&mut self, cmd: &str, proplist: &[&str]) -> Result<Vec<HashMap<String, String>>, String> {
+        self.query_filtered(cmd, proplist, &[]).await
+    }
+
+    pub async fn query_filtered(
+        &mut self,
+        cmd: &str,
+        proplist: &[&str],
+        filters: &[&str],
+    ) -> Result<Vec<HashMap<String, String>>, String> {
         let mut words = vec![cmd.to_string()];
+        for f in filters {
+            if !f.is_empty() {
+                words.push((*f).to_string());
+            }
+        }
         if !proplist.is_empty() {
             words.push(format!("=.proplist={}", proplist.join(",")));
         }
@@ -174,6 +189,612 @@ impl RouterOsClient {
             .map_err(|_| format!("انتهت مهلة قراءة {} من المايكروتيك", cmd))??;
         Ok(rows)
     }
+}
+
+static LOCAL_NET_RATE_STATE: OnceLock<Mutex<Option<(String, Instant, u64)>>> = OnceLock::new();
+
+fn detect_local_default_iface() -> String {
+    if let Ok(route_txt) = std::fs::read_to_string("/proc/net/route") {
+        for line in route_txt.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 4 && cols[1] == "00000000" && cols[0] != "lo" {
+                return cols[0].to_string();
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
+        for ent in entries.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name == "lo" || name.starts_with("tun") || name.starts_with("wg") {
+                continue;
+            }
+            let st_path = format!("/sys/class/net/{}/operstate", name);
+            if let Ok(st) = std::fs::read_to_string(st_path) {
+                if st.trim() == "up" {
+                    return name;
+                }
+            }
+        }
+    }
+    "eth0".to_string()
+}
+
+/// Reads KT/server local network carrier + incoming rx+multicast packet rate without spawning shells.
+pub fn read_local_kt_net_stats() -> (i32, f64) {
+    let iface = detect_local_default_iface();
+    let carrier_path = format!("/sys/class/net/{}/carrier", iface);
+    let carrier = std::fs::read_to_string(&carrier_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .map(|v| if v == 1 { 1 } else { 0 })
+        .unwrap_or_else(|| {
+            let op = std::fs::read_to_string(format!("/sys/class/net/{}/operstate", iface))
+                .unwrap_or_default();
+            if op.trim() == "up" { 1 } else { 0 }
+        });
+
+    let rx_pkts = std::fs::read_to_string(format!("/sys/class/net/{}/statistics/rx_packets", iface))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let mcast_pkts = std::fs::read_to_string(format!("/sys/class/net/{}/statistics/multicast", iface))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let total_rx = rx_pkts.saturating_add(mcast_pkts);
+
+    let now = Instant::now();
+    let mut rx_pps = 0.0f64;
+    let st_lock = LOCAL_NET_RATE_STATE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = st_lock.lock() {
+        if let Some((ref prev_if, prev_t, prev_v)) = *guard {
+            if prev_if == &iface && total_rx >= prev_v {
+                let dt = now.duration_since(prev_t).as_secs_f64();
+                if dt >= 0.5 {
+                    rx_pps = round1((total_rx - prev_v) as f64 / dt);
+                }
+            }
+        }
+        *guard = Some((iface, now, total_rx));
+    }
+    (carrier, rx_pps)
+}
+
+fn parse_routeros_uptime_sec(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(v) = s.parse::<i64>() {
+        return Some(v);
+    }
+    let mut total = 0i64;
+    let mut num_buf = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            num_buf.push(ch);
+        } else {
+            let v = num_buf.parse::<i64>().unwrap_or(0);
+            num_buf.clear();
+            match ch {
+                'w' => total += v * 604800,
+                'd' => total += v * 86400,
+                'h' => total += v * 3600,
+                'm' => total += v * 60,
+                's' => total += v,
+                _ => {}
+            }
+        }
+    }
+    if total > 0 { Some(total) } else { None }
+}
+
+fn parse_vlan_id_list(raw: &str) -> Vec<u16> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = p.split_once('-') {
+            if let (Ok(s), Ok(e)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
+                if e >= s && (e - s) <= 256 {
+                    for vid in s..=e {
+                        out.push(vid);
+                    }
+                }
+            }
+        } else if let Ok(vid) = p.parse::<u16>() {
+            out.push(vid);
+        }
+    }
+    out
+}
+
+fn split_csv_ports(raw: Option<&String>) -> Vec<String> {
+    raw.map(|s| {
+        s.split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Discovers MikroTik v6/v7 structure (VLANs, physical ports, isolation mode, access services, and initial AP->port mapping)
+/// using staggered low-CPU .proplist queries without assuming fixed interface naming.
+pub async fn discover_mikrotik_topology(
+    api: &mut RouterOsClient,
+    identity_opt: Option<&str>,
+    known_ap_ips: &[String],
+) -> MtTopologyProfile {
+    let mut profile = MtTopologyProfile {
+        router_identity: identity_opt.unwrap_or("").to_string(),
+        service_mode: "unknown".to_string(),
+        isolation_mode: "unknown".to_string(),
+        discovered_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    };
+
+    if profile.router_identity.is_empty() {
+        if let Ok(rows) = api.query("/system/identity/print", &["name"]).await {
+            if let Some(first) = rows.first() {
+                profile.router_identity = first.get("name").cloned().unwrap_or_default();
+            }
+        }
+    }
+    if let Ok(rows) = api.query("/system/resource/print", &["version", "board-name"]).await {
+        if let Some(first) = rows.first() {
+            profile.router_version = first.get("version").cloned().unwrap_or_default();
+            profile.board_name = first.get("board-name").cloned().unwrap_or_default();
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let ifaces = api
+        .query("/interface/print", &["name", "type", "running", "disabled", "mac-address"])
+        .await
+        .unwrap_or_default();
+    let mut iface_type: HashMap<String, String> = HashMap::new();
+    let mut iface_running: HashMap<String, bool> = HashMap::new();
+    let mut bridge_names: HashSet<String> = HashSet::new();
+    for it in &ifaces {
+        let disabled = it.get("disabled").map(|s| s == "true").unwrap_or(false);
+        if disabled {
+            continue;
+        }
+        let name = it.get("name").cloned().unwrap_or_default();
+        let itype = it.get("type").map(|s| s.to_lowercase()).unwrap_or_default();
+        let running = it.get("running").map(|s| s == "true").unwrap_or(false);
+        if !name.is_empty() {
+            if itype == "bridge" {
+                bridge_names.insert(name.clone());
+            }
+            iface_type.insert(name.clone(), itype);
+            iface_running.insert(name, running);
+        }
+    }
+
+    let bridges = api
+        .query("/interface/bridge/print", &["name", "vlan-filtering", "dhcp-snooping"])
+        .await
+        .unwrap_or_default();
+    for b in &bridges {
+        if let Some(n) = b.get("name") {
+            bridge_names.insert(n.clone());
+        }
+        if b.get("vlan-filtering").map(|s| s == "true" || s == "yes").unwrap_or(false) {
+            profile.vlan_filtering = true;
+        }
+        if b.get("dhcp-snooping").map(|s| s == "true" || s == "yes").unwrap_or(false) {
+            profile.dhcp_snooping = true;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let bridge_ports = api
+        .query(
+            "/interface/bridge/port/print",
+            &["bridge", "interface", "pvid", "horizon", "hw", "trusted", "disabled"],
+        )
+        .await
+        .unwrap_or_default();
+    let bridge_vlans = api
+        .query(
+            "/interface/bridge/vlan/print",
+            &["bridge", "vlan-ids", "tagged", "untagged", "current-tagged", "current-untagged", "disabled"],
+        )
+        .await
+        .unwrap_or_default();
+    let vlan_ifaces = api
+        .query("/interface/vlan/print", &["name", "vlan-id", "interface", "disabled"])
+        .await
+        .unwrap_or_default();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let switch_vlans = api
+        .query("/interface/ethernet/switch/vlan/print", &["vlan-id", "ports", "switch"])
+        .await
+        .unwrap_or_default();
+    let switch_ports = api
+        .query("/interface/ethernet/switch/port/print", &["name", "vlan-mode", "vlan-header", "default-vlan-id"])
+        .await
+        .unwrap_or_default();
+    let bridge_filters = api
+        .query("/interface/bridge/filter/print", &["chain", "action", "in-interface", "out-interface", "disabled"])
+        .await
+        .unwrap_or_default();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let ip_addrs = api
+        .query("/ip/address/print", &["address", "network", "interface", "disabled"])
+        .await
+        .unwrap_or_default();
+    let dhcp_srvs = api
+        .query("/ip/dhcp-server/print", &["name", "interface", "address-pool", "disabled"])
+        .await
+        .unwrap_or_default();
+    let hotspots = api
+        .query("/ip/hotspot/print", &["name", "interface", "disabled"])
+        .await
+        .unwrap_or_default();
+    let pppoes = api
+        .query("/interface/pppoe-server/server/print", &["service-name", "interface", "disabled"])
+        .await
+        .unwrap_or_default();
+    let dhcp_alerts = api
+        .query("/ip/dhcp-server/alert/print", &["interface", "disabled"])
+        .await
+        .unwrap_or_default();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let arps = api
+        .query("/ip/arp/print", &["address", "mac-address", "interface"])
+        .await
+        .unwrap_or_default();
+    let bhosts = api
+        .query("/interface/bridge/host/print", &["mac-address", "interface", "on-interface", "bridge", "vid"])
+        .await
+        .unwrap_or_default();
+
+    // Service classification (zero assumptions about Hotspot existing)
+    let active_hs_ifaces: HashSet<String> = hotspots
+        .iter()
+        .filter(|r| r.get("disabled").map(|s| s != "true").unwrap_or(true))
+        .filter_map(|r| r.get("interface").cloned())
+        .collect();
+    let active_pppoe_ifaces: HashSet<String> = pppoes
+        .iter()
+        .filter(|r| r.get("disabled").map(|s| s != "true").unwrap_or(true))
+        .filter_map(|r| r.get("interface").cloned())
+        .collect();
+    let active_dhcp_ifaces: HashSet<String> = dhcp_srvs
+        .iter()
+        .filter(|r| r.get("disabled").map(|s| s != "true").unwrap_or(true))
+        .filter_map(|r| r.get("interface").cloned())
+        .collect();
+    profile.has_hotspot = !active_hs_ifaces.is_empty();
+    profile.has_pppoe = !active_pppoe_ifaces.is_empty();
+    profile.has_dhcp_server = !active_dhcp_ifaces.is_empty();
+    profile.has_dhcp_alert = dhcp_alerts
+        .iter()
+        .any(|r| r.get("disabled").map(|s| s != "true").unwrap_or(true));
+    profile.service_mode = match (profile.has_hotspot, profile.has_pppoe, profile.has_dhcp_server) {
+        (true, true, _) => "mixed".to_string(),
+        (true, false, _) => "hotspot".to_string(),
+        (false, true, _) => "pppoe".to_string(),
+        (false, false, true) => "dhcp".to_string(),
+        _ => "unknown".to_string(),
+    };
+
+    // Map interface -> subnets
+    let mut iface_subnets: HashMap<String, Vec<String>> = HashMap::new();
+    for a in &ip_addrs {
+        if a.get("disabled").map(|s| s == "true").unwrap_or(false) {
+            continue;
+        }
+        if let (Some(iface), Some(addr)) = (a.get("interface"), a.get("address")) {
+            let list = iface_subnets.entry(iface.clone()).or_default();
+            if !list.contains(addr) {
+                list.push(addr.clone());
+            }
+        }
+    }
+
+    // Build structural (bridge, vid) -> tagged & untagged physical ports map
+    let mut vlan_tagged_ports: HashMap<u16, Vec<String>> = HashMap::new();
+    let mut vlan_untagged_ports: HashMap<u16, Vec<String>> = HashMap::new();
+    for bv in &bridge_vlans {
+        if bv.get("disabled").map(|s| s == "true").unwrap_or(false) {
+            continue;
+        }
+        let vids = parse_vlan_id_list(bv.get("vlan-ids").map(|s| s.as_str()).unwrap_or(""));
+        if vids.is_empty() {
+            continue;
+        }
+        let mut tagged = split_csv_ports(bv.get("current-tagged"));
+        for p in split_csv_ports(bv.get("tagged")) {
+            if !tagged.contains(&p) {
+                tagged.push(p);
+            }
+        }
+        let mut untagged = split_csv_ports(bv.get("current-untagged"));
+        for p in split_csv_ports(bv.get("untagged")) {
+            if !untagged.contains(&p) {
+                untagged.push(p);
+            }
+        }
+        for vid in vids {
+            let t_dst = vlan_tagged_ports.entry(vid).or_default();
+            for p in &tagged {
+                if !bridge_names.contains(p) && !t_dst.contains(p) {
+                    t_dst.push(p.clone());
+                }
+            }
+            let u_dst = vlan_untagged_ports.entry(vid).or_default();
+            for p in &untagged {
+                if !bridge_names.contains(p) && !u_dst.contains(p) {
+                    u_dst.push(p.clone());
+                }
+            }
+        }
+    }
+
+    // Legacy RouterOS v6 switch-chip VLAN ports
+    let mut switch_vlan_ports: HashMap<u16, Vec<String>> = HashMap::new();
+    for sv in &switch_vlans {
+        if let Some(vid) = sv.get("vlan-id").and_then(|s| s.trim().parse::<u16>().ok()) {
+            let dst = switch_vlan_ports.entry(vid).or_default();
+            for p in split_csv_ports(sv.get("ports")) {
+                if !p.contains("cpu") && !dst.contains(&p) {
+                    dst.push(p);
+                }
+            }
+        }
+    }
+
+    // Bridge port metadata + horizon detection
+    let mut port_map: HashMap<String, MtPortBranch> = HashMap::new();
+    let mut has_horizon = false;
+    for bp in &bridge_ports {
+        if bp.get("disabled").map(|s| s == "true").unwrap_or(false) {
+            continue;
+        }
+        let port_name = bp.get("interface").cloned().unwrap_or_default();
+        if port_name.is_empty() {
+            continue;
+        }
+        let pvid = bp.get("pvid").and_then(|s| s.trim().parse::<u16>().ok());
+        let horizon = bp.get("horizon").cloned().unwrap_or_default();
+        if !horizon.is_empty() && horizon != "none" {
+            has_horizon = true;
+        }
+        let hw = bp.get("hw").map(|s| s == "true" || s == "yes").unwrap_or(false);
+        let trusted = bp.get("trusted").map(|s| s == "true" || s == "yes").unwrap_or(false);
+        let bridge = bp.get("bridge").cloned().unwrap_or_default();
+        let entry = port_map.entry(port_name.clone()).or_insert_with(|| MtPortBranch {
+            port_name: port_name.clone(),
+            port_type: iface_type.get(&port_name).cloned().unwrap_or_else(|| "ether".to_string()),
+            bridge,
+            pvid,
+            horizon,
+            hw_offload: hw,
+            trusted,
+            running: *iface_running.get(&port_name).unwrap_or(&false),
+            ..Default::default()
+        });
+        if let Some(pv) = pvid {
+            if !entry.vlan_ids.contains(&pv) {
+                entry.vlan_ids.push(pv);
+            }
+            let u_dst = vlan_untagged_ports.entry(pv).or_default();
+            if !u_dst.contains(&port_name) {
+                u_dst.push(port_name.clone());
+            }
+        }
+    }
+
+    // Build /interface/vlan map with exact physical ports
+    let mut vid_to_phys_ports: HashMap<u16, Vec<String>> = HashMap::new();
+    let mut iface_to_phys_ports: HashMap<String, Vec<String>> = HashMap::new();
+    for vi in &vlan_ifaces {
+        if vi.get("disabled").map(|s| s == "true").unwrap_or(false) {
+            continue;
+        }
+        let vname = vi.get("name").cloned().unwrap_or_default();
+        let vid = vi.get("vlan-id").and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0);
+        let parent = vi.get("interface").cloned().unwrap_or_default();
+        if vname.is_empty() || vid == 0 {
+            continue;
+        }
+        let tagged = vlan_tagged_ports.get(&vid).cloned().unwrap_or_default();
+        let untagged = vlan_untagged_ports.get(&vid).cloned().unwrap_or_default();
+        let mut phys = Vec::new();
+        for p in tagged.iter().chain(untagged.iter()) {
+            if !phys.contains(p) {
+                phys.push(p.clone());
+            }
+        }
+        if phys.is_empty() {
+            if let Some(swp) = switch_vlan_ports.get(&vid) {
+                for p in swp {
+                    if !phys.contains(p) {
+                        phys.push(p.clone());
+                    }
+                }
+            }
+        }
+        if phys.is_empty() && !parent.is_empty() && !bridge_names.contains(&parent) {
+            phys.push(parent.clone());
+        }
+        for p in &phys {
+            let pb = port_map.entry(p.clone()).or_insert_with(|| MtPortBranch {
+                port_name: p.clone(),
+                port_type: iface_type.get(p).cloned().unwrap_or_else(|| "ether".to_string()),
+                running: *iface_running.get(p).unwrap_or(&false),
+                ..Default::default()
+            });
+            if !pb.vlan_ids.contains(&vid) {
+                pb.vlan_ids.push(vid);
+            }
+        }
+        vid_to_phys_ports.insert(vid, phys.clone());
+        iface_to_phys_ports.insert(vname.clone(), phys.clone());
+
+        let svc = if active_hs_ifaces.contains(&vname) || active_hs_ifaces.contains(&parent) {
+            "hotspot"
+        } else if active_pppoe_ifaces.contains(&vname) || active_pppoe_ifaces.contains(&parent) {
+            "pppoe"
+        } else if active_dhcp_ifaces.contains(&vname) {
+            "dhcp"
+        } else {
+            ""
+        };
+        profile.vlans.push(MtVlanMap {
+            name: vname.clone(),
+            vlan_id: vid,
+            parent_iface: parent,
+            physical_ports: phys,
+            tagged_ports: tagged,
+            untagged_ports: untagged,
+            subnets: iface_subnets.get(&vname).cloned().unwrap_or_default(),
+            service_type: svc.to_string(),
+            running: *iface_running.get(&vname).unwrap_or(&false),
+        });
+    }
+
+    // Also include active bridge host MAC -> (on-interface, vid) mapping
+    let mut mac_to_phys: HashMap<String, String> = HashMap::new();
+    for bh in &bhosts {
+        let m = norm_mac(bh.get("mac-address").map(|s| s.as_str()));
+        let on_if = bh
+            .get("on-interface")
+            .or_else(|| bh.get("interface"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if m.len() == 17 && !on_if.is_empty() && !bridge_names.contains(&on_if) {
+            mac_to_phys.insert(m, on_if.clone());
+            if let Some(vid) = bh.get("vid").and_then(|s| s.trim().parse::<u16>().ok()) {
+                let phys = vid_to_phys_ports.entry(vid).or_default();
+                if !phys.contains(&on_if) {
+                    phys.push(on_if);
+                }
+            }
+        }
+    }
+    // Enrich VLAN maps with hosts discovered on bridge_host even if current-tagged was empty
+    for vm in &mut profile.vlans {
+        if let Some(extra_phys) = vid_to_phys_ports.get(&vm.vlan_id) {
+            for p in extra_phys {
+                if !vm.physical_ports.contains(p) {
+                    vm.physical_ports.push(p.clone());
+                }
+            }
+        }
+    }
+
+    // Resolve AP IP / MAC -> physical distribution port via bridge/host + ARP
+    let known_set: HashSet<String> = known_ap_ips.iter().cloned().collect();
+    for arp in arps {
+        let ip = arp.get("address").map(|s| s.trim().to_string()).unwrap_or_default();
+        let mac = norm_mac(arp.get("mac-address").map(|s| s.as_str()));
+        let arp_if = arp.get("interface").map(|s| s.trim().to_string()).unwrap_or_default();
+        if mac.len() == 17 {
+            if let Some(phys) = mac_to_phys.get(&mac) {
+                profile.ap_mac_to_port.insert(mac.clone(), phys.clone());
+            } else if !arp_if.is_empty() {
+                if let Some(phys_list) = iface_to_phys_ports.get(&arp_if) {
+                    if let Some(first_p) = phys_list.first() {
+                        profile.ap_mac_to_port.insert(mac.clone(), first_p.clone());
+                    }
+                } else if !bridge_names.contains(&arp_if) {
+                    profile.ap_mac_to_port.insert(mac.clone(), arp_if.clone());
+                }
+            }
+        }
+        if !ip.is_empty() && (known_set.is_empty() || known_set.contains(&ip)) {
+            let resolved_port = profile
+                .ap_mac_to_port
+                .get(&mac)
+                .cloned()
+                .or_else(|| {
+                    iface_to_phys_ports
+                        .get(&arp_if)
+                        .and_then(|v| v.first().cloned())
+                })
+                .or_else(|| if !arp_if.is_empty() { Some(arp_if.clone()) } else { None });
+            if let Some(rp) = resolved_port {
+                profile.ap_to_port.insert(ip.clone(), rp.clone());
+                if known_set.contains(&ip) {
+                    let pb = port_map.entry(rp.clone()).or_insert_with(|| MtPortBranch {
+                        port_name: rp.clone(),
+                        port_type: iface_type.get(&rp).cloned().unwrap_or_else(|| "ether".to_string()),
+                        running: *iface_running.get(&rp).unwrap_or(&false),
+                        ..Default::default()
+                    });
+                    if !pb.ap_ips.contains(&ip) {
+                        pb.ap_ips.push(ip);
+                    }
+                }
+            }
+        }
+    }
+
+    // Also resolve known AP IPs by subnet match if ARP wasn't warm yet
+    for (ifname, subs) in &iface_subnets {
+        let target_port = iface_to_phys_ports
+            .get(ifname)
+            .and_then(|v| v.first().cloned())
+            .unwrap_or_else(|| ifname.clone());
+        if let Some(pb) = port_map.get_mut(&target_port) {
+            for s in subs {
+                if !pb.subnets.contains(s) {
+                    pb.subnets.push(s.clone());
+                }
+            }
+        }
+    }
+
+    // Isolation detection
+    let has_switch_vlan_mode = switch_ports
+        .iter()
+        .any(|p| p.get("vlan-mode").map(|s| s != "disabled" && !s.is_empty()).unwrap_or(false));
+    let has_bridge_drop = bridge_filters.iter().any(|f| {
+        f.get("disabled").map(|s| s != "true").unwrap_or(true)
+            && f.get("action").map(|s| s == "drop" || s == "reject").unwrap_or(false)
+    });
+
+    if profile.vlan_filtering && !profile.vlans.is_empty() {
+        profile.isolation_mode = "vlan_filtering".to_string();
+        profile.isolation_details.push(format!("Bridge VLAN Filtering نشط ({} VLAN)", profile.vlans.len()));
+    } else if has_horizon {
+        profile.isolation_mode = "bridge_horizon".to_string();
+        profile.isolation_details.push("عزل Bridge Horizon مفعّل على منافذ الجسر (قد يعطّل HW-Offload)".to_string());
+    } else if !switch_vlans.is_empty() || has_switch_vlan_mode {
+        profile.isolation_mode = "switch_chip".to_string();
+        profile.isolation_details.push("عزل عبر شريحة السويتش (Switch Chip VLAN/Port Isolation)".to_string());
+    } else if has_bridge_drop {
+        profile.isolation_mode = "bridge_filter".to_string();
+        profile.isolation_details.push("عزل عبر قواعد Bridge Filter".to_string());
+    } else if profile.has_pppoe && !profile.has_hotspot {
+        profile.isolation_mode = "pppoe".to_string();
+        profile.isolation_details.push("عزل تلقائي عبر أنفاق PPPoE".to_string());
+    } else if !profile.vlans.is_empty() {
+        profile.isolation_mode = "vlan_filtering".to_string();
+        profile.isolation_details.push(format!("تجزئة عبر {} واجهة VLAN", profile.vlans.len()));
+    } else if !bridge_names.is_empty() {
+        profile.isolation_mode = "flat_unisolated".to_string();
+        profile.isolation_details.push("تحذير: جسر مسطّح بدون VLAN أو Horizon مكتشف على مستوى المايكروتيك".to_string());
+    }
+    if profile.dhcp_snooping {
+        profile.isolation_details.push("DHCP Snooping مفعّل على الجسر".to_string());
+    }
+
+    let mut ports_vec: Vec<MtPortBranch> = port_map.into_values().collect();
+    ports_vec.sort_by(|a, b| a.port_name.cmp(&b.port_name));
+    profile.ports = ports_vec;
+    profile.vlans.sort_by_key(|v| v.vlan_id);
+    profile
 }
 
 async fn extract_bypassed_from_api(api: &mut RouterOsClient, exclude_mac: &str) -> Vec<Value> {
@@ -374,6 +995,40 @@ pub async fn verify_and_locate(
     let mut wan_ifaces = Vec::new();
     let mut vlans = Vec::new();
     let mut seen_vlan_names = HashSet::new();
+    let mut topo_profile_opt: Option<MtTopologyProfile> = None;
+
+    if !is_lb {
+        let prof = discover_mikrotik_topology(&mut api, Some(&identity), &[]).await;
+        for vm in &prof.vlans {
+            if seen_vlan_names.insert(vm.name.clone()) {
+                vlans.push(json!({
+                    "name": vm.name,
+                    "type": "vlan",
+                    "vlan_id": vm.vlan_id,
+                    "parent_iface": vm.parent_iface,
+                    "physical_ports": vm.physical_ports,
+                    "subnets": vm.subnets,
+                    "service_type": vm.service_type,
+                    "running": vm.running,
+                    "is_estiraha_cand": vm.service_type == "dhcp" || vm.subnets.is_empty(),
+                }));
+            }
+        }
+        for pb in &prof.ports {
+            if matches!(pb.port_type.as_str(), "bridge" | "ether" | "sfp" | "sfp-sfpplus") && seen_vlan_names.insert(pb.port_name.clone()) {
+                vlans.push(json!({
+                    "name": pb.port_name,
+                    "type": pb.port_type,
+                    "physical_ports": [pb.port_name],
+                    "subnets": pb.subnets,
+                    "running": pb.running,
+                    "is_estiraha_cand": true,
+                }));
+            }
+        }
+        topo_profile_opt = Some(prof);
+    }
+
     if let Ok(ifaces) = api.query("/interface/print", &["name", "type", "running", "disabled", "comment"]).await {
         for it in ifaces {
             let name = it.get("name").cloned().unwrap_or_default();
@@ -385,28 +1040,31 @@ pub async fn verify_and_locate(
             }
             let nl = name.to_lowercase();
             if is_lb {
-                let rec = itype == "pppoe-out" || nl.starts_with("pppoe") || nl.starts_with("wan");
-                if rec || matches!(itype.as_str(), "ether" | "lte" | "l2tp-out" | "pptp-out") || nl.starts_with("isp") {
+                let rec = matches!(itype.as_str(), "pppoe-out" | "lte" | "l2tp-out" | "pptp-out" | "ovpn-out" | "sstp-out")
+                    || nl.starts_with("pppoe")
+                    || nl.starts_with("wan")
+                    || nl.starts_with("isp");
+                if rec || matches!(itype.as_str(), "ether" | "vlan" | "bonding") {
                     wan_ifaces.push(json!({"name": name, "type": itype, "running": running, "recommended": rec}));
                 }
             } else if is_dist {
-                let is_vlan = itype == "vlan" || nl.starts_with("vlan") || nl.contains("vln");
-                let is_est_or_port = matches!(itype.as_str(), "bridge" | "ether") && nl != "lo";
-                if (is_vlan || is_est_or_port) && seen_vlan_names.insert(name.clone()) {
-                    let est_cand = !is_vlan || nl.contains("est") || nl.contains("hest") || nl.contains("rest");
-                    vlans.push(json!({"name": name, "type": itype, "running": running, "is_estiraha_cand": est_cand}));
+                if itype == "vlan" || matches!(itype.as_str(), "bridge" | "ether" | "sfp" | "sfp-sfpplus") && nl != "lo" {
+                    if seen_vlan_names.insert(name.clone()) {
+                        vlans.push(json!({"name": name, "type": itype, "running": running, "is_estiraha_cand": itype != "vlan"}));
+                    }
                 }
             } else {
-                // Single unified router: keep WANs separate from VLANs / bridge ports
-                let is_vlan = itype == "vlan" || nl.starts_with("vlan") || nl.contains("vln");
-                let is_est_bridge = itype == "bridge" || nl.contains("est") || nl.contains("hest") || nl.contains("rest");
-                if is_vlan || is_est_bridge {
+                // Unified router: separate VLANs/bridges from WAN lines structurally
+                if itype == "vlan" || itype == "bridge" {
                     if seen_vlan_names.insert(name.clone()) {
-                        vlans.push(json!({"name": name, "type": itype, "running": running, "is_estiraha_cand": is_est_bridge}));
+                        vlans.push(json!({"name": name, "type": itype, "running": running, "is_estiraha_cand": itype == "bridge"}));
                     }
                 } else {
-                    let rec = itype == "pppoe-out" || nl.starts_with("pppoe") || nl.starts_with("wan");
-                    if rec || matches!(itype.as_str(), "ether" | "lte" | "l2tp-out" | "pptp-out") || nl.starts_with("isp") {
+                    let rec = matches!(itype.as_str(), "pppoe-out" | "lte" | "l2tp-out" | "pptp-out")
+                        || nl.starts_with("pppoe")
+                        || nl.starts_with("wan")
+                        || nl.starts_with("isp");
+                    if rec || matches!(itype.as_str(), "ether" | "sfp" | "sfp-sfpplus") {
                         wan_ifaces.push(json!({"name": name, "type": itype, "running": running, "recommended": rec}));
                     }
                 }
@@ -432,6 +1090,7 @@ pub async fn verify_and_locate(
         "wan_ifaces": wan_ifaces,
         "vlans": vlans,
         "bypassed": bypassed,
+        "topology_profile": topo_profile_opt,
     }))
 }
 
@@ -1888,18 +2547,7 @@ pub async fn fetch_router_identity_anchor(
     Ok((serial, macs))
 }
 
-pub async fn fetch_diag_mt_snapshot(
-    db: &Db,
-    mt_any_ok: bool,
-    fallback_uptime: Option<i64>,
-) -> crate::diagnostics::models::MtSnapshot {
-    let mut snap = crate::diagnostics::models::MtSnapshot {
-        ok: mt_any_ok,
-        uptime_sec: fallback_uptime,
-        local_carrier: 1,
-        ..Default::default()
-    };
-
+fn extract_dist_mt_creds(db: &Db) -> Option<(String, u16, String, String)> {
     let raw_cfg = db.get_setting("mikrotik_settings", "{}");
     let mt_cfg: Value = serde_json::from_str(&raw_cfg).unwrap_or_else(|_| json!({}));
     let dist_ip = mt_cfg
@@ -1909,9 +2557,8 @@ pub async fn fetch_diag_mt_snapshot(
         .trim()
         .to_string();
     if !validate_ipv4(&dist_ip) {
-        return snap;
+        return None;
     }
-
     let api_port = mt_cfg
         .get("api_port")
         .and_then(|v| v.as_u64())
@@ -1923,6 +2570,9 @@ pub async fn fetch_diag_mt_snapshot(
         .unwrap_or("")
         .trim()
         .to_string();
+    if api_user.is_empty() {
+        return None;
+    }
     let api_pass = if let Some(enc) = mt_cfg
         .get("api_pass_enc")
         .and_then(|v| v.as_str())
@@ -1936,17 +2586,152 @@ pub async fn fetch_diag_mt_snapshot(
             .unwrap_or("")
             .to_string()
     };
+    Some((dist_ip, api_port, api_user, api_pass))
+}
 
-    if api_user.is_empty() {
-        return snap;
+pub async fn refresh_and_save_topology_profile(
+    db: &Db,
+    known_ap_ips: &[String],
+) -> Result<MtTopologyProfile, String> {
+    let (dist_ip, api_port, api_user, api_pass) =
+        extract_dist_mt_creds(db).ok_or_else(|| "إعدادات راوتر التوزيع غير مكتملة".to_string())?;
+    let mut api = RouterOsClient::connect(&dist_ip, api_port, &api_user, &api_pass).await?;
+    let prof = discover_mikrotik_topology(&mut api, None, known_ap_ips).await;
+    if let Ok(s) = serde_json::to_string(&prof) {
+        db.set_setting("mt_topology_profile", &s);
     }
+    Ok(prof)
+}
+
+async fn query_fast_diag_metrics(api: &mut RouterOsClient, snap: &mut MtSnapshot) {
+    if let Ok(rows) = api.query("/system/resource/print", &["cpu-load", "uptime"]).await {
+        if let Some(first) = rows.first() {
+            if let Some(cpu) = first.get("cpu-load").and_then(|s| s.trim().parse::<i32>().ok()) {
+                snap.cpu_load = Some(cpu);
+            }
+            if snap.uptime_sec.is_none() {
+                if let Some(up_s) = first.get("uptime").and_then(|s| parse_routeros_uptime_sec(s)) {
+                    snap.uptime_sec = Some(up_s);
+                }
+            }
+        }
+    }
+    if let Ok(rows) = api
+        .query(
+            "/interface/ethernet/print",
+            &["name", "rx-broadcast", "tx-broadcast", "link-downs", "loop-protect-status"],
+        )
+        .await
+    {
+        for r in rows {
+            if let Some(name) = r.get("name") {
+                if let Some(bcast) = r.get("rx-broadcast").and_then(|s| s.parse::<u64>().ok()) {
+                    snap.rx_broadcast_by_iface.insert(name.clone(), bcast);
+                }
+                if let Some(tbcast) = r.get("tx-broadcast").and_then(|s| s.parse::<u64>().ok()) {
+                    snap.tx_broadcast_by_iface.insert(name.clone(), tbcast);
+                }
+                if let Some(ld) = r.get("link-downs").and_then(|s| s.parse::<u64>().ok()) {
+                    snap.link_downs_by_iface.insert(name.clone(), ld);
+                }
+                if let Some(lps) = r.get("loop-protect-status") {
+                    let low = lps.to_lowercase();
+                    if low.contains("loop") || low.contains("trigger") || low.contains("disabled") {
+                        if !snap.loop_protect_triggered_ifaces.contains(name) {
+                            snap.loop_protect_triggered_ifaces.push(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(rows) = api.query("/log/print", &["time", "topics", "message"]).await {
+        let start_idx = rows.len().saturating_sub(80);
+        for r in &rows[start_idx..] {
+            let topics = r.get("topics").map(|s| s.as_str()).unwrap_or("");
+            let msg = r.get("message").map(|s| s.as_str()).unwrap_or("");
+            let low = msg.to_lowercase();
+            let tlow = topics.to_lowercase();
+            if low.contains("loop")
+                || low.contains("dhcp")
+                || low.contains("no more free address")
+                || tlow.contains("dhcp")
+                || tlow.contains("interface")
+            {
+                let tm = r.get("time").map(|s| s.as_str()).unwrap_or("");
+                snap.log_lines.push(format!("{} [{}] {}", tm, topics, msg));
+            }
+        }
+    }
+}
+
+/// Fast 15-second MikroTik + KT local loop/freeze snapshot (lightweight .proplist only).
+pub async fn fetch_diag_mt_fast_15s(db: &Db, fallback_uptime: Option<i64>) -> MtSnapshot {
+    let (local_carrier, local_rx_pps) = read_local_kt_net_stats();
+    let mut snap = MtSnapshot {
+        ok: false,
+        uptime_sec: fallback_uptime,
+        local_carrier,
+        local_rx_pps,
+        ..Default::default()
+    };
+    let Some((dist_ip, api_port, api_user, api_pass)) = extract_dist_mt_creds(db) else {
+        return snap;
+    };
+    if let Ok(mut api) = RouterOsClient::connect(&dist_ip, api_port, &api_user, &api_pass).await {
+        snap.ok = true;
+        query_fast_diag_metrics(&mut api, &mut snap).await;
+    }
+    snap
+}
+
+pub async fn fetch_diag_mt_snapshot(
+    db: &Db,
+    mt_any_ok: bool,
+    fallback_uptime: Option<i64>,
+) -> MtSnapshot {
+    let (local_carrier, local_rx_pps) = read_local_kt_net_stats();
+    let raw_prof = db.get_setting("mt_topology_profile", "");
+    let prof_opt: Option<MtTopologyProfile> = serde_json::from_str(&raw_prof).ok();
+
+    let mut snap = MtSnapshot {
+        ok: mt_any_ok,
+        uptime_sec: fallback_uptime,
+        local_carrier,
+        local_rx_pps,
+        ap_mac_to_port: prof_opt
+            .as_ref()
+            .map(|p| p.ap_mac_to_port.clone())
+            .unwrap_or_default(),
+        service_mode: prof_opt
+            .as_ref()
+            .map(|p| p.service_mode.clone())
+            .unwrap_or_else(|| "unknown".to_string()),
+        isolation_mode: prof_opt
+            .as_ref()
+            .map(|p| p.isolation_mode.clone())
+            .unwrap_or_else(|| "unknown".to_string()),
+        ..Default::default()
+    };
+
+    let Some((dist_ip, api_port, api_user, api_pass)) = extract_dist_mt_creds(db) else {
+        return snap;
+    };
 
     let mut api = match RouterOsClient::connect(&dist_ip, api_port, &api_user, &api_pass).await {
         Ok(c) => c,
-        Err(_) => return snap,
+        Err(_) => {
+            snap.ok = false;
+            return snap;
+        }
     };
     snap.ok = true;
 
+    // Group 1 (lightweight telemetry + logs)
+    query_fast_diag_metrics(&mut api, &mut snap).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Group 2 (DHCP / ARP / Pool — staggered)
     if let Ok(rows) = api
         .query(
             "/ip/dhcp-server/lease/print",
@@ -1962,24 +2747,6 @@ pub async fn fetch_diag_mt_snapshot(
     {
         snap.arp = rows;
     }
-    if let Ok(rows) = api
-        .query(
-            "/ip/hotspot/host/print",
-            &["address", "to-address", "mac-address", "server", "bypassed", "authorized", "comment"],
-        )
-        .await
-    {
-        snap.hotspot_host = rows;
-    }
-    if let Ok(rows) = api
-        .query(
-            "/ip/hotspot/ip-binding/print",
-            &["mac-address", "address", "to-address", "type", "comment", "disabled"],
-        )
-        .await
-    {
-        snap.hotspot_binding = rows;
-    }
     if let Ok(rows) = api.query("/ip/pool/print", &["name", "ranges"]).await {
         snap.pool = rows;
     }
@@ -1992,26 +2759,70 @@ pub async fn fetch_diag_mt_snapshot(
     {
         snap.dhcp_alert = rows;
     }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Group 3 (Subscriber service tables — ONLY query active service types!)
+    let query_hs = prof_opt.as_ref().map(|p| p.has_hotspot).unwrap_or(true);
+    let query_ppp = prof_opt.as_ref().map(|p| p.has_pppoe).unwrap_or(false);
+    if query_hs {
+        if let Ok(rows) = api
+            .query(
+                "/ip/hotspot/host/print",
+                &["address", "to-address", "mac-address", "server", "bypassed", "authorized", "comment"],
+            )
+            .await
+        {
+            snap.hotspot_host = rows;
+        }
+        if let Ok(rows) = api
+            .query(
+                "/ip/hotspot/ip-binding/print",
+                &["mac-address", "address", "to-address", "type", "comment", "disabled"],
+            )
+            .await
+        {
+            snap.hotspot_binding = rows;
+        }
+    }
+    if query_ppp {
+        if let Ok(rows) = api
+            .query("/ppp/active/print", &["name", "address", "caller-id", "service", "uptime"])
+            .await
+        {
+            snap.ppp_active = rows;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Group 4 (L2 topology & neighbor discovery)
     if let Ok(rows) = api
         .query(
-            "/interface/ethernet/print",
-            &["name", "rx-broadcast", "loop-protect-status"],
+            "/interface/bridge/host/print",
+            &["mac-address", "interface", "on-interface", "bridge", "vid"],
         )
         .await
     {
-        for r in rows {
-            if let Some(name) = r.get("name") {
-                if let Some(bcast) = r.get("rx-broadcast").and_then(|s| s.parse::<u64>().ok()) {
-                    snap.rx_broadcast_by_iface.insert(name.clone(), bcast);
-                }
-                if let Some(lps) = r.get("loop-protect-status") {
-                    let low = lps.to_lowercase();
-                    if low.contains("loop") || low.contains("trigger") || low.contains("disabled") {
-                        snap.loop_protect_triggered_ifaces.push(name.clone());
-                    }
-                }
+        for r in &rows {
+            let m = norm_mac(r.get("mac-address").map(|s| s.as_str()));
+            let iface = r
+                .get("on-interface")
+                .or_else(|| r.get("interface"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if m.len() == 17 && !iface.is_empty() {
+                snap.ap_mac_to_port.insert(m, iface);
             }
         }
+        snap.bridge_host = rows;
+    }
+    if let Ok(rows) = api
+        .query(
+            "/ip/neighbor/print",
+            &["address", "mac-address", "identity", "platform", "interface", "interface-name"],
+        )
+        .await
+    {
+        snap.neighbor = rows;
     }
 
     snap

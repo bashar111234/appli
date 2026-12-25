@@ -5,12 +5,8 @@ use crate::diagnostics::{AP_AGENT_INIT, AP_AGENT_SH};
 use crate::ssh::SshConn;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
-
-static LAST_SSH_PROBE_EPOCH: AtomicI64 = AtomicI64::new(0);
-const SSH_PROBE_MIN_INTERVAL_SEC: i64 = 60;
 
 /// Lightweight POSIX /bin/sh telemetry & RAM Black Box puller.
 /// Zero flash writes; clears /tmp/diag_blackbox only after reading outage samples.
@@ -19,9 +15,29 @@ echo "===UPTIME==="
 cat /proc/uptime 2>/dev/null || echo "0 0"
 
 echo "===ETH==="
+DEF_IF=$(awk 'NR>1 && $2=="00000000" && $1!="lo"{print $1; exit}' /proc/net/route 2>/dev/null)
 UPLINK=""
 if [ -f /tmp/diag_blackbox/uplink.iface ]; then
-    UPLINK=$(cat /tmp/diag_blackbox/uplink.iface 2>/dev/null)
+    CACHED=$(cat /tmp/diag_blackbox/uplink.iface 2>/dev/null)
+    [ -n "$CACHED" ] && [ -d "/sys/class/net/$CACHED" ] && UPLINK="$CACHED"
+fi
+if [ -z "$UPLINK" ] && [ -n "$DEF_IF" ] && [ -d "/sys/class/net/$DEF_IF/brif" ]; then
+    BEST_P=-1
+    for p in /sys/class/net/"$DEF_IF"/brif/*; do
+        [ -e "$p" ] || continue
+        pn=$(basename "$p")
+        case "$pn" in lo|br-*|wlan*|phy*|ath*|ra*|sit*|gre*|tun*|wg*|vlan) continue ;; esac
+        c=$(cat "/sys/class/net/$pn/carrier" 2>/dev/null || echo 0)
+        rxp=$(cat "/sys/class/net/$pn/statistics/rx_packets" 2>/dev/null || echo 0)
+        if [ "$c" = "1" ] && [ "$rxp" -gt "$BEST_P" ] 2>/dev/null; then BEST_P="$rxp"; UPLINK="$pn"; fi
+    done
+fi
+[ -z "$UPLINK" ] && [ -n "$DEF_IF" ] && UPLINK="$DEF_IF"
+if [ -n "$UPLINK" ] && [ -d "/sys/class/net/$UPLINK" ]; then
+    LOW=$(ls /sys/class/net/"$UPLINK" 2>/dev/null | awk '/^lower_/{sub(/^lower_/,""); print; exit}')
+    [ -n "$LOW" ] && [ -d "/sys/class/net/$LOW" ] && UPLINK="$LOW"
+    BASE_IF=${UPLINK%%.*}
+    [ -d "/sys/class/net/$BASE_IF" ] && UPLINK="$BASE_IF"
 fi
 if [ -z "$UPLINK" ] || [ ! -d "/sys/class/net/$UPLINK" ]; then
     BEST=""
@@ -30,7 +46,7 @@ if [ -z "$UPLINK" ] || [ ! -d "/sys/class/net/$UPLINK" ]; then
         [ -d "$d" ] || continue
         n=$(basename "$d")
         case "$n" in
-            lo|br-*|wlan*|phy*|ath*|ra*|rai*|sit*|gre*|tun*|wg*|teql*|bonding_masters|erspan*|ip6*|X_*|BR-*|clg|vlan) continue ;;
+            lo|br-*|wlan*|phy*|ath*|ra*|rai*|sit*|gre*|tun*|wg*|teql*|bonding_masters|erspan*|ip6*|X_*|BR-*|clg|vlan|*.*) continue ;;
         esac
         c=$(cat "$d/carrier" 2>/dev/null || echo 0)
         p=$(cat "$d/statistics/rx_packets" 2>/dev/null || echo 0)
@@ -47,16 +63,31 @@ RXE=$(cat "/sys/class/net/$UPLINK/statistics/rx_errors" 2>/dev/null || echo 0)
 echo "iface=${UPLINK}|carrier=${CAR}|speed=${SPD}|rx_err=${RXE}"
 
 echo "===CFG==="
-HASH=$(cat /etc/config/wireless /etc/config/network /etc/config/dhcp 2>/dev/null | md5sum | awk '{print $1}')
+HASH=$(cat /etc/config/wireless /etc/config/network /etc/config/dhcp /etc/config/firewall /etc/config/dropbear 2>/dev/null | md5sum | awk '{print $1}')
 DHCP_IGN=$(uci -q get dhcp.lan.ignore 2>/dev/null || echo "")
 DNSMASQ_PID=$(pidof dnsmasq 2>/dev/null || echo "")
 DHCP_ACT=0
-if [ -n "$DNSMASQ_PID" ] && [ "$DHCP_IGN" != "1" ]; then
-    DHCP_ACT=1
+if [ -n "$DNSMASQ_PID" ]; then
+    if [ "$DHCP_IGN" != "1" ] || grep -qh '^dhcp-range=' /var/etc/dnsmasq.conf* 2>/dev/null; then
+        DHCP_ACT=1
+    fi
 fi
-BR_OK=0
-[ -d /sys/class/net/br-lan ] && BR_OK=1
-echo "hash=${HASH}|dhcp_active=${DHCP_ACT}|bridge_ok=${BR_OK}"
+BR_OK=1
+BR_NAME=""
+for b in /sys/class/net/br-* /sys/class/net/br0; do
+    [ -d "$b" ] || continue
+    BR_NAME=$(basename "$b")
+    break
+done
+if [ -n "$BR_NAME" ]; then
+    HAS_W=$(ls /sys/class/net 2>/dev/null | grep -cE '^(wlan|phy|ath|ra)')
+    IN_BR=$(ls "/sys/class/net/$BR_NAME/brif" 2>/dev/null | grep -cE '^(wlan|phy|ath|ra)')
+    [ "${HAS_W:-0}" -gt 0 ] && [ "${IN_BR:-0}" -eq 0 ] && BR_OK=0
+fi
+CRON_REB=$(grep -v '^#' /etc/crontabs/root 2>/dev/null | grep -i 'reboot' | head -n1 | tr '|' ' ')
+WC_MODE=$(uci -q get watchcat.@watchcat[0].mode 2>/dev/null || echo "")
+SSHKEY=$(cat /etc/dropbear/dropbear_*_host_key 2>/dev/null | md5sum 2>/dev/null | awk '{print $1}')
+echo "hash=${HASH}|dhcp_active=${DHCP_ACT}|bridge_ok=${BR_OK}|cron=${CRON_REB}|watchcat=${WC_MODE}|sshkey=${SSHKEY}"
 
 echo "===DMESG==="
 UP_NOW=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)
@@ -93,7 +124,7 @@ if command -v iw >/dev/null 2>&1; then
 fi
 
 echo "===AGENT==="
-if ps 2>/dev/null | grep -v grep | grep -q "alqanas_diag_agent.sh"; then
+if grep -ql alqanas_diag_agent /proc/[0-9]*/cmdline 2>/dev/null || pidof alqanas-agent >/dev/null 2>&1 || ps w 2>/dev/null | grep -v grep | grep -q "alqanas_diag"; then
     echo "running=1"
 else
     echo "running=0"
@@ -124,6 +155,8 @@ pub struct ApProbeResult {
     pub rf_bands: HashMap<String, RfBandSample>,
     pub blackbox_samples: Vec<BlackboxSample>,
     pub agent_running: bool,
+    pub scheduled_reboot_info: String,
+    pub ssh_host_key_hash: Option<String>,
 }
 
 fn parse_kv_pipe(line: &str) -> HashMap<String, String> {
@@ -190,6 +223,14 @@ pub fn parse_ap_probe_output(ip: &str, stdout: &str) -> ApProbeResult {
                 }
                 if let Some(b) = kv.get("bridge_ok") {
                     res.bridge_ok = Some(b == "1");
+                }
+                let cron_s = kv.get("cron").map(|s| s.as_str()).unwrap_or("");
+                let wc_s = kv.get("watchcat").map(|s| s.as_str()).unwrap_or("");
+                if !cron_s.is_empty() || !wc_s.is_empty() {
+                    res.scheduled_reboot_info = format!("cron:{} watchcat:{}", cron_s, wc_s);
+                }
+                if let Some(sk) = kv.get("sshkey").filter(|s| s.len() >= 12) {
+                    res.ssh_host_key_hash = Some(sk.clone());
                 }
             }
             "===DMESG===" => {
@@ -296,10 +337,19 @@ pub fn apply_probe_to_ap_state(ap: &mut ApDiagState, res: &ApProbeResult, now_ep
     }
     ap.bridge_stp_event = res.bridge_stp_event;
     if let Some(ref h) = res.cfg_hash {
-        if ap.baseline_cfg_hash.is_none() {
+        if ap.baseline_cfg_hash.is_none() && !res.dhcp_server_active {
             ap.baseline_cfg_hash = Some(h.clone());
         }
         ap.cfg_hash = Some(h.clone());
+    }
+    if !res.scheduled_reboot_info.is_empty() {
+        ap.scheduled_reboot_info = res.scheduled_reboot_info.clone();
+    }
+    if let Some(ref sk) = res.ssh_host_key_hash {
+        if ap.baseline_ssh_host_key_hash.is_none() {
+            ap.baseline_ssh_host_key_hash = Some(sk.clone());
+        }
+        ap.ssh_host_key_hash = Some(sk.clone());
     }
     ap.wifi_err_count = res.wifi_err_count;
     if res.wifi_err_count > 0 {
@@ -314,16 +364,6 @@ pub fn apply_probe_to_ap_state(ap: &mut ApDiagState, res: &ApProbeResult, now_ep
     } else {
         ap.blackbox_replay.clear();
     }
-}
-
-pub fn should_run_ssh_probe(now_epoch: i64) -> bool {
-    let last = LAST_SSH_PROBE_EPOCH.load(Ordering::Relaxed);
-    if now_epoch - last < SSH_PROBE_MIN_INTERVAL_SEC {
-        return false;
-    }
-    LAST_SSH_PROBE_EPOCH
-        .compare_exchange(last, now_epoch, Ordering::SeqCst, Ordering::Relaxed)
-        .is_ok()
 }
 
 pub async fn probe_tier_a_aps(
@@ -404,7 +444,7 @@ ALQANAS_CONF_EOF\n\
 /etc/init.d/alqanas-diag-agent enable 2>/dev/null || true\n\
 /etc/init.d/alqanas-diag-agent restart 2>/dev/null || (/usr/bin/alqanas_diag_agent.sh >/dev/null 2>&1 &)\n\
 sleep 1\n\
-if ps 2>/dev/null | grep -v grep | grep -q alqanas_diag_agent.sh; then\n\
+if grep -ql alqanas_diag_agent /proc/[0-9]*/cmdline 2>/dev/null || pidof alqanas-agent >/dev/null 2>&1 || ps w 2>/dev/null | grep -v grep | grep -q alqanas_diag; then\n\
   echo \"DEPLOY_OK\"\n\
 else\n\
   echo \"DEPLOY_WARN_NOT_RUNNING\"\n\

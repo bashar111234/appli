@@ -823,6 +823,12 @@ fn find_static_dropbear_for_target(cfg: &AppConfig, target: &str) -> Option<Vec<
     fs::read(candidate).ok()
 }
 
+fn load_agent_by_arch(cfg: &AppConfig, arch_key: &str) -> Option<(String, Vec<u8>)> {
+    let name = format!("alqanas-agent-{}", arch_key);
+    let candidate = cfg.patch_dir.join(&name);
+    fs::read(candidate).ok().map(|b| (name, b))
+}
+
 pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(String, Vec<u8>)> {
     let t = target.to_lowercase();
     let arch_key = if t.contains("ipq") || t.contains("arm") {
@@ -836,9 +842,97 @@ pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(St
     } else {
         return None;
     };
-    let name = format!("alqanas-agent-{}", arch_key);
-    let candidate = cfg.patch_dir.join(&name);
-    fs::read(candidate).ok().map(|b| (name, b))
+    load_agent_by_arch(cfg, arch_key)
+}
+
+async fn upload_and_start_agent_on_conn(
+    conn: &SshConn,
+    ip: &str,
+    agent_bytes: &[u8],
+    community: &str,
+    gw_ip: &str,
+    peer_ip: Option<&str>,
+    stop_flag: Option<&AtomicBool>,
+    log: &mut (dyn FnMut(&str) + Send),
+) -> Result<bool, String> {
+    let mut ram_mode = false;
+    if let Ok((_, ovl_out, _)) = conn.exec_script("df -k /overlay 2>/dev/null | tail -n 1", 10).await {
+        if let Some(free_kb) = ovl_out.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
+            let need_kb = ((agent_bytes.len() as i64) / 1024) + 24;
+            if free_kb < need_kb {
+                ram_mode = true;
+                log(&format!("  [{}] مساحة الفلاش ضيقة ({} KB < {} KB) — التحويل للتشغيل في الرام (/tmp)", ip, free_kb, need_kb));
+            }
+        }
+    }
+
+    let bin_dest = if ram_mode { "/tmp/alqanas-agent" } else { "/usr/sbin/alqanas-agent" };
+    log(&format!(
+        "  [{}] رفع وكيل alqanas-agent الخفيف ({} KB إلى {})...",
+        ip,
+        agent_bytes.len() / 1024,
+        if ram_mode { "الرام /tmp" } else { "الفلاش" }
+    ));
+    let b64 = B64_STD.encode(agent_bytes);
+    let _ = conn.exec_script("rm -f /tmp/alqanas_agent.b64", 10).await;
+    for chunk in b64.as_bytes().chunks(24000) {
+        if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
+            return Err("تم الإيقاف أثناء رفع alqanas-agent".into());
+        }
+        let chunk_s = std::str::from_utf8(chunk).unwrap_or("");
+        let cmd = format!("printf '%s' '{}' >> /tmp/alqanas_agent.b64", chunk_s);
+        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
+        if code != 0 {
+            return Err(format!("فشل كتابة دفعة alqanas-agent: {}", serr));
+        }
+    }
+
+    let safe_key = community.replace('\'', "");
+    let safe_gw = gw_ip.trim().replace('"', "");
+    let safe_peer = peer_ip.unwrap_or("").trim().replace('"', "");
+    let apply_cmd = format!(
+        r#"/etc/init.d/alqanas-diag-agent stop 2>/dev/null || true
+/etc/init.d/alqanas-diag-agent disable 2>/dev/null || true
+killall alqanas-agent alqanas_diag_agent.sh 2>/dev/null || true
+base64 -d /tmp/alqanas_agent.b64 > {bin} && \
+rm -f /tmp/alqanas_agent.b64 && \
+chmod +x {bin} && \
+printf '%s\n' '{key}' > /etc/alqanas_agent.key && \
+chmod 600 /etc/alqanas_agent.key && \
+cat << 'EOF_DCONF' > /etc/alqanas_diag_agent.conf
+GW_IP="{gw}"
+PEER_IP="{peer}"
+UPLINK_IFACE="auto"
+EOF_DCONF
+cat << 'EOF_INIT' > /etc/init.d/alqanas-agent
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+USE_PROCD=1
+start_service() {{
+    [ -x {bin} ] || return 0
+    procd_open_instance
+    procd_set_param command {bin}
+    procd_set_param respawn
+    procd_close_instance
+}}
+EOF_INIT
+chmod +x /etc/init.d/alqanas-agent && \
+/etc/init.d/alqanas-agent enable 2>/dev/null || true && \
+/etc/init.d/alqanas-agent restart 2>/dev/null || true && \
+{bin} --once | head -c 160 && echo "" && echo AGENT_DEPLOY_OK"#,
+        bin = bin_dest,
+        key = safe_key,
+        gw = safe_gw,
+        peer = safe_peer,
+    );
+    let (_, out, err) = conn.exec_script(&apply_cmd, 30).await?;
+    if out.contains("AGENT_DEPLOY_OK") {
+        log(&format!("  [{}] تم تثبيت وتشغيل alqanas-agent بنجاح ✓", ip));
+        Ok(ram_mode)
+    } else {
+        Err(format!("فشل تفعيل alqanas-agent: {} {}", out, err))
+    }
 }
 
 async fn deploy_alqanas_agent_over_ssh(
@@ -852,68 +946,62 @@ async fn deploy_alqanas_agent_over_ssh(
 ) -> Result<String, String> {
     let conn = SshConn::connect(ip, creds, 10, true, false, ephem).await?;
     let ssh_lbl = conn.auth_label.clone();
-
-    if let Ok((_, ovl_out, _)) = conn.exec_script("df -k /overlay 2>/dev/null | tail -n 1", 10).await {
-        if let Some(free_kb) = ovl_out.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
-            let need_kb = ((agent_bytes.len() as i64) / 1024) + 24;
-            if free_kb < need_kb {
-                conn.close().await;
-                return Err(format!("توقف أمان: المساحة في /overlay هي {} KB (المطلوب {} KB لوكيل alqanas-agent)", free_kb, need_kb));
-            }
-        }
-    }
-
-    log(&format!("  [{}] رفع وكيل alqanas-agent الخفيف ({} KB)...", ip, agent_bytes.len() / 1024));
-    let b64 = B64_STD.encode(agent_bytes);
-    let _ = conn.exec_script("rm -f /tmp/alqanas_agent.b64", 10).await;
-    for chunk in b64.as_bytes().chunks(24000) {
-        if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
-            conn.close().await;
-            return Err("تم الإيقاف أثناء رفع alqanas-agent".into());
-        }
-        let chunk_s = std::str::from_utf8(chunk).unwrap_or("");
-        let cmd = format!("printf '%s' '{}' >> /tmp/alqanas_agent.b64", chunk_s);
-        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
-        if code != 0 {
-            conn.close().await;
-            return Err(format!("فشل كتابة دفعة alqanas-agent: {}", serr));
-        }
-    }
-
-    let safe_key = community.replace('\'', "");
-    let apply_cmd = format!(
-        r#"base64 -d /tmp/alqanas_agent.b64 > /usr/sbin/alqanas-agent && \
-rm -f /tmp/alqanas_agent.b64 && \
-chmod +x /usr/sbin/alqanas-agent && \
-printf '%s\n' '{}' > /etc/alqanas_agent.key && \
-chmod 600 /etc/alqanas_agent.key && \
-cat << 'EOF_INIT' > /etc/init.d/alqanas-agent
-#!/bin/sh /etc/rc.common
-START=99
-STOP=10
-USE_PROCD=1
-start_service() {{
-    procd_open_instance
-    procd_set_param command /usr/sbin/alqanas-agent
-    procd_set_param respawn
-    procd_close_instance
-}}
-EOF_INIT
-chmod +x /etc/init.d/alqanas-agent && \
-/etc/init.d/alqanas-agent enable 2>/dev/null || true && \
-/etc/init.d/alqanas-agent restart 2>/dev/null || true && \
-/usr/sbin/alqanas-agent --once | head -c 120 && echo "" && echo AGENT_DEPLOY_OK"#,
-        safe_key
-    );
-    let res = conn.exec_script(&apply_cmd, 30).await;
+    let res = upload_and_start_agent_on_conn(&conn, ip, agent_bytes, community, "", None, stop_flag, log).await;
     conn.close().await;
-    let (_, out, err) = res?;
-    if out.contains("AGENT_DEPLOY_OK") {
-        log(&format!("  [{}] تم تثبيت وتشغيل alqanas-agent بنجاح ✓", ip));
-        Ok(ssh_lbl)
+    res.map(|_| ssh_lbl)
+}
+
+/// Unified smart agent deployment for diagnostics & tight-flash APs:
+/// detects architecture dynamically over SSH (`uname -m` + endianness) when target_hint is unknown,
+/// writes gateway/peer config, deploys binary to flash or `/tmp` RAM when flash is tight.
+pub async fn deploy_unified_agent_smart(
+    cfg: &AppConfig,
+    ip: &str,
+    creds: &[CredGroup],
+    community: &str,
+    gw_ip: &str,
+    peer_ip: Option<&str>,
+    target_hint: &str,
+) -> Result<(String, bool, String), String> {
+    let conn = SshConn::connect(ip, creds, 8, false, true, None).await?;
+    let ssh_lbl = conn.auth_label.clone();
+
+    let picked = if let Some(hit) = find_static_agent_for_target(cfg, target_hint) {
+        Some(hit)
     } else {
-        Err(format!("فشل تفعيل alqanas-agent: {} {}", out, err))
-    }
+        let (_, arch_out, _) = conn
+            .exec_script("uname -m; awk 'BEGIN{print \"END\"}'; hexdump -C /bin/busybox 2>/dev/null | head -n1; grep -i target /etc/openwrt_release 2>/dev/null", 8)
+            .await
+            .unwrap_or_default();
+        let low = arch_out.to_lowercase();
+        let arch_key = if low.contains("aarch64") || low.contains("arm64") {
+            "aarch64"
+        } else if low.contains("armv7") || low.contains("armv8l") || low.contains("ipq") {
+            "armv7"
+        } else if low.contains("mips") {
+            if low.contains("mipsel") || low.contains("mt7620") || low.contains("mt7621") || low.contains("ramips") {
+                "mipsel"
+            } else if low.contains("7f 45 4c 46 01 01") {
+                // ELF32 little-endian
+                "mipsel"
+            } else {
+                "mips"
+            }
+        } else {
+            ""
+        };
+        if arch_key.is_empty() { None } else { load_agent_by_arch(cfg, arch_key) }
+    };
+
+    let Some((ag_name, ag_bytes)) = picked else {
+        conn.close().await;
+        return Err("no_matching_agent_binary".to_string());
+    };
+
+    let mut noop = |_s: &str| {};
+    let res = upload_and_start_agent_on_conn(&conn, ip, &ag_bytes, community, gw_ip, peer_ip, None, &mut noop).await;
+    conn.close().await;
+    res.map(|ram_mode| (ssh_lbl, ram_mode, ag_name))
 }
 
 async fn deploy_tar_over_ssh_zero_reboot(

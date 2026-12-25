@@ -773,12 +773,16 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         pm.poll_total = devs.len();
     }
 
+    let total_devs = devs.len();
     let prev_states = state.db.get_snmp_state_map();
     let ap_creds = Arc::new(state.db.get_ap_credentials(true));
     let sem = Arc::new(Semaphore::new(state.cfg.snmp_concurrency));
     let mut handles = Vec::new();
 
-    for dev in devs {
+    for (dev_idx, dev) in devs.into_iter().enumerate() {
+        if total_devs > 8 && dev_idx > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let permit = sem.clone().acquire_owned().await.unwrap();
         let st = state.clone();
         let c = comm.clone();
@@ -1108,6 +1112,51 @@ fn record_ram_snapshot(state: &AppState) {
     }
 }
 
+async fn bg_fast_storm_loop(state: Arc<AppState>) {
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    loop {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let enabled = {
+            let pm = state.poll_meta.lock().unwrap();
+            pm.enabled
+        };
+        if !enabled {
+            continue;
+        }
+        let mt_uptime = {
+            let pm = state.poll_meta.lock().unwrap();
+            pm.mt_payload.get("dist").and_then(|d| d.get("uptime_sec")).and_then(|v| v.as_i64())
+        };
+        let fast_mt = mikrotik::fetch_diag_mt_fast_15s(&state.db, mt_uptime).await;
+        let now_epoch = chrono::Utc::now().timestamp();
+        let deltas = {
+            let mut guard = state.diag_engine.lock().unwrap();
+            let eng = &mut *guard;
+            let v6 = diagnostics::modules_m4_m7::M6Tracker::evaluate(&mut eng.m6, now_epoch, &fast_mt, &eng.aps);
+            let mut out = Vec::new();
+            let now_utc = chrono::Utc::now().to_rfc3339();
+            for v in v6 {
+                let k = v.key();
+                eng.correlator.clean_cycles.insert(k.clone(), 0);
+                if !eng.correlator.open_verdicts.contains_key(&k) {
+                    eng.correlator.open_verdicts.insert(k, v.clone());
+                    out.push(diagnostics::models::VerdictDelta {
+                        event: "OPEN_ACTIVE".into(),
+                        verdict: v,
+                        ts_utc: now_utc.clone(),
+                    });
+                } else {
+                    eng.correlator.open_verdicts.insert(k, v);
+                }
+            }
+            out
+        };
+        if !deltas.is_empty() {
+            let _ = state.db.with_conn(|c| diagnostics::storage::persist_verdict_deltas(c, &deltas));
+        }
+    }
+}
+
 async fn bg_poller_loop(state: Arc<AppState>) {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut tick: u64 = 0;
@@ -1136,6 +1185,11 @@ async fn bg_poller_loop(state: Arc<AppState>) {
                 let _ = st_clone.db.run_storage_maintenance();
             })
             .await;
+        }
+        // Auto-refresh MikroTik structural topology profile every ~30 minutes
+        if tick % 30 == 1 {
+            let known_ips: Vec<String> = state.db.list_devices().into_iter().filter(|d| d.status != "empty").map(|d| d.ip).collect();
+            let _ = mikrotik::refresh_and_save_topology_profile(&state.db, &known_ips).await;
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(interval.max(20))) => {}
@@ -1376,7 +1430,13 @@ async fn page_login_post(
             csrf: new_csrf(),
             exp: chrono::Utc::now().timestamp() + 43200,
         };
-        let target = if role != "root" && !state.is_setup_done() { "/setup" } else { "/" };
+        let target = if role != "root" && !state.is_setup_done() {
+            "/setup"
+        } else if role != "root" {
+            "/noc"
+        } else {
+            "/"
+        };
         let mut resp = Redirect::to(target).into_response();
         resp.headers_mut().insert(header::SET_COOKIE, make_session_cookie(&state, &sess));
         return resp;
@@ -2308,7 +2368,14 @@ async fn api_setup_mt_verify(State(state): State<Arc<AppState>>, headers: Header
         return json_err(StatusCode::BAD_REQUEST, "يرجى إدخال اسم المستخدم للمايكروتك");
     }
     match mikrotik::verify_and_locate(ip, port, &user, &pass, mac, fb, role).await {
-        Ok(res) => Json(res).into_response(),
+        Ok(res) => {
+            if let Some(tp) = res.get("topology_profile") {
+                if !tp.is_null() {
+                    state.db.set_setting("mt_topology_profile", &tp.to_string());
+                }
+            }
+            Json(res).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
     }
 }
@@ -2806,12 +2873,13 @@ async fn api_setup_finish(State(state): State<Arc<AppState>>, headers: HeaderMap
     if !state.admin_has_pw() {
         return json_err(StatusCode::BAD_REQUEST, "يرجى إنشاء كلمة مرور لمدير الشبكة أولاً");
     }
+    let first_time = !state.is_setup_done();
     state.db.set_setting("setup_completed", "1");
     if body.get("reset_baseline").and_then(|v| v.as_bool()) == Some(true) {
         state.db.reset_telemetry_baseline();
     }
     state.poll_notify.notify_one();
-    Json(json!({"ok": true, "redirect": "/"})).into_response()
+    Json(json!({"ok": true, "redirect": if first_time { "/?auto_onboard=1" } else { "/noc" }})).into_response()
 }
 
 async fn api_setup_restore(State(state): State<Arc<AppState>>, headers: HeaderMap, mut multipart: Multipart) -> Response {
@@ -3185,6 +3253,40 @@ async fn api_mt_settings_get(State(state): State<Arc<AppState>>, headers: Header
         o.insert("lb_routers".to_string(), json!(state.db.get_lb_routers(false)));
     }
     Json(json!({"ok": true, "settings": cfg})).into_response()
+}
+
+async fn api_mt_topology_profile(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+    let raw = state.db.get_setting("mt_topology_profile", "");
+    if raw.trim().is_empty() {
+        return Json(json!({"ok": true, "profile": null})).into_response();
+    }
+    let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    Json(json!({"ok": true, "profile": val})).into_response()
+}
+
+async fn api_mt_discover_topology(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+    let known_ips: Vec<String> = state
+        .db
+        .list_devices()
+        .into_iter()
+        .filter(|d| d.status != "empty")
+        .map(|d| d.ip)
+        .collect();
+    match mikrotik::refresh_and_save_topology_profile(&state.db, &known_ips).await {
+        Ok(prof) => Json(json!({"ok": true, "profile": prof})).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
+    }
 }
 
 async fn api_mt_settings_post(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -4833,6 +4935,7 @@ async fn main() {
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
         tokio::spawn(bg_poller_loop(state.clone()));
+        tokio::spawn(bg_fast_storm_loop(state.clone()));
     }
 
     let app = Router::new()
@@ -4897,6 +5000,8 @@ async fn main() {
         .route("/noc/report/preview", get(page_report_preview))
         .route("/noc/report/pdf", get(page_report_preview))
         .route("/api/mikrotik/settings", get(api_mt_settings_get).post(api_mt_settings_post))
+        .route("/api/mikrotik/topology_profile", get(api_mt_topology_profile))
+        .route("/api/mikrotik/discover_topology", post(api_mt_discover_topology))
         .route("/api/mikrotik/live_bypass", post(api_mt_live_bypass))
         .route("/api/mikrotik/admin_devices", post(api_mt_admin_devices))
         .route("/api/mikrotik/reconciliation", get(api_mt_reconciliation))
@@ -5015,19 +5120,65 @@ async fn api_diag_topology(State(state): State<Arc<AppState>>, headers: HeaderMa
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
 
-    let (topo_in, wl, devs) = state.db.with_conn(|c| {
+    let (topo_in, wl, devs, baselines) = state.db.with_conn(|c| {
         let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
         let w = diagnostics::storage::list_whitelist(c).unwrap_or_default();
+        let bs = diagnostics::storage::load_ap_baselines(c);
         let mut dlist = Vec::new();
-        if let Ok(mut st) = c.prepare("SELECT ip, COALESCE(custom_name, hostname, '') FROM devices ORDER BY ip") {
-            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+        if let Ok(mut st) = c.prepare("SELECT d.ip, COALESCE(NULLIF(d.custom_name,''), d.hostname, ''), COALESCE(d.model,''), COALESCE(d.mac,''), COALESCE(s.online,0), COALESCE(s.last_sample_json,'{}') FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE d.status != 'empty' ORDER BY d.ip") {
+            if let Ok(rows) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            }) {
                 for row in rows.flatten() {
-                    dlist.push(json!({"ip": row.0, "hostname": row.1}));
+                    let j: Value = serde_json::from_str(&row.5).unwrap_or(Value::Null);
+                    let aver = j.get("diag_agent").and_then(|d| d.get("agent_ver")).and_then(|v| v.as_i64()).unwrap_or(0);
+                    dlist.push((row.0, row.1, row.2, row.3, row.4, aver));
                 }
             }
         }
-        (t, w, dlist)
+        (t, w, dlist, bs)
     });
+
+    let mt_prof_raw = state.db.get_setting("mt_topology_profile", "");
+    let mt_profile: Value = serde_json::from_str(&mt_prof_raw).unwrap_or(Value::Null);
+    let mt_ap_to_port = mt_profile
+        .get("ap_to_port")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut v2_cnt = 0usize;
+    let mut ram_cnt = 0usize;
+    let dev_json: Vec<Value> = devs
+        .iter()
+        .map(|(ip, hn, model, mac, online, aver)| {
+            if *aver >= 2 { v2_cnt += 1; }
+            let ram_mode = baselines.get(ip).map(|b| b.ram_agent_mode).unwrap_or(false);
+            if ram_mode { ram_cnt += 1; }
+            let discovered_port = mt_ap_to_port
+                .get(ip)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            json!({
+                "ip": ip,
+                "hostname": hn,
+                "model": model,
+                "mac": mac,
+                "online": *online > 0,
+                "agent_ver": aver,
+                "ram_agent_mode": ram_mode,
+                "discovered_port": discovered_port,
+            })
+        })
+        .collect();
 
     let tree = diagnostics::topology::TopologyTree::build(topo_in.clone());
     let mut peer_map = HashMap::new();
@@ -5047,7 +5198,13 @@ async fn api_diag_topology(State(state): State<Arc<AppState>>, headers: HeaderMa
         "ap_to_box": topo_in.ap_to_box,
         "peer_map": peer_map,
         "whitelist": wl_json,
-        "devices": devs
+        "devices": dev_json,
+        "mt_topology_profile": mt_profile,
+        "agent_coverage": {
+            "total": devs.len(),
+            "v2_udp": v2_cnt,
+            "ram_mode": ram_cnt
+        }
     })).into_response()
 }
 
@@ -5170,18 +5327,50 @@ async fn api_diag_ack_config(
     if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
     if let Err(e) = require_login_api(&sess) { return e; }
     let ip = payload.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let ok = state.diag_engine.lock().unwrap().ack_config_baseline(ip);
+    let (ok, snap_ap) = {
+        let mut eng = state.diag_engine.lock().unwrap();
+        let ok = eng.ack_config_baseline(ip);
+        (ok, eng.aps.get(ip).cloned())
+    };
+    if ok {
+        if let Some(ap) = snap_ap {
+            let _ = state.db.with_conn(|c| diagnostics::storage::upsert_ap_baseline(c, &ap));
+        }
+    }
     Json(json!({"ok": ok})).into_response()
 }
 
+fn parse_agent_rf_tuple(arr: &[Value], band: &str, ap_mbps: f64, dfs_ap: bool) -> Option<diagnostics::models::RfBandSample> {
+    let gi = |idx: usize| -> Option<i64> { arr.get(idx).and_then(|v| v.as_i64()) };
+    let ch = gi(0).unwrap_or(0) as i32;
+    let clients = gi(4).unwrap_or(0).max(0) as usize;
+    if ch <= 0 && clients == 0 {
+        return None;
+    }
+    Some(diagnostics::models::RfBandSample {
+        band: band.to_string(),
+        channel: ch,
+        width_mhz: gi(5).unwrap_or(20).max(20) as i32,
+        busy_pct: gi(3).unwrap_or(0).clamp(0, 100) as f64,
+        self_tx_pct: gi(6).unwrap_or(0).clamp(0, 100) as f64,
+        noise_dbm: gi(2).unwrap_or(0) as i32,
+        ap_mbps,
+        tx_retry_pct: gi(7).unwrap_or(0).clamp(0, 100) as f64,
+        clients,
+        dfs_radar_event: band == "5G" && dfs_ap,
+    })
+}
 
 async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
     let now_epoch = chrono::Utc::now().timestamp();
-    let (topo_in, dev_rows) = state.db.with_conn(|c| {
+    let comm = state.monitor_key();
+    let (topo_in, dev_rows, baselines) = state.db.with_conn(|c| {
         let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
+        let bs = diagnostics::storage::load_ap_baselines(c);
         let mut rows_out = Vec::new();
         if let Ok(mut st) = c.prepare(
-            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0) FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip"
+            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0), COALESCE(d.target,''), COALESCE(d.mac,''), COALESCE(s.last_sample_json,'{}') \
+             FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE d.status != 'empty'"
         ) {
             if let Ok(rows) = st.query_map([], |r| {
                 Ok((
@@ -5190,6 +5379,9 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             }) {
                 for row in rows.flatten() {
@@ -5197,7 +5389,7 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
                 }
             }
         }
-        (t, rows_out)
+        (t, rows_out, bs)
     });
 
     let tree = diagnostics::topology::TopologyTree::build(topo_in);
@@ -5210,79 +5402,321 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
             .and_then(|v| v.as_i64())
     };
     let mt = mikrotik::fetch_diag_mt_snapshot(&state.db, mt_any_ok, mt_uptime).await;
+    let mt_prof_raw = state.db.get_setting("mt_topology_profile", "");
+    let mt_prof_ports: HashMap<String, String> = serde_json::from_str::<Value>(&mt_prof_raw)
+        .ok()
+        .and_then(|v| v.get("ap_to_port").and_then(|m| m.as_object()).cloned())
+        .map(|m| m.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect())
+        .unwrap_or_default();
 
-    let tier_a_online: Vec<String> = dev_rows
-        .iter()
-        .filter(|(_, online_flag, _, ssh_open, _)| *ssh_open > 0 && *online_flag > 0)
-        .map(|(ip, _, _, _, _)| ip.clone())
-        .collect();
+    // Identify UDP chunked pulls & event-driven SSH candidates BEFORE holding diag_engine lock
+    let mut cli_targets: Vec<(String, usize)> = Vec::new();
+    let mut bb_udp_targets: Vec<String> = Vec::new();
+    let mut ssh_event_targets: Vec<String> = Vec::new();
+    let mut ram_redeploy_targets: Vec<(String, String)> = Vec::new();
+    let storm_paused;
 
-    let storm_paused = {
+    {
         let eng = state.diag_engine.lock().unwrap();
-        eng.is_ssh_storm_paused(now_epoch)
-    };
+        storm_paused = eng.is_ssh_storm_paused(now_epoch);
+        for (ip, online_flag, _, ssh_open, _, target, _, raw_json) in &dev_rows {
+            let alive = *online_flag > 0;
+            if !alive {
+                continue;
+            }
+            let smp: Value = serde_json::from_str(raw_json).unwrap_or(Value::Null);
+            let snmp_ok = smp.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0);
+            let da = smp.get("diag_agent");
+            let aver = da.and_then(|d| d.get("agent_ver")).and_then(|v| v.as_i64()).unwrap_or(0);
+            let cli_chunks = da.and_then(|d| d.get("cli_chunks")).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let bb_cnt = da.and_then(|d| d.get("bb_cnt")).and_then(|v| v.as_u64()).unwrap_or(0);
 
-    let ssh_probes = if !storm_paused && !tier_a_online.is_empty() && diagnostics::collector::should_run_ssh_probe(now_epoch) {
-        let creds = state.db.get_ap_credentials(true);
-        diagnostics::collector::probe_tier_a_aps(tier_a_online, creds).await
+            let prev_ap = eng.aps.get(ip);
+            let was_offline = prev_ap.map(|a| !a.alive).unwrap_or(false);
+            let prev_up = prev_ap.and_then(|a| a.uptime_sec);
+            let cur_up = smp.get("uptime_sec").and_then(|v| v.as_f64());
+            let rebooted = matches!((prev_up, cur_up), (Some(p), Some(c)) if c + 5.0 < p);
+
+            if aver >= 2 && cli_chunks > 0 {
+                cli_targets.push((ip.clone(), cli_chunks));
+            }
+            if aver >= 2 && (bb_cnt > 0 || was_offline) {
+                bb_udp_targets.push(ip.clone());
+            } else if !storm_paused && *ssh_open > 0 && aver < 2 && (was_offline || rebooted) {
+                // Event-driven SSH ONLY upon outage recovery / reboot for APs without UDP v2 blackbox
+                ssh_event_targets.push(ip.clone());
+            }
+
+            let is_ram_mode = prev_ap.map(|a| a.ram_agent_mode).unwrap_or(false)
+                || baselines.get(ip).map(|b| b.ram_agent_mode).unwrap_or(false);
+            if !storm_paused && is_ram_mode && snmp_ok == 0 && *ssh_open > 0 {
+                ram_redeploy_targets.push((ip.clone(), target.clone()));
+            }
+        }
+    }
+
+    // Staggered UDP client chunk pulls (Zero SSH)
+    let mut udp_clients_map: HashMap<String, Vec<diagnostics::models::WifiClientSample>> = HashMap::new();
+    for (idx, (ip, chunks)) in cli_targets.into_iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let raw_cli = snmp::poll_alqanas_agent_clients(&ip, &comm, chunks).await;
+        let mut parsed = Vec::new();
+        for item in raw_cli {
+            if let Some(arr) = item.as_array() {
+                let mac = arr.first().and_then(|v| v.as_str()).unwrap_or("").trim().to_uppercase();
+                if mac.len() == 17 {
+                    parsed.push(diagnostics::models::WifiClientSample {
+                        mac,
+                        connected_sec: arr.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                        rx_bytes: arr.get(2).and_then(|v| v.as_u64()).unwrap_or(0),
+                        tx_bytes: arr.get(3).and_then(|v| v.as_u64()).unwrap_or(0),
+                        tx_packets: arr.get(4).and_then(|v| v.as_u64()).unwrap_or(0),
+                        tx_retries: arr.get(5).and_then(|v| v.as_u64()).unwrap_or(0),
+                        signal_dbm: arr.get(6).and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    });
+                }
+            }
+        }
+        udp_clients_map.insert(ip, parsed);
+    }
+
+    // Staggered UDP Black Box drains (Zero SSH)
+    let mut udp_bb_map: HashMap<String, Vec<diagnostics::models::BlackboxSample>> = HashMap::new();
+    for (idx, ip) in bb_udp_targets.into_iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (iface, rows) = snmp::poll_alqanas_agent_blackbox(&ip, &comm).await;
+        if !rows.is_empty() {
+            let mut list = Vec::new();
+            for r in rows {
+                if let Some(arr) = r.as_array() {
+                    list.push(diagnostics::models::BlackboxSample {
+                        uptime: arr.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                        eth_carrier: arr.get(1).and_then(|v| v.as_i64()).unwrap_or(1) as i32,
+                        gw_ping: arr.get(2).and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                        peer_ping: arr.get(3).and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
+                        iface: iface.clone(),
+                    });
+                }
+            }
+            if !list.is_empty() {
+                udp_bb_map.insert(ip, list);
+            }
+        }
+    }
+
+    // Event-Driven SSH ONLY (outage recovery on legacy/non-v2 APs + rebooted tight-flash RAM agents)
+    let mut creds_cache: Option<Vec<db::CredGroup>> = None;
+    let ssh_probes = if !ssh_event_targets.is_empty() {
+        let creds = creds_cache.get_or_insert_with(|| state.db.get_ap_credentials(true)).clone();
+        diagnostics::collector::probe_tier_a_aps(ssh_event_targets, creds).await
     } else {
         Vec::new()
     };
 
-    let mut eng = state.diag_engine.lock().unwrap();
-    for pr in &ssh_probes {
-        let ap = eng.aps.entry(pr.ip.clone()).or_insert_with(|| diagnostics::models::ApDiagState {
-            ip: pr.ip.clone(),
-            tier: "A".to_string(),
-            ..Default::default()
-        });
-        diagnostics::collector::apply_probe_to_ap_state(ap, pr, now_epoch);
-    }
-    for (ip, online_flag, model, ssh_open, has_snmpd) in dev_rows {
-        let alive = online_flag > 0;
-        let tier = if ssh_open > 0 {
-            "A"
-        } else if has_snmpd > 0 {
-            "B"
-        } else {
-            "C"
-        };
-        let enr = state.mt_runtime.lock().unwrap().get_ap_enrichment(&ip);
-        let mac = enr.get("mac").and_then(|v| v.as_str()).map(|x| x.to_uppercase());
-        let bport = enr
-            .get("bridge_port")
-            .or_else(|| enr.get("interface"))
-            .and_then(|v| v.as_str())
-            .map(|x| x.to_string());
-
-        let ap = eng.aps.entry(ip.clone()).or_insert_with(|| diagnostics::models::ApDiagState {
-            ip: ip.clone(),
-            tier: tier.to_string(),
-            ..Default::default()
-        });
-        ap.tier = tier.to_string();
-        if !model.is_empty() {
-            ap.model = model;
-        }
-        if mac.is_some() {
-            ap.mac = mac;
-        }
-        if bport.is_some() {
-            ap.bridge_port = bport;
-        }
-        ap.alive = alive;
-        if alive {
-            ap.offline_since_sec = None;
-        } else if ap.offline_since_sec.is_none() {
-            ap.offline_since_sec = Some(now_epoch);
+    if !ram_redeploy_targets.is_empty() {
+        let creds = creds_cache.get_or_insert_with(|| state.db.get_ap_credentials(true)).clone();
+        for (ip, target) in ram_redeploy_targets.into_iter().take(3) {
+            let gw = diagnostics::collector::infer_gateway_for_ip(&ip, None);
+            let peer = tree.resolve_peer_ip(&ip);
+            let _ = provision::deploy_unified_agent_smart(
+                &state.cfg,
+                &ip,
+                &creds,
+                &comm,
+                &gw,
+                peer.as_deref(),
+                &target,
+            )
+            .await;
         }
     }
 
-    let (_act, _sup, deltas) = eng.run_normal_cycle(now_epoch, &tree, &mt);
-    drop(eng);
+    let mut baselines_to_persist: Vec<diagnostics::models::ApDiagState> = Vec::new();
+    let (_act, _sup, deltas) = {
+        let mut eng = state.diag_engine.lock().unwrap();
+        for pr in &ssh_probes {
+            let ap = eng.aps.entry(pr.ip.clone()).or_insert_with(|| diagnostics::models::ApDiagState {
+                ip: pr.ip.clone(),
+                tier: "A".to_string(),
+                ..Default::default()
+            });
+            diagnostics::collector::apply_probe_to_ap_state(ap, pr, now_epoch);
+        }
+
+        for (ip, online_flag, model, ssh_open, has_snmpd, _target, db_mac, raw_json) in dev_rows {
+            let alive = online_flag > 0;
+            let tier = if ssh_open > 0 { "A" } else if has_snmpd > 0 { "B" } else { "C" };
+            let enr = state.mt_runtime.lock().unwrap().get_ap_enrichment(&ip);
+            let mac = enr
+                .get("mac")
+                .and_then(|v| v.as_str())
+                .map(|x| x.to_uppercase())
+                .or_else(|| if !db_mac.is_empty() { Some(db_mac.to_uppercase()) } else { None });
+            let bport = enr
+                .get("bridge_port")
+                .or_else(|| enr.get("interface"))
+                .and_then(|v| v.as_str())
+                .map(|x| x.to_string())
+                .or_else(|| mac.as_ref().and_then(|m| mt.ap_mac_to_port.get(m).cloned()))
+                .or_else(|| mt_prof_ports.get(&ip).cloned());
+
+            let smp: Value = serde_json::from_str(&raw_json).unwrap_or(Value::Null);
+            let ap = eng.aps.entry(ip.clone()).or_insert_with(|| {
+                let mut a = diagnostics::models::ApDiagState {
+                    ip: ip.clone(),
+                    tier: tier.to_string(),
+                    ..Default::default()
+                };
+                if let Some(b) = baselines.get(&ip) {
+                    a.baseline_eth_speed = b.baseline_eth_speed;
+                    a.baseline_cfg_hash = b.baseline_cfg_hash.clone();
+                    a.baseline_ssh_host_key_hash = b.baseline_ssh_host_key.clone();
+                    a.ram_agent_mode = b.ram_agent_mode;
+                    a.avg_client_count = b.avg_client_count;
+                    a.client_count_samples = b.client_count_samples;
+                    a.power_reboots_24h = b.power_reboots_24h.clone();
+                }
+                a
+            });
+            let prev_b_cfg = ap.baseline_cfg_hash.clone();
+            let prev_b_spd = ap.baseline_eth_speed;
+            let prev_reb_len = ap.power_reboots_24h.len();
+
+            ap.tier = tier.to_string();
+            if !model.is_empty() { ap.model = model; }
+            if mac.is_some() { ap.mac = mac; }
+            if bport.is_some() { ap.bridge_port = bport; }
+            ap.alive = alive;
+            ap.packet_loss_pct = if alive { 0.0 } else { 100.0 };
+            ap.ping_ms = smp.get("ping_ms").and_then(|v| v.as_f64());
+
+            if alive {
+                ap.offline_since_sec = None;
+                if let Some(up) = smp.get("uptime_sec").and_then(|v| v.as_f64()) {
+                    if ap.uptime_sec.map(|cur| (cur - up).abs() > 0.5).unwrap_or(true) {
+                        ap.last_uptime_sec = ap.uptime_sec;
+                        ap.uptime_sec = Some(up);
+                    }
+                }
+                if let Some(spd) = smp.get("eth_speed_mbps").and_then(|v| v.as_i64()) {
+                    if spd > 0 {
+                        ap.eth_speed = Some(spd as i32);
+                        if ap.baseline_eth_speed.is_none() && spd >= 100 {
+                            ap.baseline_eth_speed = Some(spd as i32);
+                        }
+                    }
+                }
+                if let Some(err) = smp.get("eth_errors").and_then(|v| v.as_u64()) {
+                    ap.prev_eth_rx_errors = ap.eth_rx_errors;
+                    ap.eth_rx_errors = err;
+                }
+
+                let c2 = smp.get("w2_clients").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let c5 = smp.get("w5_clients").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let tot_cli = c2 + c5;
+                ap.last_client_count = tot_cli;
+                let n_smp = ap.client_count_samples.saturating_add(1);
+                ap.avg_client_count = (ap.avg_client_count * (ap.client_count_samples as f64) + (tot_cli as f64)) / (n_smp as f64);
+                ap.client_count_samples = n_smp.min(1440);
+
+                if let Some(da) = smp.get("diag_agent").and_then(|v| v.as_object()) {
+                    if let Some(av) = da.get("agent_ver").and_then(|v| v.as_i64()) {
+                        ap.agent_ver = av;
+                    }
+                    if let Some(ec) = da.get("eth_car").and_then(|v| v.as_i64()) {
+                        ap.eth_carrier = Some(ec as i32);
+                    }
+                    if let Some(bp) = da.get("bcast_pps").and_then(|v| v.as_f64()) {
+                        ap.ap_bcast_pps = bp;
+                    }
+                    if let Some(dact) = da.get("dhcp_act").and_then(|v| v.as_i64()) {
+                        ap.dhcp_server_active = dact == 1;
+                    }
+                    if let Some(bok) = da.get("br_ok").and_then(|v| v.as_i64()) {
+                        ap.bridge_ok = Some(bok == 1);
+                    }
+                    if let Some(stp) = da.get("stp_ev").and_then(|v| v.as_i64()) {
+                        ap.bridge_stp_event = stp == 1;
+                    }
+                    let dfs_ap = da.get("dfs").and_then(|v| v.as_i64()).unwrap_or(0) == 1;
+                    ap.dfs_radar_event = dfs_ap;
+                    if let Some(we) = da.get("w_err").and_then(|v| v.as_u64()) {
+                        ap.wifi_err_count = we as usize;
+                        if we > 0 {
+                            ap.wifi_err_history.push(now_epoch);
+                            ap.wifi_err_history.retain(|ts| now_epoch - *ts <= 3600);
+                        }
+                    }
+                    if da.get("sched_reb").and_then(|v| v.as_i64()).unwrap_or(0) == 1 {
+                        ap.scheduled_reboot_info = "cron:reboot".to_string();
+                    }
+                    if let Some(cfgh) = da.get("cfg_h").and_then(|v| v.as_str()).filter(|s| s.len() >= 6 && *s != "0") {
+                        // M3 Rule #1: NEVER save baseline_cfg_hash if DHCP server is active!
+                        if ap.baseline_cfg_hash.is_none() && !ap.dhcp_server_active {
+                            ap.baseline_cfg_hash = Some(cfgh.to_string());
+                        }
+                        ap.cfg_hash = Some(cfgh.to_string());
+                    }
+
+                    let ap_mbps = smp.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                        + smp.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if let Some(arr) = da.get("w2").and_then(|v| v.as_array()) {
+                        if let Some(rf) = parse_agent_rf_tuple(arr, "2.4G", ap_mbps, false) {
+                            ap.rf_bands.insert("2.4G".to_string(), rf);
+                        }
+                    }
+                    if let Some(arr) = da.get("w5").and_then(|v| v.as_array()) {
+                        if let Some(rf) = parse_agent_rf_tuple(arr, "5G", ap_mbps, dfs_ap) {
+                            ap.rf_bands.insert("5G".to_string(), rf);
+                        }
+                    }
+                }
+
+                if let Some(clis) = udp_clients_map.get(&ip) {
+                    ap.wifi_clients = clis.clone();
+                }
+                if let Some(bbs) = udp_bb_map.get(&ip) {
+                    ap.blackbox_replay = bbs.clone();
+                }
+            } else if ap.offline_since_sec.is_none() {
+                ap.offline_since_sec = Some(now_epoch);
+            }
+
+            if ap.baseline_cfg_hash != prev_b_cfg || ap.baseline_eth_speed != prev_b_spd || ap.power_reboots_24h.len() != prev_reb_len {
+                baselines_to_persist.push(ap.clone());
+            }
+        }
+
+        let (act, sup, deltas) = eng.run_normal_cycle(now_epoch, &tree, &mt);
+        // Check again if power_reboots_24h grew during run_normal_cycle
+        for ap in eng.aps.values() {
+            if let Some(b) = baselines.get(&ap.ip) {
+                if ap.power_reboots_24h.len() != b.power_reboots_24h.len()
+                    && !baselines_to_persist.iter().any(|x| x.ip == ap.ip)
+                {
+                    baselines_to_persist.push(ap.clone());
+                }
+            } else if !ap.power_reboots_24h.is_empty() && !baselines_to_persist.iter().any(|x| x.ip == ap.ip) {
+                baselines_to_persist.push(ap.clone());
+            }
+        }
+        (act, sup, deltas)
+    };
 
     if !deltas.is_empty() {
         let _ = state.db.with_conn(|c| diagnostics::storage::persist_verdict_deltas(c, &deltas));
+    }
+    if !baselines_to_persist.is_empty() {
+        let _ = state.db.with_conn(|c| -> Result<(), String> {
+            for ap in &baselines_to_persist {
+                diagnostics::storage::upsert_ap_baseline(c, ap)?;
+            }
+            Ok(())
+        });
     }
 }
 
@@ -5311,38 +5745,95 @@ async fn api_diag_deploy_agent(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (topo_in, target_ips) = state.db.with_conn(|c| {
+    let (topo_in, targets) = state.db.with_conn(|c| {
         let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
-        let mut ips = Vec::new();
+        let mut list: Vec<(String, String)> = Vec::new();
         if let Some(ref ip) = single_ip {
-            ips.push(ip.clone());
+            let tgt: String = c
+                .query_row("SELECT COALESCE(target,'') FROM devices WHERE ip = ?1", rusqlite::params![ip], |r| r.get(0))
+                .unwrap_or_default();
+            list.push((ip.clone(), tgt));
         } else if deploy_all {
             if let Ok(mut st) = c.prepare(
-                "SELECT d.ip FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE COALESCE(d.ssh_open,0) > 0 AND COALESCE(s.online,0) = 1"
+                "SELECT d.ip, COALESCE(d.target,'') FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE COALESCE(d.ssh_open,0) > 0 AND COALESCE(s.online,0) = 1"
             ) {
-                if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                     for r in rows.flatten() {
-                        ips.push(r);
+                        list.push(r);
                     }
                 }
             }
         }
-        (t, ips)
+        (t, list)
     });
 
-    if target_ips.is_empty() {
+    if targets.is_empty() {
         return Json(json!({
             "ok": false,
-            "error": "No online Tier A APs found for deployment",
+            "error": "لا توجد أكسسات متصلة بصلاحية SSH جاهزة للنشر",
             "deployed": 0,
             "failed": 0,
             "results": []
         })).into_response();
     }
 
-    let tree = diagnostics::topology::TopologyTree::build(topo_in);
-    let creds = state.db.get_ap_credentials(true);
-    let results = diagnostics::collector::deploy_agent_to_targets(target_ips, creds, &tree, explicit_gw).await;
+    let tree = Arc::new(diagnostics::topology::TopologyTree::build(topo_in));
+    let creds = Arc::new(state.db.get_ap_credentials(true));
+    let cfg = Arc::new(state.cfg.clone());
+    let comm = Arc::new(state.monitor_key());
+    let sem = Arc::new(Semaphore::new(4));
+    let mut jobs = Vec::with_capacity(targets.len());
+
+    for (ip, target_hint) in targets {
+        let permit = sem.clone().acquire_owned().await.unwrap();
+        let tree_c = tree.clone();
+        let creds_c = creds.clone();
+        let cfg_c = cfg.clone();
+        let comm_c = comm.clone();
+        let gw_opt = explicit_gw.clone();
+        jobs.push(tokio::spawn(async move {
+            let _p = permit;
+            let gw = diagnostics::collector::infer_gateway_for_ip(&ip, gw_opt.as_deref());
+            let peer = tree_c.resolve_peer_ip(&ip);
+            match provision::deploy_unified_agent_smart(&cfg_c, &ip, &creds_c, &comm_c, &gw, peer.as_deref(), &target_hint).await {
+                Ok((_lbl, ram_mode, ag_name)) => json!({
+                    "ip": ip,
+                    "ok": true,
+                    "mode": if ram_mode { "ram" } else { "flash" },
+                    "agent": ag_name,
+                    "gw_ip": gw,
+                    "peer_ip": peer,
+                }),
+                Err(ref e) if e == "no_matching_agent_binary" => {
+                    let sh_res = diagnostics::collector::deploy_agent_to_targets(vec![ip.clone()], (*creds_c).clone(), &tree_c, Some(gw.clone())).await;
+                    sh_res.into_iter().next().unwrap_or_else(|| json!({"ip": ip, "ok": false, "error": "deploy_failed"}))
+                }
+                Err(e) => json!({
+                    "ip": ip,
+                    "ok": false,
+                    "gw_ip": gw,
+                    "peer_ip": peer,
+                    "error": e
+                }),
+            }
+        }));
+    }
+
+    let mut results = Vec::new();
+    for j in jobs {
+        if let Ok(v) = j.await {
+            if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                if let Some(ip) = v.get("ip").and_then(|x| x.as_str()) {
+                    let ram = v.get("mode").and_then(|x| x.as_str()) == Some("ram");
+                    let _ = state.db.with_conn(|c| diagnostics::storage::set_ap_ram_agent_mode(c, ip, ram));
+                    if let Some(ap) = state.diag_engine.lock().unwrap().aps.get_mut(ip) {
+                        ap.ram_agent_mode = ram;
+                    }
+                }
+            }
+            results.push(v);
+        }
+    }
     let deployed = results.iter().filter(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count();
     let failed = results.len().saturating_sub(deployed);
 

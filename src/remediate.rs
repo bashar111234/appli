@@ -14,7 +14,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 pub const CLEAN_STATS_SCRIPT: &str = r#"#!/bin/sh
-HOST=$(uci -q get system.@system[0].hostname 2>/dev/null | tr '|=' '  ')
+HOST=$(uci -q get system.@system[0].description 2>/dev/null | tr '|=' '  ')
+[ -z "$HOST" ] && HOST=$(uci -q get system.@system[0].hostname 2>/dev/null | tr '|=' '  ')
 UP=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
 LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
 
@@ -36,14 +37,74 @@ FLASH=$(df /overlay 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5); print $5}')
 [ -z "$FLASH" ] && FLASH=$(df / 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5); print $5}')
 [ -z "$FLASH" ] && FLASH=0
 
-RXB=0; TXB=0
-for iface in br-lan eth0 eth0.1 wan eth1 lan1; do
-  if [ -f "/sys/class/net/$iface/statistics/rx_bytes" ]; then
-    RXB=$(cat "/sys/class/net/$iface/statistics/rx_bytes" 2>/dev/null)
-    TXB=$(cat "/sys/class/net/$iface/statistics/tx_bytes" 2>/dev/null)
-    break
-  fi
+# Generic default-route -> physical uplink detection (handles br-lan/br-*/DSA/swconfig)
+DEF_IF=$(awk 'NR>1 && $2=="00000000" && $1!="lo"{print $1; exit}' /proc/net/route 2>/dev/null)
+UPLINK=""
+if [ -n "$DEF_IF" ] && [ -d "/sys/class/net/$DEF_IF/brif" ]; then
+  BEST_P=-1
+  for p in /sys/class/net/"$DEF_IF"/brif/*; do
+    [ -e "$p" ] || continue
+    pn=$(basename "$p")
+    case "$pn" in lo|br-*|wlan*|phy*|ath*|ra*|sit*|gre*|tun*|wg*|vlan) continue ;; esac
+    c=$(cat "/sys/class/net/$pn/carrier" 2>/dev/null || echo 0)
+    rxp=$(cat "/sys/class/net/$pn/statistics/rx_packets" 2>/dev/null || echo 0)
+    if [ "$c" = "1" ] && [ "$rxp" -gt "$BEST_P" ] 2>/dev/null; then BEST_P="$rxp"; UPLINK="$pn"; fi
+  done
+fi
+[ -z "$UPLINK" ] && [ -n "$DEF_IF" ] && UPLINK="$DEF_IF"
+if [ -n "$UPLINK" ] && [ -d "/sys/class/net/$UPLINK" ]; then
+  LOW=$(ls /sys/class/net/"$UPLINK" 2>/dev/null | awk '/^lower_/{sub(/^lower_/,""); print; exit}')
+  [ -n "$LOW" ] && [ -d "/sys/class/net/$LOW" ] && UPLINK="$LOW"
+  BASE_IF=${UPLINK%%.*}
+  [ -d "/sys/class/net/$BASE_IF" ] && UPLINK="$BASE_IF"
+fi
+if [ -z "$UPLINK" ] || [ ! -d "/sys/class/net/$UPLINK" ]; then
+  for d in /sys/class/net/*; do
+    [ -d "$d" ] || continue
+    iface=$(basename "$d")
+    case "$iface" in lo|br-*|wlan*|phy*|ath*|ra*|sit*|gre*|tun*|wg*|*.*|vlan) continue ;; esac
+    if [ "$(cat "$d/operstate" 2>/dev/null)" = "up" ]; then UPLINK="$iface"; break; fi
+  done
+fi
+[ -z "$UPLINK" ] && UPLINK="eth0"
+
+CAR=$(cat "/sys/class/net/$UPLINK/carrier" 2>/dev/null || echo 1)
+ETH_SPD=$(cat "/sys/class/net/$UPLINK/speed" 2>/dev/null || echo 0)
+[ "${ETH_SPD:-0}" -lt 0 ] 2>/dev/null && ETH_SPD=0
+RXE=$(cat "/sys/class/net/$UPLINK/statistics/rx_errors" 2>/dev/null || echo 0)
+TXE=$(cat "/sys/class/net/$UPLINK/statistics/tx_errors" 2>/dev/null || echo 0)
+RXB=$(cat "/sys/class/net/$UPLINK/statistics/rx_bytes" 2>/dev/null || echo 0)
+TXB=$(cat "/sys/class/net/$UPLINK/statistics/tx_bytes" 2>/dev/null || echo 0)
+
+# Generic bridge/DHCP/config/dmesg/cron forensic flags (zero assumptions)
+BR_NAME=""
+for b in /sys/class/net/br-* /sys/class/net/br0; do
+  [ -d "$b" ] || continue
+  BR_NAME=$(basename "$b")
+  break
 done
+BR_OK=1; STP_EV=0
+if [ -n "$BR_NAME" ]; then
+  HAS_W=$(ls /sys/class/net 2>/dev/null | grep -cE '^(wlan|phy|ath|ra)')
+  IN_BR=$(ls "/sys/class/net/$BR_NAME/brif" 2>/dev/null | grep -cE '^(wlan|phy|ath|ra)')
+  [ "${HAS_W:-0}" -gt 0 ] && [ "${IN_BR:-0}" -eq 0 ] && BR_OK=0
+  TC1=$(cat "/sys/class/net/$BR_NAME/bridge/topology_change" 2>/dev/null || echo 0)
+  TC2=$(cat "/sys/class/net/$BR_NAME/bridge/topology_change_detected" 2>/dev/null || echo 0)
+  [ "${TC1:-0}" -gt 0 ] || [ "${TC2:-0}" -gt 0 ] && STP_EV=1
+fi
+DHCP_ACT=0
+if pidof dnsmasq >/dev/null 2>&1; then
+  if [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] || grep -qh '^dhcp-range=' /var/etc/dnsmasq.conf* 2>/dev/null; then
+    DHCP_ACT=1
+  fi
+fi
+CFG8=$(cat /etc/config/network /etc/config/wireless /etc/config/dhcp /etc/config/firewall /etc/config/dropbear 2>/dev/null | md5sum 2>/dev/null | cut -c1-12)
+DM_TAIL=$(dmesg 2>/dev/null | tail -n 80)
+WERR=$(echo "$DM_TAIL" | grep -ciE 'tx.*fail|tx.*timeout|beacon.*stuck|phy.*error|firmware crash|ath.*reset|mt76.*timeout' || echo 0)
+DFS=$(echo "$DM_TAIL" | grep -qiE 'dfs.*radar|radar detected' && echo 1 || echo 0)
+SCHED=0
+grep -qv '^#' /etc/crontabs/root 2>/dev/null | grep -q 'reboot' && SCHED=1
+uci -q get watchcat.@watchcat[0].mode 2>/dev/null | grep -qi 'reboot' && SCHED=1
 
 read_band() {
   want="$1"
@@ -78,7 +139,7 @@ read_band() {
 
 W2=$(read_band 2g)
 W5=$(read_band 5g)
-echo "host=${HOST}|up=${UP}|load=${LOAD}|mem=${MEM}%|ram=${RAM}|flash=${FLASH}|rx_b=${RXB}|tx_b=${TXB}|w2=${W2}|w5=${W5}"
+echo "host=${HOST}|up=${UP}|load=${LOAD}|mem=${MEM}%|ram=${RAM}|flash=${FLASH}|eth=${UPLINK}:${ETH_SPD}|eth_err=${RXE}/${TXE}|rx_b=${RXB}|tx_b=${TXB}|w2=${W2}|w5=${W5}|dg=${CAR},${DHCP_ACT},${BR_OK},${CFG8:-0},${WERR:-0},${STP_EV},${DFS},${SCHED},0"
 "#;
 
 pub const PREFLIGHT_SCRIPT: &str = r#"

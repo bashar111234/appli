@@ -73,15 +73,77 @@ pub struct ApDiagState {
     pub cfg_hash: Option<String>,
     pub baseline_cfg_hash: Option<String>,
     pub scheduled_reboot_info: String,
+    pub ap_bcast_pps: f64,
+    pub dfs_radar_event: bool,
+    pub ssh_host_key_hash: Option<String>,
+    pub baseline_ssh_host_key_hash: Option<String>,
+    pub agent_ver: i64,
+    pub ram_agent_mode: bool,
+    pub consecutive_ghost_hits: u32,
     pub wifi_clients: Vec<WifiClientSample>,
     pub prev_client_bytes: HashMap<String, u64>,
+    pub client_dup_first_seen: HashMap<String, i64>,
     pub last_client_count: usize,
     pub avg_client_count: f64,
+    pub client_count_samples: u64,
     pub rf_bands: HashMap<String, RfBandSample>,
     pub rf_ext_hits: HashMap<String, u32>,
     pub rf_load_hits: HashMap<String, u32>,
+    pub rf_noise_hits: HashMap<String, u32>,
+    pub rf_self_hits: HashMap<String, u32>,
+    pub rf_drag_hits: HashMap<String, u32>,
+    pub rf_hw_hits: HashMap<String, u32>,
     pub blackbox_replay: Vec<BlackboxSample>,
     pub power_reboots_24h: Vec<(i64, bool, bool, bool)>, // (ts, high_load, dropped_10m, wifi_stress)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MtVlanMap {
+    pub name: String,
+    pub vlan_id: u16,
+    pub parent_iface: String,
+    pub physical_ports: Vec<String>,
+    pub tagged_ports: Vec<String>,
+    pub untagged_ports: Vec<String>,
+    pub subnets: Vec<String>,
+    pub service_type: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MtPortBranch {
+    pub port_name: String,
+    pub port_type: String,
+    pub bridge: String,
+    pub pvid: Option<u16>,
+    pub horizon: String,
+    pub hw_offload: bool,
+    pub trusted: bool,
+    pub vlan_ids: Vec<u16>,
+    pub subnets: Vec<String>,
+    pub ap_ips: Vec<String>,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MtTopologyProfile {
+    pub router_identity: String,
+    pub router_version: String,
+    pub board_name: String,
+    pub service_mode: String, // "hotspot" | "pppoe" | "dhcp" | "mixed" | "unknown"
+    pub has_hotspot: bool,
+    pub has_pppoe: bool,
+    pub has_dhcp_server: bool,
+    pub has_dhcp_alert: bool,
+    pub vlan_filtering: bool,
+    pub dhcp_snooping: bool,
+    pub isolation_mode: String, // "vlan_filtering" | "bridge_horizon" | "switch_chip" | "bridge_filter" | "pppoe" | "flat_unisolated" | "unknown"
+    pub isolation_details: Vec<String>,
+    pub ports: Vec<MtPortBranch>,
+    pub vlans: Vec<MtVlanMap>,
+    pub ap_to_port: HashMap<String, String>,
+    pub ap_mac_to_port: HashMap<String, String>,
+    pub discovered_at: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -90,6 +152,8 @@ pub struct MtSnapshot {
     pub uptime_sec: Option<i64>,
     pub cpu_load: Option<i32>,
     pub rx_broadcast_by_iface: HashMap<String, u64>,
+    pub tx_broadcast_by_iface: HashMap<String, u64>,
+    pub link_downs_by_iface: HashMap<String, u64>,
     pub loop_protect_triggered_ifaces: Vec<String>,
     pub arp: Vec<HashMap<String, String>>,
     pub bridge_host: Vec<HashMap<String, String>>,
@@ -99,8 +163,12 @@ pub struct MtSnapshot {
     pub pool_used: Vec<HashMap<String, String>>,
     pub hotspot_host: Vec<HashMap<String, String>>,
     pub hotspot_binding: Vec<HashMap<String, String>>,
+    pub ppp_active: Vec<HashMap<String, String>>,
     pub neighbor: Vec<HashMap<String, String>>,
     pub log_lines: Vec<String>,
+    pub ap_mac_to_port: HashMap<String, String>,
+    pub service_mode: String,
+    pub isolation_mode: String,
     pub local_carrier: i32,
     pub local_rx_pps: f64,
 }
@@ -131,27 +199,40 @@ impl Verdict {
             "LOOP_MT_FROZEN_STORM"
             | "LOOP_BROADCAST_STORM"
             | "LOOP_PROTECT_TRIGGERED"
-            | "MONITOR_OR_MT_UNREACHABLE" => 0,
+            | "LOOP_MT_PROTECT"
+            | "MONITOR_OR_MT_UNREACHABLE"
+            | "PWR_SITE_OUTAGE"
+            | "MT_REBOOT_ONLY"
+            | "MT_DHCP_POOL_OR_FAIL"
+            | "DHCP_POOL_EXHAUSTED" => 0,
             "PWR_LINE_CHAIN_DROP"
             | "SW_POWER_OR_DEAD"
             | "SW_FROZEN"
             | "SW_UPLINK_CUT"
             | "SW_FROZEN_OR_UPLINK"
             | "CHAIN_OUTAGE_PENDING"
+            | "SW_DHCP_BLOCKED"
             | "AP_OFFLINE_PWR_FAIL" => 1,
             "AP_FACTORY_RESET_ROGUE_DHCP"
+            | "AP_RESET_ROGUE_DHCP"
+            | "AP_RESET_NEIGHBOR"
+            | "AP_RESET_SILENT"
+            | "ROGUE_DHCP_UNKNOWN"
+            | "AP_DHCP_ENABLED_ON_INSTALL"
             | "AP_CONFIG_TAMPERED"
             | "AP_BRIDGE_BROKEN"
-            | "DHCP_POOL_EXHAUSTED"
             | "AP_DHCP_GHOST_CLIENTS"
             | "DUP_MAC_AP"
+            | "DUP_MAC_CLIENT_SPOOF"
             | "DUP_MAC_BYPASS_SPOOF"
             | "DUP_MAC_REPEATER"
             | "AP_LINK_DROP_ONLY"
             | "AP_OFFLINE_CLEAN"
             | "PWR_CHARGER_WEAK"
             | "PWR_BROWNOUT_SILENT"
-            | "LINK_CRIMP_DEGRADED" => 2,
+            | "LINK_CRIMP_DEGRADED"
+            | "LOOP_STP_EVENT"
+            | "LOOP_AP_STP_EVENT" => 2,
             _ => 3,
         }
     }

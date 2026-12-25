@@ -213,15 +213,17 @@ tbody tr:hover td{background:var(--row-hover)}
     </div>
     <button type="button" class="aq-mob-menu-btn" onclick="this.closest('.topbar').classList.toggle('mob-open')">☰ القائمة</button>
     <nav class="nav-btns">
-      <a class="btn btn-emerald" href="/noc">المراقبة الحية</a>
+      <a class="btn btn-emerald" href="/noc">📡 المراقبة الحية</a>
+      <a class="btn btn-primary" href="/diag">🩺 الأعطال والصناديق</a>
       <a class="btn btn-teal" href="/noc?open=mt">إعدادات المايكروتيك</a>
-      <button class="btn btn-cyan" type="button" onclick="openApCredsModal()">🔑 إعدادات الأكسسات وكلمات المرور</button> <button class="btn btn-warn" type="button" onclick="confirmEngineerReset()">&#129529; تصفير الشبكة</button>
+      <button class="btn btn-cyan" type="button" onclick="openApCredsModal()">🔑 كلمات مرور الأكسسات</button>
       <button class="btn btn-cyan" type="button" onclick="openMonitorSettings()">إعدادات المراقبة</button>
-      <button class="btn btn-amber" type="button" onclick="openTgSettingsModal()">🔔 إشعارات تلجرام</button>
-      <a class="btn btn-indigo" href="/manual/preview" target="_blank">دليل الاستخدام</a>
-      <a class="btn btn-purple" href="/export/promo.pdf" target="_blank">ملخص الأداء PDF</a>
+      <button class="btn btn-amber" type="button" onclick="openTgSettingsModal()">🔔 تلجرام</button>
+      <a class="btn btn-indigo" href="/manual/preview" target="_blank">📚 دليل الاستخدام</a>
       <a class="btn btn-teal btn-sm" href="/api/backup/export" title="تحميل نسخة احتياطية">💾 نسخة احتياطية</a>
       {% if is_root %}
+      <a class="btn btn-purple" href="/export/promo.pdf" target="_blank">ملخص PDF</a>
+      <button class="btn btn-warn" type="button" onclick="confirmEngineerReset()">🧹 تصفير الشبكة</button>
       <a class="btn btn-amber" href="/manual/engineer/preview" target="_blank">دليل المهندس</a>
       {% endif %}
       <button type="button" class="aq-theme-btn" data-theme-toggle>
@@ -236,6 +238,17 @@ tbody tr:hover td{background:var(--row-hover)}
   </header>
 
 <div class="wrap">
+
+  <!-- 1A. AUTO ONBOARDING BANNER (after completing setup wizard) -->
+  <section id="autoOnboardBar" class="card" style="display:none; border:1px solid var(--ok-border); background:var(--ok-bg);">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <div>
+        <strong style="color:var(--ok-fg); font-size:1.02rem">🎉 تم إكمال الإعداد الأولي بنجاح!</strong>
+        <div style="font-size:.84rem; color:var(--text-2); margin-top:3px">اضغط الزر الأخضر الآن ليقوم النظام تلقائياً باكتشاف جميع الأكسسات، فحصها، تفعيل المراقبة الحية وربط منافذ المايكروتيك بخطوة واحدة.</div>
+      </div>
+      <button class="btn btn-emerald" type="button" onclick="runAutoPipeline()">🚀 بدء التجهيز التلقائي للشبكة الآن</button>
+    </div>
+  </section>
 
   <!-- 1B. 5 CLICKABLE KPI CARDS -->
   <section class="kpi-grid">
@@ -277,9 +290,10 @@ tbody tr:hover td{background:var(--row-hover)}
     </div>
 
     <div class="ops-bar">
+      <button class="btn btn-emerald" type="button" id="btnAutoFlow" onclick="runAutoPipeline()">⚡ فحص وتفعيل المراقبة تلقائياً (خطوة واحدة)</button>
       <button class="btn btn-primary" type="button" id="btnScan" onclick="startScan()">1. استكشاف عادي للشبكة</button>
 
-      <button class="btn btn-emerald" type="button" id="btnAudit" onclick="startAudit()">2. فحص شامل للأجهزة</button>
+      <button class="btn btn-teal" type="button" id="btnAudit" onclick="startAudit()">2. فحص شامل للأجهزة</button>
       <label class="chk-inline">
         <input type="checkbox" id="chkDoScan">
         <span>فحص الشبكات المجاورة (يفصل الواي فاي 1–3 ثوانٍ)</span>
@@ -321,7 +335,7 @@ tbody tr:hover td{background:var(--row-hover)}
       <h2>جدول سجل الأجهزة المكتشفة</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <input type="text" id="devSearch" oninput="renderDevices()" placeholder="بحث فوري (IP / اسم / موديل / MAC)..." style="width:240px">
-        <a class="btn btn-cyan btn-sm" href="/export/fleet.json" target="_blank">تصدير JSON</a>
+        {% if is_root %}<a class="btn btn-cyan btn-sm" href="/export/fleet.json" target="_blank">تصدير JSON</a>{% endif %}
       </div>
     </div>
     <div class="tbl-wrap">
@@ -925,9 +939,58 @@ async function pollStatus(){
         document.getElementById('postAuditBar').classList.add('show');
         if(LAST_JOB_KIND === 'fix_preview' || LAST_JOB_KIND === 'remediate_preview') loadRemedPlanIntoModal();
       }
+      if(LAST_JOB_KIND === 'provision'){
+        apiFetch('/api/diag/deploy_agent', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({all: true})}).catch(() => {});
+      }
     }
     WAS_RUNNING = running;
   }catch(e){}
+}
+
+let AUTO_FLOW_ACTIVE = false;
+async function waitJobIdle(){
+  for(let i = 0; i < 600; i++){
+    await new Promise(res => setTimeout(res, 1300));
+    try{
+      const r = await apiFetch('/api/status');
+      const j = await r.json();
+      if(j && j.job && !j.job.running) return true;
+    }catch(e){}
+  }
+  return false;
+}
+
+async function runAutoPipeline(){
+  if(AUTO_FLOW_ACTIVE) return;
+  const btn = document.getElementById('btnAutoFlow');
+  AUTO_FLOW_ACTIVE = true;
+  if(btn) btn.disabled = true;
+  try{
+    toast('1/4 جاري استكشاف الأجهزة على الشبكة...');
+    await startScan();
+    await waitJobIdle();
+    toast('2/4 جاري الفحص الشامل للأجهزة...');
+    await startAudit();
+    await waitJobIdle();
+    await loadDevices();
+    toast('3/4 جاري تفعيل المراقبة الحية...');
+    await startProvision();
+    await waitJobIdle();
+    toast('4/4 جاري ربط وكيل المراقبة والمنافذ...');
+    await Promise.allSettled([
+      apiFetch('/api/diag/deploy_agent', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({all: true})}),
+      apiFetch('/api/mikrotik/discover_topology', {method:'POST'})
+    ]);
+    await loadDevices();
+    toast('✓ اكتمل التجهيز التلقائي للشبكة بنجاح! يمكنك الانتقال إلى المراقبة الحية الآن.');
+    const ob = document.getElementById('autoOnboardBar');
+    if(ob) ob.style.display = 'none';
+  }catch(e){
+    toast('حدث خطأ أثناء التجهيز التلقائي — يمكنك متابعة الخطوات يدوياً');
+  }finally{
+    AUTO_FLOW_ACTIVE = false;
+    if(btn) btn.disabled = false;
+  }
 }
 
 /* Remediation Modal */
@@ -1731,6 +1794,7 @@ if(document.getElementById('vendorCtrlBox')){ setTimeout(loadVendorControl, 600)
 
 
 try { if(location.search.includes('open=apcreds') && typeof openApCredsModal === 'function'){ setTimeout(openApCredsModal, 350); } } catch(e){}
+try { if(location.search.includes('auto_onboard=1')){ const ob = document.getElementById('autoOnboardBar'); if(ob) ob.style.display = 'block'; } } catch(e){}
 </script>
 
 <footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>

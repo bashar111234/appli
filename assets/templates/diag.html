@@ -3,84 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>التشخيص الجنائي وخريطة الصناديق - القناص</title>
+<title>أعطال الشبكة وخريطة الصناديق — القناص</title>
 <link rel="stylesheet" href="/static/alqanas-theme.css">
 <script src="/static/alqanas-theme.js"></script>
 <style>
   :root {
-    --diag-panel: rgba(13, 21, 38, 0.84);
-    --diag-card: rgba(22, 33, 56, 0.78);
-    --diag-border: rgba(56, 189, 248, 0.22);
-    --diag-text: #e2e8f0;
+    --diag-panel: rgba(17, 24, 39, 0.92);
+    --diag-card: #090e1a;
+    --diag-border: #2d3c59;
+    --diag-text: #f8fafc;
     --diag-muted: #94a3b8;
-    --diag-input: rgba(10, 17, 32, 0.75);
+    --diag-input: #0f172a;
   }
   [data-theme="light"], body.light-mode {
-    --diag-panel: rgba(255, 255, 255, 0.94);
-    --diag-card: #f8fafc;
+    --diag-panel: #ffffff;
+    --diag-card: #f1f5f9;
     --diag-border: #cbd5e1;
     --diag-text: #0f172a;
     --diag-muted: #475569;
     --diag-input: #ffffff;
   }
+  * { box-sizing: border-box; }
   body {
-    margin: 0;
-    padding: 0 0 72px 0;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    color: var(--diag-text);
-    min-height: 100vh;
-    background-color: #060a14;
-    background-image:
-      radial-gradient(ellipse at top right, rgba(14, 165, 233, 0.14), transparent 55%),
-      radial-gradient(ellipse at bottom left, rgba(16, 185, 129, 0.10), transparent 55%);
-    background-attachment: fixed;
+    margin: 0; padding: 0 0 72px 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+    color: var(--diag-text); min-height: 100vh;
   }
-  [data-theme="light"] body, body.light-mode {
-    background-color: #f1f5f9;
-    background-image:
-      radial-gradient(ellipse at top right, rgba(14, 165, 233, 0.08), transparent 55%),
-      radial-gradient(ellipse at bottom left, rgba(16, 185, 129, 0.06), transparent 55%);
-  }
-  .diag-wrap { max-width: 1180px; margin: 0 auto; padding: 14px; }
-  .diag-top {
+  .diag-wrap { max-width: 1240px; margin: 0 auto; padding: 14px; }
+  .topbar {
     display: flex; justify-content: space-between; align-items: center;
     flex-wrap: wrap; gap: 10px; margin-bottom: 14px;
-    padding: 12px 16px; border-radius: 14px;
+    padding: 12px 18px; border-radius: 14px;
     background: var(--diag-panel); border: 1px solid var(--diag-border);
-    backdrop-filter: blur(10px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   }
-  .diag-title { font-size: 18px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+  .diag-title { font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 9px; }
+  .diag-sub { font-size: 11.5px; color: var(--diag-muted); font-weight: 500; }
   .diag-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+  .sbtn {
+    padding: 7px 13px; border-radius: 9px; border: 1px solid transparent; cursor: pointer;
+    font-size: 12.5px; font-weight: 700; background: #0ea5e9; color: #fff;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
+    transition: opacity .15s ease, transform .1s ease;
+  }
+  .sbtn:hover { opacity: 0.92; }
+  .sbtn:active { transform: scale(0.97); }
+  .sbtn.alt { background: #1e293b; color: #f8fafc; border-color: #334155; }
+  [data-theme="light"] .sbtn.alt { background: #e2e8f0; color: #0f172a; border-color: #cbd5e1; }
+  .sbtn.warn { background: #d97706; color: #fff; }
+  .sbtn.del { background: #dc2626; color: #fff; }
+  .sbtn.ok { background: #059669; color: #fff; }
+  .sbtn.indigo { background: #4f46e5; color: #fff; }
+
   .diag-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
   .dtab {
-    padding: 9px 15px; border-radius: 10px; border: 1px solid var(--diag-border);
+    padding: 9px 16px; border-radius: 10px; border: 1px solid var(--diag-border);
     background: var(--diag-panel); color: var(--diag-text); cursor: pointer;
     font-weight: 700; font-size: 13px; transition: all .15s ease;
   }
-  .dtab.active { background: #0ea5e9; color: #fff; border-color: #0ea5e9; }
+  .dtab.active { background: #059669; color: #fff; border-color: #10b981; }
   .dpanel {
     background: var(--diag-panel); border: 1px solid var(--diag-border);
     border-radius: 14px; padding: 15px; margin-bottom: 14px;
-    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
   }
   .dpanel-head {
     display: flex; justify-content: space-between; align-items: center;
     flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
   }
-  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .kpi-box {
-    padding: 14px; border-radius: 12px; background: var(--diag-panel);
+    padding: 13px; border-radius: 12px; background: var(--diag-panel);
     border: 1px solid var(--diag-border); text-align: center;
   }
-  .kpi-num { font-size: 24px; font-weight: 800; color: #38bdf8; }
+  .kpi-num { font-size: 23px; font-weight: 800; color: #38bdf8; }
   [data-theme="light"] .kpi-num { color: #0284c7; }
   .kpi-lbl { font-size: 12px; color: var(--diag-muted); margin-top: 3px; }
+
+  .proto-banner {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+    padding: 10px 14px; border-radius: 11px; margin-bottom: 12px; font-size: 12.5px;
+    background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35);
+  }
+
   .vcard {
     border-radius: 12px; padding: 13px 14px; margin-bottom: 10px;
     border-right: 4px solid #0ea5e9; background: var(--diag-card);
-    border-top: 1px solid rgba(148,163,184,.12);
-    border-bottom: 1px solid rgba(148,163,184,.12);
-    border-left: 1px solid rgba(148,163,184,.12);
+    border-top: 1px solid var(--diag-border);
+    border-bottom: 1px solid var(--diag-border);
+    border-left: 1px solid var(--diag-border);
   }
   .vcard.CRITICAL { border-right-color: #ef4444; }
   .vcard.WARNING { border-right-color: #f59e0b; }
@@ -89,126 +100,113 @@
   .vbadge { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: rgba(14,165,233,.18); color: #7dd3fc; font-weight: 700; }
   .vbadge.crit { background: rgba(239,68,68,.2); color: #fca5a5; }
   .vbadge.warn { background: rgba(245,158,11,.2); color: #fcd34d; }
-  [data-theme="light"] .vbadge { color: #0369a1; }
-  [data-theme="light"] .vbadge.crit { color: #b91c1c; }
-  [data-theme="light"] .vbadge.warn { color: #b45309; }
+  [data-theme="light"] .vbadge { color: #0369a1; background: #e0f2fe; }
+  [data-theme="light"] .vbadge.crit { color: #b91c1c; background: #fee2e2; }
+  [data-theme="light"] .vbadge.warn { color: #b45309; background: #fef3c7; }
   .vact { font-size: 13px; margin-top: 7px; line-height: 1.65; }
   .vdet { margin-top: 6px; font-size: 11px; color: var(--diag-muted); }
   .vdet summary { cursor: pointer; user-select: none; }
   .vdet pre {
     margin: 6px 0 0 0; padding: 8px; border-radius: 8px;
-    background: rgba(2, 6, 23, 0.45); direction: ltr; text-align: left;
+    background: rgba(2, 6, 23, 0.55); direction: ltr; text-align: left;
     overflow-x: auto; font-size: 11px; color: var(--diag-text);
   }
   [data-theme="light"] .vdet pre { background: #e2e8f0; color: #0f172a; }
-  .tree-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .tree-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
   .box-card { border-radius: 12px; padding: 12px; background: var(--diag-card); border: 1px solid var(--diag-border); }
-  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; }
+  .fld-lbl { display: block; font-size: 11.5px; color: var(--diag-muted); margin-bottom: 4px; font-weight: 700; }
   .finput {
-    width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px;
+    width: 100%; padding: 8px 10px; border-radius: 8px;
     border: 1px solid var(--diag-border); background: var(--diag-input);
     color: var(--diag-text); font-size: 13px;
   }
   .ap-picks {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
-    gap: 6px; max-height: 190px; overflow: auto; padding: 8px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 6px; max-height: 220px; overflow: auto; padding: 8px;
     border-radius: 8px; border: 1px solid var(--diag-border); margin-top: 8px;
   }
-  .ap-pick { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 6px; border-radius: 6px; background: rgba(148,163,184,.08); }
+  .ap-pick { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 7px; border-radius: 7px; background: rgba(148,163,184,.09); cursor: pointer; }
+  .ap-pick.match-port { border: 1px solid rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.12); }
   .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-  .sbtn {
-    padding: 7px 12px; border-radius: 8px; border: none; cursor: pointer;
-    font-size: 12px; font-weight: 700; background: #0ea5e9; color: #fff;
-    text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
-  }
-  .sbtn.alt { background: #334155; color: #f8fafc; }
-  .sbtn.warn { background: #d97706; }
-  .sbtn.del { background: #dc2626; }
-  .sbtn.ok { background: #059669; }
-  .sbtn.indigo { background: #4f46e5; }
   .fixed-footer {
     position: fixed; bottom: 0; left: 0; right: 0; padding: 8px 14px;
-    text-align: center; font-size: 12px; background: rgba(8, 13, 25, 0.94);
+    text-align: center; font-size: 12px; background: var(--diag-panel);
     border-top: 1px solid var(--diag-border); z-index: 40; color: var(--diag-muted);
   }
-  [data-theme="light"] .fixed-footer { background: rgba(248, 250, 252, 0.96); }
   .print-only-hdr { display: none; }
 
   @media print {
-    body {
-      background: #ffffff !important;
-      color: #0f172a !important;
-      padding: 0 !important;
-    }
-    .no-print, .diag-tabs, .fixed-footer, .btn-row, #agentDeployStatus {
-      display: none !important;
-    }
-    .print-only-hdr {
-      display: block !important;
-      border-bottom: 2px solid #0284c7;
-      padding-bottom: 10px;
-      margin-bottom: 14px;
-    }
-    .dpanel, .kpi-box, .vcard, .box-card {
-      background: #ffffff !important;
-      color: #0f172a !important;
-      border: 1px solid #cbd5e1 !important;
-      box-shadow: none !important;
-      break-inside: avoid;
-    }
+    body { background: #ffffff !important; color: #0f172a !important; padding: 0 !important; }
+    .no-print, .diag-tabs, .fixed-footer, .btn-row, #agentDeployStatus { display: none !important; }
+    .print-only-hdr { display: block !important; border-bottom: 2px solid #0284c7; padding-bottom: 10px; margin-bottom: 14px; }
+    .dpanel, .kpi-box, .vcard, .box-card { background: #ffffff !important; color: #0f172a !important; border: 1px solid #cbd5e1 !important; box-shadow: none !important; break-inside: avoid; }
     .kpi-num { color: #0284c7 !important; }
-    .vbadge { background: #e2e8f0 !important; color: #0f172a !important; }
     #secVerdicts, #secTopo { display: block !important; }
     #secWhite { display: none !important; }
   }
 </style>
 </head>
 <body>
+<div id="alqanasBg" class="alqanas-bg-dark"></div>
 <div class="diag-wrap">
   <div class="print-only-hdr">
-    <h2 style="margin:0 0 4px 0; color:#0284c7;">تقرير التشخيص الجنائي وخريطة الشبكة — القناص NOC</h2>
+    <h2 style="margin:0 0 4px 0; color:#0284c7;">تقرير أعطال الشبكة وخريطة الصناديق — القناص NOC</h2>
     <div id="printMeta" style="font-size:12px; color:#475569;"></div>
   </div>
 
-  <div class="diag-top no-print">
-    <div class="diag-title">🩺 التشخيص الجنائي وخريطة الصناديق</div>
+  <div class="topbar no-print">
+    <div>
+      <div class="diag-title">🩺 أعطال الشبكة وخريطة الصناديق</div>
+      <div class="diag-sub" id="mtProtoSub">تحليل الأعطال التلقائي وربط الصناديق بمنافذ التوزيع</div>
+    </div>
     <div class="diag-actions">
-      <a class="sbtn alt" href="/noc">← العودة إلى NOC</a>
+      <a class="sbtn ok" href="/noc">📡 المراقبة الحية</a>
+      <a class="sbtn alt" href="/">🛠️ الفحص والإصلاح</a>
+      <button class="sbtn indigo" onclick="exportPdfReport()">📄 طباعة تقرير</button>
+      {% if is_root %}
+      <button class="sbtn alt" onclick="exportJsonReport()">⬇ JSON</button>
+      {% endif %}
       <button class="sbtn alt" id="btnThemeToggle" onclick="toggleDiagTheme()">☀️ نهاري</button>
-      <button class="sbtn indigo" onclick="exportPdfReport()">📄 تقرير PDF</button>
-      <button class="sbtn alt" onclick="exportJsonReport()">⬇ تنزيل JSON</button>
-      <button class="sbtn ok" id="btnDeployAgent" onclick="deployAgentAll()">📦 نشر الصندوق الأسود (AP Agent)</button>
-      <button class="sbtn" onclick="refreshAll()">↻ تحديث</button>
+      <a class="sbtn del" href="/logout">خروج</a>
     </div>
   </div>
 
+  <div class="proto-banner no-print">
+    <div id="agentCoverageLbl">جاري فحص حالة تغطية الحماية على الأكسسات...</div>
+    <div style="display:flex; gap:7px; flex-wrap:wrap;">
+      <button class="sbtn alt" onclick="discoverMtTopoNow()">🔍 تحديث منافذ المايكروتيك</button>
+      <button class="sbtn ok" id="btnDeployAgent" onclick="deployAgentAll()">↻ تحديث وكلاء المراقبة تلقائياً</button>
+      <button class="sbtn" onclick="refreshAll()">↻ تحديث العرض</button>
+    </div>
+  </div>
   <div id="agentDeployStatus" style="display:none; padding:10px 12px; border-radius:10px; margin-bottom:12px; font-size:13px; background:rgba(14,165,233,.16); border:1px solid rgba(14,165,233,.35);"></div>
 
   <div class="diag-tabs no-print">
-    <button class="dtab active" id="tabBtnVerdicts" onclick="switchDiagTab('verdicts')">🩺 الأسباب الجذرية والتشخيص</button>
-    <button class="dtab" id="tabBtnTopo" onclick="switchDiagTab('topo')">🗺️ خريطة الصناديق (الشجرة)</button>
-    <button class="dtab" id="tabBtnWhite" onclick="switchDiagTab('white')">✓ الاستثناءات المصرّح بها</button>
+    <button class="dtab active" id="tabBtnVerdicts" onclick="switchDiagTab('verdicts')">🩺 الأعطال الحالية وسببها</button>
+    <button class="dtab" id="tabBtnTopo" onclick="switchDiagTab('topo')">🗺️ ترتيب الصناديق حسب المنفذ</button>
+    <button class="dtab" id="tabBtnWhite" onclick="switchDiagTab('white')">✓ أجهزة مستثناة (مصرّح بها)</button>
   </div>
 
   <!-- TAB 1: VERDICTS -->
   <div id="secVerdicts">
     <div class="kpi-row">
-      <div class="kpi-box"><div class="kpi-num" id="kpiActive">0</div><div class="kpi-lbl">أسباب جذرية نشطة</div></div>
-      <div class="kpi-box"><div class="kpi-num" id="kpiSupp">0</div><div class="kpi-lbl">إنذارات فرعية مكتومة</div></div>
-      <div class="kpi-box"><div class="kpi-num" id="kpiBoxes">0</div><div class="kpi-lbl">صناديق مرسومة</div></div>
-      <div class="kpi-box"><div class="kpi-num" id="kpiMapped">0</div><div class="kpi-lbl">أكسسات مربوطة بالخريطة</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiActive">0</div><div class="kpi-lbl">أعطال رئيسية نشطة</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiSupp">0</div><div class="kpi-lbl">تنبيهات فرعية متفرعة عنها</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiBoxes">0</div><div class="kpi-lbl">صناديق موزّعة بالخريطة</div></div>
+      <div class="kpi-box"><div class="kpi-num" id="kpiMapped">0</div><div class="kpi-lbl">أكسسات مربوطة بصناديق</div></div>
     </div>
 
     <div class="dpanel">
       <div class="dpanel-head">
-        <h3 style="margin:0; font-size:15px;">الأسباب الجذرية النشطة الآن</h3>
+        <h3 style="margin:0; font-size:15px;">الأعطال المكتشفة حالياً</h3>
       </div>
-      <div id="activeList"><div style="opacity:.75; font-size:13px;">الشبكة مستقرة — لا توجد أعطال نشطة حالياً.</div></div>
+      <div id="activeList"><div style="opacity:.75; font-size:13px;">الشبكة مستقرة — لا توجد أعطال نشطة حالياً ✓</div></div>
     </div>
 
     <div class="dpanel">
       <div class="dpanel-head">
-        <h3 style="margin:0; font-size:15px;">السجل الجنائي الأخير</h3>
+        <h3 style="margin:0; font-size:15px;">سجل الأحداث الأخيرة</h3>
         <button class="sbtn del no-print" onclick="clearDiagHistory()">🗑 مسح السجل القديم</button>
       </div>
       <div id="historyList"><div style="opacity:.75; font-size:13px;">لا يوجد سجل محفوظ بعد.</div></div>
@@ -218,27 +216,48 @@
   <!-- TAB 2: TREE TOPOLOGY -->
   <div id="secTopo" style="display:none;">
     <div class="dpanel no-print">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">إضافة / تعديل صندوق في الشجرة</h3>
-      <div class="form-grid">
-        <input class="finput" id="fBoxId" placeholder="معرّف الصندوق (مثال: box_1)">
-        <input class="finput" id="fBoxName" placeholder="اسم الصندوق (مثال: صندوق 1)">
-        <input class="finput" id="fLineName" placeholder="اسم الخط (مثال: الخط الشمالي)">
-        <input class="finput" id="fLocation" placeholder="وصف الموقع (مثال: عمارة البقالة)">
-        <input class="finput" id="fPort" placeholder="منفذ التوزيع (مثال: ether5)">
-        <select class="finput" id="fParent">
-          <option value="">يتغذى من: المنفذ الرئيسي مباشرة</option>
-        </select>
+      <div class="dpanel-head">
+        <h3 style="margin:0; font-size:15px;">إضافة أو تعديل صندوق توزيع</h3>
+        <button class="sbtn ok" type="button" onclick="autoGroupByMikrotikPorts()">⚡ استيراد التجميع التلقائي من منافذ المايكروتيك</button>
       </div>
-      <div style="font-size:12px; margin-top:10px; opacity:.85;">اختر الأكسسات الموجودة داخل هذا الصندوق:</div>
+      <input type="hidden" id="fBoxId">
+      <div class="form-grid">
+        <div>
+          <label class="fld-lbl">منفذ المايكروتيك (الفرع)</label>
+          <select class="finput" id="fPortSel" onchange="onPortSelectChange()">
+            <option value="">اختر المنفذ المكتشف...</option>
+          </select>
+          <input class="finput" id="fPortCustom" placeholder="اكتب اسم المنفذ يدوياً..." style="display:none; margin-top:5px;" dir="ltr">
+        </div>
+        <div>
+          <label class="fld-lbl">اسم الصندوق (واضح للعميل)</label>
+          <input class="finput" id="fBoxName" placeholder="مثال: صندوق البقالة - عمود 1">
+        </div>
+        <div>
+          <label class="fld-lbl">يتغذى من</label>
+          <select class="finput" id="fParent">
+            <option value="">المنفذ الرئيسي مباشرة (أول صندوق)</option>
+          </select>
+        </div>
+        <div>
+          <label class="fld-lbl">خط الكهرباء / المنطقة (اختياري)</label>
+          <input class="finput" id="fLineName" placeholder="مثال: الخط الشمالي">
+        </div>
+        <div>
+          <label class="fld-lbl">ملاحظة المكان (اختياري)</label>
+          <input class="finput" id="fLocation" placeholder="مثال: بجانب المسجد">
+        </div>
+      </div>
+      <div style="font-size:12px; margin-top:10px; opacity:.85;">اختر الأكسسات الموجودة داخل هذا الصندوق (تظهر أكسسات المنفذ المختار في البداية وتُميز بالأخضر):</div>
       <div class="ap-picks" id="apCheckboxes"></div>
       <div class="btn-row">
-        <button class="sbtn ok" onclick="saveBox()">💾 حفظ الصندوق في الخريطة</button>
-        <button class="sbtn alt" onclick="clearBoxForm()">مسح الحقول</button>
+        <button class="sbtn ok" onclick="saveBox()">💾 حفظ الصندوق</button>
+        <button class="sbtn alt" onclick="clearBoxForm()">تفريغ الحقول</button>
       </div>
     </div>
 
     <div class="dpanel">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">الصناديق المسجّلة وعلاقات التفرّع</h3>
+      <h3 style="margin:0 0 10px 0; font-size:15px;">الصناديق المسجّلة وتفرّعها</h3>
       <div class="tree-grid" id="boxesGrid"></div>
     </div>
   </div>
@@ -246,68 +265,95 @@
   <!-- TAB 3: WHITELIST -->
   <div id="secWhite" style="display:none;">
     <div class="dpanel">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">إضافة جهاز مصرّح به (مستقبل / مكرر إشارة / Bypass خاص)</h3>
+      <h3 style="margin:0 0 10px 0; font-size:15px;">استثناء جهاز مصرّح به (ريبيتر / مقوّي / جهاز خاص)</h3>
       <div class="form-grid">
-        <input class="finput" id="wMac" placeholder="عنوان MAC (مثال: AA:BB:CC:DD:EE:FF)" style="direction:ltr;">
-        <input class="finput" id="wLabel" placeholder="الوصف (مثال: مستقبل فرعي معتمد)">
+        <div>
+          <label class="fld-lbl">عنوان MAC</label>
+          <input class="finput" id="wMac" placeholder="مثال: AA:BB:CC:DD:EE:FF" dir="ltr">
+        </div>
+        <div>
+          <label class="fld-lbl">الوصف</label>
+          <input class="finput" id="wLabel" placeholder="مثال: ريبيتر معتمد">
+        </div>
       </div>
       <div class="btn-row">
-        <button class="sbtn ok" onclick="addWhitelist()">✓ إضافة إلى الاستثناءات</button>
+        <button class="sbtn ok" onclick="addWhitelist()">✓ إضافة للاستثناءات</button>
       </div>
       <div id="whiteListArea" style="margin-top:12px;"></div>
     </div>
   </div>
 </div>
 
-<div class="fixed-footer">نظام القناص للتشخيص الجنائي الذكي — ALQANAS NOC</div>
+<div class="fixed-footer">نظام القناص لإدارة ومراقبة الشبكات</div>
 
 <script>
 const CSRF_TOKEN = "{{ csrf_token }}";
+const IS_ROOT = {{ 'true' if is_root else 'false' }};
 let summaryData = { active: [], suppressed: [], history: [] };
-let topoData = { boxes: [], ap_to_box: {}, devices: [], whitelist: [], peer_map: {} };
+let topoData = { boxes: [], ap_to_box: {}, devices: [], whitelist: [], peer_map: {}, mt_topology_profile: null, agent_coverage: {} };
 
 const FAULT_AR = {
-  AP_OFFLINE_CLEAN: { title: 'انقطاع اتصال الأكسس', action: 'الجهاز غير متصل حالياً؛ تحقق من التغذية الكهربائية أو كابل الشبكة إذا استمر الانقطاع.' },
-  AP_OFFLINE_PWR_FAIL: { title: 'انقطاع كهرباء / تلف محوّل التغذية', action: 'انقطع الأكسس بعد تكرر إعادة التشغيل؛ افحص الشاحن أو خط الكهرباء المغذي.' },
-  PWR_CHARGER_WEAK: { title: 'ضعف شاحن أو تذبذب كهرباء الأكسس', action: 'تكرر إعادة تشغيل الأكسس تلقائياً؛ استبدل المحوّل (PoE) أو افحص جهد التغذية.' },
-  POWER_LINE_OUTAGE: { title: 'انقطاع خط كهرباء جماعي', action: 'عدة أجهزة على نفس الخط انقطعت معاً؛ افحص القاطع أو مصدر التغذية الرئيسي للخط.' },
-  BOX_TREE_OUTAGE: { title: 'انقطاع صندوق رئيسي وتفرعاته', action: 'الصندوق الأب انقطع مع الصناديق التابعة له؛ ابدأ الفحص من الصندوق الأب فقط.' },
-  SW_UPLINK_CUT: { title: 'انقطاع الكابل الرئيسي للسويتش (Uplink)', action: 'الصندوق الأسود يثبت بقاء السويتش حياً مع انقطاع المسار للمايكروتيك؛ افحص الكابل الواصل من السويتش الأعلى.' },
-  SW_FROZEN_OR_UPLINK: { title: 'تجمّد سويتش أو انقطاع مؤقت بالـ Uplink', action: 'توقف مرور البيانات دون إعادة تشغيل الأكسس؛ افحص السويتش أو الكابل الرئيسي لهذا الفرع.' },
-  SW_FROZEN: { title: 'تجمّد (تعليق) السويتش في الصندوق', action: 'السويتش معلّق ويجب إعادة تشغيله (فصل وإعادة الكهرباء) أو استبداله إذا تكرر.' },
-  AP_LINK_DROP_ONLY: { title: 'فصل كابل الإيثرنت الخاص بالأكسس فقط', action: 'انقطع رابط الكابل (Carrier=0) عن هذا الأكسس وحده؛ افحص الكابل والـ RJ45 أو منفذ السويتش.' },
-  ETH_SPEED_DEGRADED: { title: 'هبوط سرعة الكابل إلى 10Mbps', action: 'هبطت سرعة منفذ الإيثرنت عن الطبيعي؛ افحص تأكسد الـ RJ45 أو سلامة أسلاك البيانات.' },
-  AP_CONFIG_TAMPERED: { title: 'تغيّر إعدادات الأكسس أو إعادة ضبط مصنع', action: 'اختلفت بصمة إعدادات الأكسس عن المرجع؛ راجع الإعدادات أو اعتمدها كمرجع جديد إن كان التعديل مقصوداً.' },
-  AP_ROGUE_DHCP: { title: 'خادم DHCP دخيل على الأكسس', action: 'خدمة DHCP مفعّلة على الأكسس وقد تعطّل توزيع العناوين؛ أوقف DHCP على هذا الأكسس فوراً.' },
-  DHCP_POOL_EXHAUSTION: { title: 'امتلاء نطاق عناوين الـ DHCP', action: 'نطاق العناوين قارب على الامتلاء؛ وسّع الـ Pool أو قلّل مدة الإيجار (Lease Time) في المايكروتيك.' },
-  DHCP_ROGUE_ALERT: { title: 'تنبيه خادم DHCP دخيل في الشبكة', action: 'التقط المايكروتيك خادم DHCP غير مصرّح به؛ افحص الجهاز المربوط على المنفذ المذكور.' },
-  DUP_MAC_BYPASS_SPOOF: { title: 'اشتباه انتحال MAC / تجاوز غير مصرّح', action: 'نفس عنوان الـ MAC ظهر على عدة أكسسات أو عناوين مشبوهة؛ تحقّق من الجهاز أو أضفه للاستثناءات إن كان مصرّحاً به.' },
-  DUP_MAC_REPEATER: { title: 'مكرر إشارة / راوتر مشترك (MAC متعدد العناوين)', action: 'جهاز واحد يسحب عدة عناوين على نفس الشبكة؛ أضفه للاستثناءات إذا كان مستقبلاً معتمداً.' },
-  LOOP_STP_EVENT: { title: 'حدث تغيّر مسار / اشتباه حلقة (STP)', action: 'رُصد تغيّر حديث في جسر الأكسس خلال آخر 5 دقائق؛ افحص كابلات هذا الفرع للتأكد من عدم وجود Loop.' },
-  LOOP_BROADCAST_STORM: { title: 'عاصفة بث (Broadcast Storm / Loop)', action: 'ارتفاع حاد في حزم البث على المنفذ؛ افصل الفرع المشتبه به فوراً لإيقاف الحلقة.' },
-  LOOP_PROTECT_TRIGGERED: { title: 'تفعيل حماية الحلقات (Loop Protect)', action: 'قام المايكروتيك برصد حلقة على المنفذ؛ افحص الكابلات والسويتشات المرتبطة بهذا المنفذ.' },
-  MT_API_UNREACHABLE: { title: 'تعذّر الاتصال براوتر التوزيع (MikroTik)', action: 'تأكد من اتصال راوتر التوزيع ومن صحة بيانات API في إعدادات المايكروتيك.' },
-  RF_EXTERNAL_CONGESTION: { title: 'تشويش وتزاحم ترددي خارجي (RF)', action: 'القناة مزدحمة من شبكات مجاورة؛ انقل الأكسس إلى قناة أقل ازدحاماً.' },
-  RF_HIGH_LOAD_CLEAN: { title: 'حمل مستخدمين مرتفع على التردد (بدون تشويش)', action: 'إشغال القناة ناتج عن سحب مشتركين فعليين؛ وزّع الحمل أو أضف أكسساً مسانداً عند الحاجة.' },
-  RF_DFS_RADAR: { title: 'تبديل قناة رادار (DFS) على 5GHz', action: 'تم رصد رادار على القناة؛ اختر قناة غير خاضعة لـ DFS إذا تكرر الانقطاع.' }
+  PWR_SITE_OUTAGE: { title: 'انقطاع كهرباء عام عن الموقع', action: 'انطفأت معظم الأجهزة عبر عدة فروع معاً — تحقّق من الكهرباء الرئيسية للموقع.' },
+  PWR_LINE_CHAIN_DROP: { title: 'انقطاع كهرباء على خط/فرع متسلسل', action: 'انطفأ خط كامل من الصندوق الأب وما بعده — افحص قاطع الكهرباء والمقسم لهذا الخط.' },
+  PWR_CHARGER_WEAK: { title: 'ضعف شاحن أو تذبذب كهرباء الأكسس', action: 'تكررت إعادة تشغيل الأكسس تلقائياً؛ افحص محول الكهرباء (PoE) أو وصلة الصندوق.' },
+  PWR_BROWNOUT_SILENT: { title: 'هبوط جهد كهربائي صامت', action: 'هبطت سرعة منفذ الإيثرنت مع أخطاء بث متكررة — افحص شاحن الأكسس ومصدر التغذية.' },
+  LINK_CRIMP_DEGRADED: { title: 'ضعف كابل الشبكة أو تأكسد الـ RJ45', action: 'فقدان حزم وأخطاء استقبال على الكيبل — أعد تكنيش الفيش (RJ45) أو استبدل سلك الداتا.' },
+  AP_OFFLINE_CLEAN: { title: 'انقطاع أكسس منفرد عن الشبكة', action: 'الجهاز طافٍ حالياً ولم تسبقه أعطال كهرباء — تأكد من وصول الكهرباء أو عدم فصله من المشترك.' },
+  AP_OFFLINE_PWR_FAIL: { title: 'انطفاء الأكسس بعد ضعف كهرباء متكرر', action: 'انطفأ الأكسس بعد عدة رسترات — استبدل الشاحن أو افحص توصيلة الكهرباء بالصندوق.' },
+  MT_REBOOT_ONLY: { title: 'إعادة تشغيل المايكروتيك وحده', action: 'رُستر راوتر التوزيع بينما بقيت الأكسسات شغالة بشكل طبيعي.' },
+  CHAIN_OUTAGE_PENDING: { title: 'انقطاع سلسلة صناديق متصلة', action: 'انقطعت هذه السلسلة بدءاً من هذا الصندوق — افحص السويتش وكهرباء الصندوق والوصلة القادمة له.' },
+  SW_POWER_OR_DEAD: { title: 'انطفاء أو عطل سويتش الصندوق', action: 'الأكسسات لم تفقد الكهرباء لكن الكيبل انقطع جماعياً — افحص محوّل السويتش أو استبدل السويتش.' },
+  SW_FROZEN: { title: 'تجمّد (تعليق) السويتش داخل الصندوق', action: 'السويتش عالق ولا يمرر البيانات — افصل عنه الكهرباء وأعد تشغيله أو استبدله.' },
+  SW_UPLINK_CUT: { title: 'انقطاع الكابل الرئيسي الواصل للصندوق', action: 'السويتش شغال محلياً لكن المسار للميكروتيك منقطع — افحص الكابل بين هذا الصندوق والسابق له.' },
+  SW_FROZEN_OR_UPLINK: { title: 'تعليق سويتش أو انقطاع الكابل الواصل له', action: 'فقد الأكسس الوصول للمايكروتيك دون أن ينطفئ — افحص السويتش أو كابل الـ Uplink.' },
+  AP_LINK_DROP_ONLY: { title: 'انفصال كابل الداتا لهذا الأكسس فقط', action: 'الأكسس ما زال شغالاً لكن رابط الشبكة انقطع — افحص سلك الداتا أو بورت السويتش لهذا الجهاز.' },
+  MONITOR_OR_MT_UNREACHABLE: { title: 'تعذّر الوصول للمايكروتيك أو فصل كابل جهاز المراقبة', action: 'افحص كابل الشبكة الواصل لجهاز القناص أو حالة راوتر التوزيع.' },
+  AP_FACTORY_RESET_ROGUE_DHCP: { title: 'أكسس تفرمت ويوزع IP وهمي على الشبكة', action: 'الأكسس عاد لإعدادات المصنع ويوزع عناوين خاطئة — افصله وأعد برمجته فوراً.' },
+  AP_RESET_NEIGHBOR: { title: 'أكسس تفرمت (ظهر بإعدادات المصنع)', action: 'تم رصد الجهاز في الشبكة بهوية المصنع الافتراضية — أعد ضبط إعداداته.' },
+  AP_RESET_SILENT: { title: 'اشتباه فرمتة صامتة أو تغيير هوية الأكسس', action: 'اختفى IP الأكسس أو تغير مفتاحه بينما ما زال نشطاً في السويتش — تحقّق منه وأعد برمجته.' },
+  ROGUE_DHCP_UNKNOWN: { title: 'جهاز غريب يوزع IP وهمي في الشبكة', action: 'راوتر مشترك مشبوك خطأً يوزع DHCP على هذا الفرع — افحص الفرع المذكور وافصله.' },
+  AP_DHCP_ENABLED_ON_INSTALL: { title: 'سيرفر DHCP مفعّل بالخطأ على الأكسس', action: 'يجب إغلاق DHCP على الأكسس قبل اعتماده في الشبكة.' },
+  AP_CONFIG_TAMPERED: { title: 'تغيّر إعدادات الأكسس عن المرجع المحفوظ', action: 'تم تعديل ملفات إعداد الأكسس؛ راجعها أو اضغط «اعتماد التغيير كسليم».' },
+  DHCP_POOL_EXHAUSTED: { title: 'امتلاء نطاق عناوين الـ DHCP', action: 'لم تعد هناك عناوين متاحة للزبائن — وسّع نطاق الـ Pool في المايكروتيك أو قلّل مدة الإيجار.' },
+  MT_DHCP_POOL_OR_FAIL: { title: 'تعطّل توزيع العناوين في المايكروتيك', action: 'أغلب الأكسسات لا تمنح IP للزبائن أو امتلأ الـ Pool — راجع سيرفر DHCP بالمايكروتيك.' },
+  AP_BRIDGE_BROKEN: { title: 'انفصال الواي فاي عن الجسر (Bridge)', action: 'الزبائن يتصلون بالواي فاي ولا يصلون للشبكة — أعد تشغيل الأكسس أو راجع إعداد الجسر.' },
+  AP_DHCP_GHOST_CLIENTS: { title: 'الزبائن يتصلون بالأكسس بدون الحصول على IP', action: 'تأكد من تمرير الفيلان في السويتش أو أعد تشغيل الأكسس.' },
+  SW_DHCP_BLOCKED: { title: 'تعذّر أخذ IP في عدة أكسسات بنفس الفرع', action: 'المشكلة في السويتش المشترك أو منع تمرير DHCP عبر المنفذ — افحص السويتش والـ VLAN.' },
+  DUP_MAC_AP: { title: 'ماك أكسس مكرر في الشبكة', action: 'يوجد أكسسان يحملان نفس عنوان MAC (بسبب نسخ الإعدادات) — غيّر الماك لأحد الجهازين.' },
+  DUP_MAC_REPEATER: { title: 'مقوّي/ريبيتر يجمع عدة أجهزة خلف ماك واحد', action: 'إذا كان مقوياً مصرّحاً به منك أضفه للاستثناءات، وإلا فافحص الجهاز.' },
+  DUP_MAC_CLIENT_SPOOF: { title: 'انتحال أو تكرار ماك زبون على أكثر من أكسس', action: 'نفس الـ MAC يعمل بالتزامن على أكسسين بحركة بيانات — تحقّق من التزوير أو الجهاز.' },
+  DUP_MAC_BYPASS_SPOOF: { title: 'انتحال ماك جهاز إدارة معفي (Bypass)', action: 'تنبيه أمني: أحد المستخدمين ينتحل MAC جهاز Bypass — افحص الأكسس المذكور فوراً.' },
+  LOOP_MT_PROTECT: { title: 'المايكروتيك اكتشف حلقة (Loop)', action: 'أبلغ المايكروتيك عن Loop على هذا المنفذ — افحص السويتشات والأسلاك في هذا الفرع.' },
+  LOOP_PROTECT_TRIGGERED: { title: 'تدخّل حماية اللوب (Loop Protect) بالمايكروتيك', action: 'تم رصد حلقة وإيقاف/تحذير المنفذ — افحص التوصيلات في هذا الفرع.' },
+  LOOP_BROADCAST_STORM: { title: 'عاصفة بث (Loop) نشطة في الشبكة', action: 'ارتفاع هائل في حزم البث — افصل الفرع المذكور بدءاً من الصندوق الأعلى ارتداداً لعزل اللوب.' },
+  LOOP_MT_FROZEN_STORM: { title: 'عاصفة لوب جمّدت المايكروتيك', action: 'توقفت استجابة المايكروتيك مع تدفق حزم بث كثيف على كابل القناص — افصل المنافذ بالتدريج.' },
+  LOOP_AP_STP_EVENT: { title: 'الأكسس رصد تغيّر مسار / اشتباه لوب (STP)', action: 'تحقّق من كابلات السويتش المربوط بهذا الأكسس.' },
+  LOOP_STP_EVENT: { title: 'تغيّر مسار الجسر (STP) في الأكسس', action: 'تحقّق من عدم وجود كابل مرجّع لنفس السويتش في هذا الفرع.' },
+  RF_5G_DFS_RADAR_HIT: { title: 'توقف مؤقت على 5GHz بسبب إشارة رادار (DFS)', action: 'انقل قناة 5GHz إلى قناة غير خاضعة للرادار (36–48 أو 149–161).' },
+  RF_DFS_RADAR_EVENT: { title: 'حدث رادار DFS على 5GHz', action: 'اختر قناة 5GHz غير DFS لمنع التقطيع.' },
+  RF_EXTERNAL_CONGESTION: { title: 'تشويش وازدحام خارجي على القناة', action: 'القناة مزدحمة من شبكات مجاورة — غيّر القناة أو اضغط «فحص القنوات» من المراقبة الحية.' },
+  RF_HIGH_NOISE_LOW_SNR: { title: 'ضوضاء لاسلكية مرتفعة وضعف إشارة', action: 'ضوضاء الخلفية عالية مع إعادة إرسال مرتفعة — بدّل القناة وراجع مصادر التداخل.' },
+  RF_SELF_INTERFERENCE: { title: 'تداخل ذاتي بين أكسسات متجاورة', action: 'أكسسان متقاربان على نفس القناة أو عرض 40MHz على 2.4G — وزّع القنوات (1 / 6 / 11).' },
+  RF_BAD_CLIENT_DRAG: { title: 'مشترك بإشارة ضعيفة جداً يبطّئ الأكسس للبقية', action: 'زبون بعيد يستهلك وقت الهواء — راجع حد الإشارة أو تغطية المنطقة.' },
+  RF_RADIO_HW_OR_ANTENNA: { title: 'اشتباه عطل هاردوير / أنتينا الواي فاي', action: 'الهواء نظيف وإشارة المشتركين قوية لكن نسبة فشل الإرسال مرتفعة جداً — افحص الأنتينا والشاحن.' },
+  RF_HIGH_LOAD_CLEAN: { title: 'ضغط مشتركين عالٍ على التردد (القناة نظيفة)', action: 'الأكسس يعمل بكفاءة لكن الحمل بلغ ذروته — يُنصح بإضافة أكسس مساند.' }
 };
 
-const SEV_AR = { CRITICAL: 'حرج', WARNING: 'تحذير', INFO: 'معلومة' };
+const SEV_AR = { CRITICAL: 'حرج', WARNING: 'تنبيه', INFO: 'معلومة' };
 const EVT_AR = { OPEN_ACTIVE: 'بدء عطل', RESOLVED: 'تم الحل', UPDATE: 'تحديث' };
 
 function escapeHtml(v) {
   return String(v == null ? '' : v)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function applyDiagTheme(theme) {
   const t = (theme === 'light') ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', t);
   if (document.body) document.body.classList.toggle('light-mode', t === 'light');
+  const bg = document.getElementById('alqanasBg');
+  if (bg) bg.className = (t === 'light') ? 'alqanas-bg-light' : 'alqanas-bg-dark';
   const btn = document.getElementById('btnThemeToggle');
   if (btn) btn.textContent = (t === 'light') ? '🌙 ليلي' : '☀️ نهاري';
 }
@@ -315,18 +361,12 @@ function applyDiagTheme(theme) {
 function toggleDiagTheme() {
   const cur = document.documentElement.getAttribute('data-theme') || 'dark';
   const nxt = (cur === 'light') ? 'dark' : 'light';
-  try {
-    localStorage.setItem('alqanas_theme', nxt);
-    localStorage.setItem('theme', nxt);
-  } catch (e) {}
+  try { localStorage.setItem('alqanas_theme', nxt); localStorage.setItem('theme', nxt); } catch (e) {}
   applyDiagTheme(nxt);
 }
-
 (function initTheme() {
   let saved = 'dark';
-  try {
-    saved = localStorage.getItem('alqanas_theme') || localStorage.getItem('theme') || 'dark';
-  } catch (e) {}
+  try { saved = localStorage.getItem('alqanas_theme') || localStorage.getItem('theme') || 'dark'; } catch (e) {}
   applyDiagTheme(saved);
 })();
 
@@ -355,9 +395,47 @@ async function refreshAll() {
   ]);
   summaryData = sRes;
   topoData = tRes;
+  renderCoverageBanner(tRes);
   renderSummary(sRes);
   renderTopology(tRes);
   renderWhitelist(tRes.whitelist || []);
+}
+
+function renderCoverageBanner(t) {
+  const cov = t.agent_coverage || {};
+  const prof = t.mt_topology_profile || null;
+  const covEl = document.getElementById('agentCoverageLbl');
+  const subEl = document.getElementById('mtProtoSub');
+  if (covEl) {
+    const v2 = cov.v2_udp || 0;
+    const tot = cov.total || 0;
+    const ram = cov.ram_mode || 0;
+    covEl.innerHTML = `🛡️ <b>وكيل المراقبة المدمج:</b> نشط على <b>${v2}</b> من أصل <b>${tot}</b> جهاز${ram > 0 ? ` (${ram} بوضع الرام للفلاش الصغير)` : ''}`;
+  }
+  if (subEl && prof) {
+    const svcMap = { hotspot: 'Hotspot', pppoe: 'PPPoE', dhcp: 'DHCP مباشر', mixed: 'مختلط (Hotspot + PPPoE)', unknown: 'قيد الاكتشاف' };
+    const isoMap = { vlan_filtering: 'عزل VLAN', bridge_horizon: 'عزل Horizon', switch_chip: 'سويتش شبكي', bridge_filter: 'Bridge Filter', pppoe: 'عزل PPPoE', flat_unisolated: 'بدون عزل L2' };
+    const pCnt = (prof.ports || []).length;
+    subEl.textContent = `نوع الشبكة: ${svcMap[prof.service_mode] || prof.service_mode} • العزل: ${isoMap[prof.isolation_mode] || prof.isolation_mode} • المنافذ المكتشفة: ${pCnt}`;
+  }
+}
+
+async function discoverMtTopoNow() {
+  const box = document.getElementById('agentDeployStatus');
+  if (box) { box.style.display = 'block'; box.textContent = 'جاري فحص هيكل المايكروتيك والمنافذ والفيلانات بشكل هادئ...'; }
+  try {
+    const r = await apiPost('/api/mikrotik/discover_topology', {});
+    if (r.ok && r.profile) {
+      const nPorts = (r.profile.ports || []).length;
+      const nVlans = (r.profile.vlans || []).length;
+      if (box) box.textContent = `تم تحديث خريطة المايكروتيك ✓ — اكتُشف ${nPorts} منفذ و ${nVlans} فيلان.`;
+      await refreshAll();
+    } else if (box) {
+      box.textContent = r.error || 'تعذّر الفحص — تأكد من إعدادات المايكروتيك.';
+    }
+  } catch (e) {
+    if (box) box.textContent = 'تعذر الاتصال بالخادم.';
+  }
 }
 
 function safeSeverity(sev) {
@@ -381,7 +459,7 @@ function renderSummary(data) {
 
   const al = document.getElementById('activeList');
   if (!active.length) {
-    al.innerHTML = '<div style="opacity:.75; font-size:13px;">الشبكة مستقرة — لا توجد أسباب جذرية نشطة الآن.</div>';
+    al.innerHTML = '<div style="opacity:.8; font-size:13px;">الشبكة مستقرة — لا توجد أعطال نشطة حالياً ✓</div>';
   } else {
     al.innerHTML = active.map(v => {
       const sev = safeSeverity(v.severity);
@@ -389,20 +467,23 @@ function renderSummary(data) {
       const fi = faultInfo(v.fault_code, v.action);
       let extraBtn = '';
       if (v.fault_code === 'AP_CONFIG_TAMPERED') {
-        extraBtn = `<button class="sbtn ok" data-act="ack-cfg" data-val="${escapeHtml(v.target_id)}">✓ اعتماد الإعدادات كمرجع جديد</button>`;
+        extraBtn = `<button class="sbtn ok" data-act="ack-cfg" data-val="${escapeHtml(v.target_id)}">✓ اعتماد التعديل كمرجع سليم</button>`;
       } else if (v.module_id === 'M5_DUPLICATE_MAC' && v.scope === 'CLIENT') {
         extraBtn = `<button class="sbtn alt" data-act="quick-wl" data-val="${escapeHtml(v.target_id)}">✓ استثناء هذا الجهاز</button>`;
+      } else if (v.scope === 'AP' || v.scope === 'RF') {
+        const apIp = String(v.target_id || '').split(':')[0];
+        if (apIp && apIp.includes('.')) {
+          extraBtn = `<a class="sbtn alt" href="/noc?open_ip=${encodeURIComponent(apIp)}">🔧 فتح الأكسس في المراقبة</a>`;
+        }
       }
+      const techDet = IS_ROOT ? `<details class="vdet no-print"><summary>بيانات تقنية (${escapeHtml(v.fault_code)})</summary><pre>${escapeHtml(JSON.stringify(v.evidence || {}, null, 2))}</pre></details>` : '';
       return `<div class="vcard ${sev}">
         <div class="vhead">
           <span>${escapeHtml(fi.title)} — <span style="direction:ltr; display:inline-block;">${escapeHtml(v.target_id)}</span></span>
           <span class="vbadge ${bcls}">${escapeHtml(SEV_AR[sev] || sev)} | ثقة ${escapeHtml(v.confidence)}%</span>
         </div>
         <div class="vact">${escapeHtml(fi.action)}</div>
-        <details class="vdet no-print">
-          <summary>تفاصيل فنية (${escapeHtml(v.fault_code)})</summary>
-          <pre>${escapeHtml(JSON.stringify(v.evidence || {}, null, 2))}</pre>
-        </details>
+        ${techDet}
         ${extraBtn ? '<div class="btn-row">' + extraBtn + '</div>' : ''}
       </div>`;
     }).join('');
@@ -410,7 +491,7 @@ function renderSummary(data) {
 
   const hl = document.getElementById('historyList');
   if (!hist.length) {
-    hl.innerHTML = '<div style="opacity:.75; font-size:13px;">لا توجد أحداث مسجّلة في السجل الجنائي بعد.</div>';
+    hl.innerHTML = '<div style="opacity:.75; font-size:13px;">لا توجد أحداث مسجّلة في السجل بعد.</div>';
   } else {
     hl.innerHTML = hist.slice(0, 40).map(h => {
       const sev = safeSeverity(h.severity);
@@ -427,23 +508,67 @@ function renderSummary(data) {
   }
 }
 
+function getSelectedPort() {
+  const sel = document.getElementById('fPortSel').value;
+  if (sel === '__custom__') return document.getElementById('fPortCustom').value.trim();
+  return sel.trim();
+}
+
+function onPortSelectChange() {
+  const sel = document.getElementById('fPortSel').value;
+  document.getElementById('fPortCustom').style.display = (sel === '__custom__') ? 'block' : 'none';
+  renderApPickList();
+}
+
+function renderApPickList() {
+  const devs = topoData.devices || [];
+  const selectedPort = getSelectedPort();
+  const checkedSet = new Set(Array.from(document.querySelectorAll('.ap-cb:checked')).map(c => c.value));
+  const sorted = devs.slice().sort((a, b) => {
+    const am = selectedPort && a.discovered_port === selectedPort ? 0 : 1;
+    const bm = selectedPort && b.discovered_port === selectedPort ? 0 : 1;
+    if (am !== bm) return am - bm;
+    return (a.ip || '').localeCompare(b.ip || '');
+  });
+  const picks = document.getElementById('apCheckboxes');
+  picks.innerHTML = sorted.map(d => {
+    const isMatch = selectedPort && d.discovered_port === selectedPort;
+    const portTag = d.discovered_port ? ` [${d.discovered_port}]` : '';
+    const lbl = (d.hostname ? `${d.hostname} (${d.ip})` : d.ip) + portTag;
+    const chk = checkedSet.has(d.ip) ? 'checked' : '';
+    return `<label class="ap-pick ${isMatch ? 'match-port' : ''}"><input type="checkbox" class="ap-cb" value="${escapeHtml(d.ip)}" ${chk}><span>${escapeHtml(lbl)}</span></label>`;
+  }).join('') || '<div style="opacity:.7; font-size:12px;">لا توجد أكسسات مكتشفة بعد.</div>';
+}
+
 function renderTopology(t) {
   const boxes = t.boxes || [];
   const devs = t.devices || [];
   const apMap = t.ap_to_box || {};
   const peers = t.peer_map || {};
+  const prof = t.mt_topology_profile || {};
+
+  // Populate port selector automatically from MikroTik profile + existing boxes + discovered AP ports
+  const portSet = new Set();
+  (prof.ports || []).forEach(p => { if (p.port_name) portSet.add(p.port_name); });
+  devs.forEach(d => { if (d.discovered_port) portSet.add(d.discovered_port); });
+  boxes.forEach(b => { if (b.bridge_port) portSet.add(b.bridge_port); });
+  const portSel = document.getElementById('fPortSel');
+  const prevPort = portSel.value;
+  portSel.innerHTML = '<option value="">اختر المنفذ المكتشف...</option>' +
+    Array.from(portSet).sort().map(p => {
+      const cnt = devs.filter(d => d.discovered_port === p).length;
+      return `<option value="${escapeHtml(p)}">${escapeHtml(p)}${cnt ? ' (' + cnt + ' أكسس)' : ''}</option>`;
+    }).join('') +
+    '<option value="__custom__">منفذ آخر (إدخال يدوي)...</option>';
+  if (prevPort && (portSet.has(prevPort) || prevPort === '__custom__')) portSel.value = prevPort;
 
   const sel = document.getElementById('fParent');
   const curVal = sel.value;
-  sel.innerHTML = '<option value="">يتغذى من: المنفذ الرئيسي مباشرة</option>' +
-    boxes.map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)} (${escapeHtml(b.line_name || b.bridge_port || b.id)})</option>`).join('');
+  sel.innerHTML = '<option value="">المنفذ الرئيسي مباشرة (أول صندوق)</option>' +
+    boxes.map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)} (${escapeHtml(b.bridge_port || b.line_name || b.id)})</option>`).join('');
   sel.value = curVal;
 
-  const picks = document.getElementById('apCheckboxes');
-  picks.innerHTML = devs.map(d => {
-    const lbl = d.hostname ? `${d.ip} (${d.hostname})` : d.ip;
-    return `<label class="ap-pick"><input type="checkbox" class="ap-cb" value="${escapeHtml(d.ip)}"><span>${escapeHtml(lbl)}</span></label>`;
-  }).join('') || '<div style="opacity:.7; font-size:12px;">لا توجد أكسسات مكتشفة بعد.</div>';
+  renderApPickList();
 
   const nowSec = Math.floor(Date.now() / 1000);
   const byId = {};
@@ -451,7 +576,7 @@ function renderTopology(t) {
 
   const grid = document.getElementById('boxesGrid');
   if (!boxes.length) {
-    grid.innerHTML = '<div style="opacity:.75; font-size:13px;">لم يتم رسم أي صندوق بعد — أضف أول صندوق من النموذج أعلاه.</div>';
+    grid.innerHTML = '<div style="opacity:.8; font-size:13px;">لم تُرتّب الصناديق بعد — اضغط <b>«⚡ استيراد التجميع التلقائي من منافذ المايكروتيك»</b> باللون الأخضر أعلاه لتجهيزها فوراً!</div>';
     return;
   }
   grid.innerHTML = boxes.map(b => {
@@ -460,16 +585,48 @@ function renderTopology(t) {
     const inMaint = b.maintenance_until > nowSec;
     const apBadges = aps.map(ip => `<span class="vbadge" style="margin:2px;">${escapeHtml(ip)}${peers[ip] ? ' ↔ ' + escapeHtml(peers[ip]) : ''}</span>`).join(' ');
     return `<div class="box-card">
-      <div class="vhead"><span>📦 ${escapeHtml(b.name)}</span><span class="vbadge">${escapeHtml(b.line_name || b.bridge_port || '')}</span></div>
-      <div style="font-size:12px; opacity:.8; margin-top:4px;">يتغذى من: <b>${escapeHtml(parentName)}</b>${b.location_note ? ' | الموقع: ' + escapeHtml(b.location_note) : ''}</div>
+      <div class="vhead"><span>📦 ${escapeHtml(b.name)}</span><span class="vbadge">${escapeHtml(b.bridge_port || b.line_name || '')}</span></div>
+      <div style="font-size:12px; opacity:.8; margin-top:4px;">يتغذى من: <b>${escapeHtml(parentName)}</b>${b.location_note ? ' | المكان: ' + escapeHtml(b.location_note) : ''}</div>
       <div style="margin-top:6px;">${apBadges || '<span style="font-size:12px; opacity:.6;">بدون أكسسات</span>'}</div>
       <div class="btn-row">
         <button class="sbtn alt" data-act="edit-box" data-val="${escapeHtml(b.id)}">تعديل</button>
-        <button class="sbtn warn" data-act="maint-box" data-val="${escapeHtml(b.id)}" data-hours="${inMaint ? 0 : 2}">${inMaint ? 'إيقاف الصيانة' : '🔧 صيانة ساعتين'}</button>
+        <button class="sbtn warn" data-act="maint-box" data-val="${escapeHtml(b.id)}" data-hours="${inMaint ? 0 : 2}">${inMaint ? 'إيقاف الصيانة' : '🔧 وضع صيانة (ساعتين)'}</button>
         <button class="sbtn del" data-act="del-box" data-val="${escapeHtml(b.id)}">حذف</button>
       </div>
     </div>`;
   }).join('');
+}
+
+async function autoGroupByMikrotikPorts() {
+  const devs = topoData.devices || [];
+  const apMap = topoData.ap_to_box || {};
+  const byPort = {};
+  devs.forEach(d => {
+    if (!apMap[d.ip] && d.discovered_port) {
+      if (!byPort[d.discovered_port]) byPort[d.discovered_port] = [];
+      byPort[d.discovered_port].push(d.ip);
+    }
+  });
+  const ports = Object.keys(byPort);
+  if (!ports.length) {
+    alert('لا توجد أكسسات جديدة غير مربوطة لها منفذ مكتشف — حدّث منافذ المايكروتيك أولاً أو أضف الصندوق يدوياً.');
+    return;
+  }
+  const boxEl = document.getElementById('agentDeployStatus');
+  if (boxEl) { boxEl.style.display = 'block'; boxEl.textContent = `جاري إنشاء ${ports.length} تجميع تلقائي حسب منافذ المايكروتيك...`; }
+  for (const p of ports) {
+    await apiPost('/api/diag/box/save', {
+      id: 'port_' + p.replace(/[^a-zA-Z0-9_-]/g, '_'),
+      name: 'فرع منفذ ' + p,
+      line_name: p,
+      bridge_port: p,
+      location_note: 'تم الاستيراد تلقائياً من المايكروتيك',
+      parent_box_id: null,
+      ap_ips: byPort[p]
+    });
+  }
+  if (boxEl) boxEl.textContent = `تم تجهيز خريطة الصناديق المبدئية لـ ${ports.length} منفذ ✓ — يمكنك تقسيم أي منفذ لاحقاً لصناديق متفرعة.`;
+  await refreshAll();
 }
 
 function renderWhitelist(list) {
@@ -503,62 +660,74 @@ function exportJsonReport() {
     exported_at_iso: new Date().toISOString(),
     exported_at_local: new Date().toLocaleString('ar-YE'),
     kpis: {
-      active_verdicts: (summaryData.active || []).length,
-      suppressed_verdicts: (summaryData.suppressed || []).length,
-      boxes: (topoData.boxes || []).length,
-      mapped_aps: Object.keys(topoData.ap_to_box || {}).length,
-      total_devices: (topoData.devices || []).length
+      active_root_causes: (summaryData.active || []).length,
+      suppressed_alerts: (summaryData.suppressed || []).length,
+      boxes_count: (topoData.boxes || []).length,
+      mapped_aps: Object.keys(topoData.ap_to_box || {}).length
     },
-    active_verdicts: summaryData.active || [],
-    suppressed_verdicts: summaryData.suppressed || [],
+    active: summaryData.active || [],
+    suppressed: summaryData.suppressed || [],
     history: summaryData.history || [],
-    topology: {
-      boxes: topoData.boxes || [],
-      ap_to_box: topoData.ap_to_box || {},
-      peer_map: topoData.peer_map || {},
-      whitelist: topoData.whitelist || []
-    }
+    topology: topoData
   };
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `alqanas-diag-report-${stamp}.json`;
+  a.download = `alqanas-diag-report-${new Date().toISOString().slice(0,10)}.json`;
   document.body.appendChild(a);
   a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
 function exportPdfReport() {
   const meta = document.getElementById('printMeta');
   if (meta) {
-    meta.textContent = `تاريخ التقرير: ${new Date().toLocaleString('ar-YE')} | أسباب جذرية نشطة: ${(summaryData.active || []).length} | صناديق مرسومة: ${(topoData.boxes || []).length}`;
+    const dt = new Date().toLocaleString('ar-YE');
+    meta.textContent = `تاريخ الطباعة: ${dt} | الأعطال النشطة: ${(summaryData.active || []).length} | الصناديق: ${(topoData.boxes || []).length}`;
   }
   window.print();
 }
 
 async function clearDiagHistory() {
-  if (!confirm('مسح السجل الجنائي القديم بالكامل؟')) return;
-  await apiPost('/api/diag/history/clear', {});
-  await refreshAll();
+  if (!confirm('هل تريد مسح جميع أحداث السجل الجنائي السابقة؟')) return;
+  const res = await apiPost('/api/diag/history/clear', {});
+  if (res.ok) await refreshAll();
 }
 
 function editBox(bid) {
   const b = (topoData.boxes || []).find(x => x.id === bid);
   if (!b) return;
   document.getElementById('fBoxId').value = b.id;
-  document.getElementById('fBoxName').value = b.name;
+  document.getElementById('fBoxName').value = b.name || '';
   document.getElementById('fLineName').value = b.line_name || '';
   document.getElementById('fLocation').value = b.location_note || '';
-  document.getElementById('fPort').value = b.bridge_port || '';
+  const portSel = document.getElementById('fPortSel');
+  const bp = b.bridge_port || '';
+  const hasOpt = Array.from(portSel.options).some(o => o.value === bp);
+  if (bp && !hasOpt) {
+    portSel.value = '__custom__';
+    document.getElementById('fPortCustom').style.display = 'block';
+    document.getElementById('fPortCustom').value = bp;
+  } else {
+    portSel.value = bp;
+    document.getElementById('fPortCustom').style.display = 'none';
+    document.getElementById('fPortCustom').value = '';
+  }
   document.getElementById('fParent').value = b.parent_box_id || '';
+  renderApPickList();
   const apMap = topoData.ap_to_box || {};
   document.querySelectorAll('.ap-cb').forEach(cb => { cb.checked = (apMap[cb.value] === bid); });
 }
 
 function clearBoxForm() {
-  ['fBoxId','fBoxName','fLineName','fLocation','fPort'].forEach(id => document.getElementById(id).value = '');
+  ['fBoxId','fBoxName','fLineName','fLocation','fPortCustom'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  document.getElementById('fPortSel').value = '';
+  document.getElementById('fPortCustom').style.display = 'none';
   document.getElementById('fParent').value = '';
+  renderApPickList();
   document.querySelectorAll('.ap-cb').forEach(cb => cb.checked = false);
 }
 
@@ -566,13 +735,14 @@ async function saveBox() {
   const id = document.getElementById('fBoxId').value.trim() || ('box_' + Date.now());
   const name = document.getElementById('fBoxName').value.trim();
   if (!name) return alert('أدخل اسم الصندوق');
+  const port = getSelectedPort();
   const ap_ips = Array.from(document.querySelectorAll('.ap-cb:checked')).map(cb => cb.value);
   await apiPost('/api/diag/box/save', {
     id,
     name,
-    line_name: document.getElementById('fLineName').value.trim(),
+    line_name: document.getElementById('fLineName').value.trim() || port,
     location_note: document.getElementById('fLocation').value.trim(),
-    bridge_port: document.getElementById('fPort').value.trim(),
+    bridge_port: port,
     parent_box_id: document.getElementById('fParent').value || null,
     ap_ips
   });
@@ -602,7 +772,7 @@ async function addWhitelist() {
 }
 
 async function quickWhitelist(mac) {
-  await apiPost('/api/diag/whitelist/add', { mac, label: 'Approved from Diagnostics' });
+  await apiPost('/api/diag/whitelist/add', { mac, label: 'معتمد من المستخدم' });
   await refreshAll();
 }
 
@@ -617,7 +787,7 @@ async function deployAgentAll() {
   if (btn) btn.disabled = true;
   if (box) {
     box.style.display = 'block';
-    box.textContent = 'جاري نشر وكيل الصندوق الأسود (RAM Black Box) على جميع الأكسسات المتصلة...';
+    box.textContent = 'جاري تحديث وكيل المراقبة المدمج على جميع الأكسسات المتصلة...';
   }
   try {
     const r = await fetch('/api/diag/deploy_agent', {
@@ -628,11 +798,12 @@ async function deployAgentAll() {
     const d = await r.json();
     if (box) {
       if (d.ok) {
-        box.textContent = `اكتمل النشر: تم تفعيل الصندوق الأسود على ${d.deployed} من أصل ${d.total} أكسس (فشل: ${d.failed}).`;
+        box.textContent = `تم تحديث ${d.deployed} من أصل ${d.total} أكسس ✓${d.failed ? ' (فشل: ' + d.failed + ')' : ''}`;
       } else {
-        box.textContent = d.error || 'تعذّر النشر — تأكد من وجود أكسسات متصلة بـ SSH.';
+        box.textContent = d.error || 'تعذّر التحديث — تأكد من وجود أكسسات متصلة بـ SSH.';
       }
     }
+    await refreshAll();
   } catch (e) {
     if (box) box.textContent = 'حدث خطأ أثناء الاتصال بالخادم.';
   } finally {

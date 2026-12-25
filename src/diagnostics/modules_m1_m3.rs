@@ -11,13 +11,13 @@ fn is_scheduled_reboot(ap: &ApDiagState) -> bool {
     if info.contains("watchcat") && info.contains("periodic_reboot") {
         return true;
     }
-    if info.contains("reboot") && (info.contains('*') || info.contains("cron")) {
+    if info.contains("reboot") && (info.contains('*') || info.contains("cron") || info.contains("watchcat")) {
         return true;
     }
     false
 }
 
-/// M1_POWER v2: Tree cascading power cut + 24h charger scoring + silent brownout + crimp check
+/// M1_POWER v2: Site blackout + Tree cascading power cut + 24h charger scoring + silent brownout + crimp check
 pub fn evaluate_m1_power(
     now_epoch: i64,
     engine_start_epoch: i64,
@@ -35,7 +35,7 @@ pub fn evaluate_m1_power(
     let mut mt_rebooted_only = false;
 
     if let (Some(cur_mt), Some(prev_mt)) = (mt.uptime_sec, prev_mt_uptime) {
-        if cur_mt < prev_mt {
+        if cur_mt + 10 < prev_mt {
             mt_rebooted_only = true;
         }
     }
@@ -61,7 +61,7 @@ pub fn evaluate_m1_power(
                             target_id: ap.ip.clone(),
                             confidence: 85,
                             evidence: json!({"power_events_24h": pe_cnt, "offline_sec": off_sec}),
-                            action: "AP went offline after prior power instability; inspect charger and box power.".into(),
+                            action: "انطفأ الأكسس بعد مؤشرات ضعف كهرباء متكررة — افحص الشاحن ووصلة التغذية في الصندوق فوراً.".into(),
                             branch: Some(br),
                             box_id: bid,
                             dashboard_only: false,
@@ -76,7 +76,7 @@ pub fn evaluate_m1_power(
                             target_id: ap.ip.clone(),
                             confidence: 75,
                             evidence: json!({"offline_sec": off_sec}),
-                            action: "AP is offline; verify power or cable if outage persists.".into(),
+                            action: "انطفأ الأكسس منفرداً دون أعطال كهرباء سابقة — تحقق من التغذية أو فصل الجهاز من المشترك.".into(),
                             branch: Some(br),
                             box_id: bid,
                             dashboard_only: false,
@@ -90,7 +90,7 @@ pub fn evaluate_m1_power(
 
         // Unplanned reboot check
         if let (Some(u_now), Some(u_prev)) = (ap.uptime_sec, ap.last_uptime_sec) {
-            if u_now < u_prev {
+            if u_now + 5.0 < u_prev {
                 let is_wrap = ap.tier == "B" && u_prev >= SNMP_32BIT_WRAP_SEC;
                 if !is_wrap && !in_maint && !is_scheduled_reboot(ap) {
                     rebooted_ips.insert(ap.ip.clone());
@@ -98,8 +98,8 @@ pub fn evaluate_m1_power(
             }
         }
 
-        // Silent brownout & degraded crimp on Tier A
-        if ap.tier == "A" && !in_maint {
+        // Silent brownout & degraded crimp
+        if !in_maint {
             let dropped_10 = matches!((ap.baseline_eth_speed, ap.eth_speed), (Some(b), Some(10)) if b >= 100);
             ap.wifi_err_history.retain(|ts| now_epoch - *ts <= 1800);
             let br = topo.branch_of(&ap.ip, ap.bridge_port.as_deref());
@@ -118,7 +118,7 @@ pub fn evaluate_m1_power(
                         "baseline_eth_speed": ap.baseline_eth_speed,
                         "wifi_errors_30m": ap.wifi_err_history.len()
                     }),
-                    action: "Suspected low voltage brownout on AP; inspect charger and power splitter.".into(),
+                    action: "اشتباه هبوط جهد الكهرباء الواصل للأكسس (بدون ريستارت) — افحص الشاحن والمقسم.".into(),
                     branch: Some(br.clone()),
                     box_id: bid.clone(),
                     dashboard_only: false,
@@ -128,7 +128,7 @@ pub fn evaluate_m1_power(
 
             let rx_err_delta = ap.eth_rx_errors.saturating_sub(ap.prev_eth_rx_errors);
             let high_ping = ap.ping_ms.map(|p| p >= 35.0).unwrap_or(false);
-            if high_ping && ap.packet_loss_pct >= 10.0 && (rx_err_delta > 0 || dropped_10) && !rebooted_ips.contains(&ap.ip) {
+            if high_ping && (ap.packet_loss_pct >= 10.0 || rx_err_delta > 0) && (rx_err_delta > 0 || dropped_10) && !rebooted_ips.contains(&ap.ip) {
                 verdicts.push(Verdict {
                     fault_code: "LINK_CRIMP_DEGRADED".into(),
                     module_id: "M1_POWER".into(),
@@ -142,7 +142,7 @@ pub fn evaluate_m1_power(
                         "rx_err_delta": rx_err_delta,
                         "eth_speed": ap.eth_speed
                     }),
-                    action: "Data cable or RJ45 crimp degraded; re-crimp or replace cable.".into(),
+                    action: "مشكلة تكنيش (RJ45) أو تداخل في سلك الداتا — أعد تكنيش السلك أو استبدله.".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,
@@ -154,6 +154,55 @@ pub fn evaluate_m1_power(
 
     if !rebooted_ips.is_empty() {
         mt_rebooted_only = false;
+    }
+
+    if mt_rebooted_only {
+        verdicts.push(Verdict {
+            fault_code: "MT_REBOOT_ONLY".into(),
+            module_id: "M1_POWER".into(),
+            severity: "INFO".into(),
+            scope: "MIKROTIK".into(),
+            target_id: "MIKROTIK".into(),
+            confidence: 95,
+            evidence: json!({"mt_uptime_sec": mt.uptime_sec, "prev_mt_uptime": prev_mt_uptime}),
+            action: "أُعيد تشغيل راوتر التوزيع (المايكروتيك) وحده بينما بقيت الأكسسات مستقرة (تم كتم تنبيهات الأكسسات).".into(),
+            branch: None,
+            box_id: None,
+            dashboard_only: false,
+            suppressed_by: None,
+        });
+        return (verdicts, true);
+    }
+
+    // Site-wide outage (>70% of APs across >=2 distinct branches rebooted together)
+    let tracked_cnt = aps.len();
+    if tracked_cnt >= 3 && rebooted_ips.len() * 100 >= tracked_cnt * 70 {
+        let mut reb_branches: HashSet<String> = HashSet::new();
+        for ip in &rebooted_ips {
+            let bp = aps.get(ip).and_then(|a| a.bridge_port.as_deref());
+            reb_branches.insert(topo.branch_of(ip, bp));
+        }
+        if reb_branches.len() >= 2 {
+            verdicts.push(Verdict {
+                fault_code: "PWR_SITE_OUTAGE".into(),
+                module_id: "M1_POWER".into(),
+                severity: "CRITICAL".into(),
+                scope: "SITE".into(),
+                target_id: "SITE".into(),
+                confidence: 95,
+                evidence: json!({
+                    "rebooted_count": rebooted_ips.len(),
+                    "total_aps": tracked_cnt,
+                    "branches": reb_branches.into_iter().collect::<Vec<_>>()
+                }),
+                action: "انقطاع/تذبذب كهرباء عام عن الموقع — تصفّرت أكثر من 70% من الأكسسات عبر فروع متعددة (تم كتم التنبيهات الفرعية).".into(),
+                branch: None,
+                box_id: None,
+                dashboard_only: false,
+                suppressed_by: None,
+            });
+            return (verdicts, false);
+        }
     }
 
     // Tree cascading power cut detection
@@ -180,12 +229,47 @@ pub fn evaluate_m1_power(
             target_id: cut_box_id.clone(),
             confidence: 95,
             evidence: json!({"box_id": cut_box_id, "box_name": bname, "line_name": line, "affected_ips": affected}),
-            action: format!("Cascading power drop starting at box {} ({}); inspect splitter and feeder cable.", bname, line),
+            action: format!("هبوط أو انقطاع كهرباء متسلسل بدءاً من الصندوق {} ({}) — افحص المقسم وسلك الكهرباء الرئيسي.", bname, line),
             branch: if line.is_empty() { None } else { Some(line) },
             box_id: Some(cut_box_id),
             dashboard_only: false,
             suppressed_by: None,
         });
+    }
+
+    // Fallback branch-level cascading power drop when TopologyTree isn't drawn yet
+    if tree_handled.is_empty() && rebooted_ips.len() >= 2 {
+        let mut by_branch: HashMap<String, Vec<String>> = HashMap::new();
+        for ip in &rebooted_ips {
+            if let Some(ap) = aps.get(ip) {
+                if let Some(ref bp) = ap.bridge_port {
+                    if !bp.is_empty() && bp != "UNKNOWN" {
+                        by_branch.entry(bp.clone()).or_default().push(ip.clone());
+                    }
+                }
+            }
+        }
+        for (br, ips) in by_branch {
+            if ips.len() >= 2 && ips.len() < tracked_cnt {
+                for ip in &ips {
+                    tree_handled.insert(ip.clone());
+                }
+                verdicts.push(Verdict {
+                    fault_code: "PWR_LINE_CHAIN_DROP".into(),
+                    module_id: "M1_POWER".into(),
+                    severity: "CRITICAL".into(),
+                    scope: "POWER_LINE".into(),
+                    target_id: br.clone(),
+                    confidence: 85,
+                    evidence: json!({"bridge_port": br, "affected_ips": ips}),
+                    action: format!("انقطاع كهرباء متزامن لعدة أكسسات على فرع {} — افحص خط التغذية والمقسم لهذا الفرع.", br),
+                    branch: Some(br),
+                    box_id: None,
+                    dashboard_only: false,
+                    suppressed_by: None,
+                });
+            }
+        }
     }
 
     // Individual unplanned reboots -> PWR_CHARGER_WEAK scoring
@@ -198,6 +282,10 @@ pub fn evaluate_m1_power(
                 || (ap.avg_client_count > 0.0 && (ap.last_client_count as f64) >= ap.avg_client_count * 1.4);
             let dropped_10 = matches!((ap.baseline_eth_speed, ap.eth_speed), (Some(b), Some(10)) if b >= 100);
             let wifi_stress = ap.wifi_err_count > 0;
+            let long_outage_note = ap
+                .offline_since_sec
+                .map(|off| (now_epoch - off) >= 900)
+                .unwrap_or(false);
 
             ap.power_reboots_24h.push((now_epoch, high_load, dropped_10, wifi_stress));
             ap.power_reboots_24h.retain(|(ts, _, _, _)| now_epoch - *ts <= 86400);
@@ -229,6 +317,11 @@ pub fn evaluate_m1_power(
 
             let br = topo.branch_of(&ap.ip, ap.bridge_port.as_deref());
             let bid = topo.ap_to_box.get(&ap.ip).cloned();
+            let act = if long_outage_note {
+                "تصفّر وقت التشغيل بعد انقطاع طويل (>15 دقيقة) — قد يكون فصل كهرباء صيانة؛ راقب استقرار الشاحن."
+            } else {
+                "رسترة غير مجدولة — افحص أو استبدل شاحن الأكسس (PoE) أو وصلة التغذية داخل الصندوق."
+            };
             verdicts.push(Verdict {
                 fault_code: "PWR_CHARGER_WEAK".into(),
                 module_id: "M1_POWER".into(),
@@ -242,7 +335,7 @@ pub fn evaluate_m1_power(
                     "dropped_to_10m": dropped_10,
                     "wifi_stress": wifi_stress
                 }),
-                action: "Inspect or replace AP charger and DC power connector in box.".into(),
+                action: act.into(),
                 branch: Some(br),
                 box_id: bid,
                 dashboard_only: false,
@@ -251,10 +344,10 @@ pub fn evaluate_m1_power(
         }
     }
 
-    (verdicts, mt_rebooted_only)
+    (verdicts, false)
 }
 
-/// M2_SWITCH: Tree chain outage + RAM Black Box forensic replay resolver
+/// M2_SWITCH: Tree chain outage + RAM Black Box forensic replay + SNMP recovery fallback
 pub fn evaluate_m2_switch(
     now_epoch: i64,
     aps: &HashMap<String, ApDiagState>,
@@ -274,7 +367,7 @@ pub fn evaluate_m2_switch(
             target_id: "MIKROTIK".into(),
             confidence: 100,
             evidence: json!({"mt_ok": mt.ok, "local_carrier": mt.local_carrier}),
-            action: "Check monitor uplink cable or MikroTik power/status; suppressing downstream alerts.".into(),
+            action: "افحص كابل جهاز المراقبة أو حالة المايكروتيك (تم كتم تنبيهات السويتشات المتفرعة).".into(),
             branch: None,
             box_id: None,
             dashboard_only: false,
@@ -315,7 +408,7 @@ pub fn evaluate_m2_switch(
             target_id: cut_box_id.clone(),
             confidence: 85,
             evidence: json!({"box_id": cut_box_id, "box_name": bname, "offline_ips": affected}),
-            action: format!("Branch outage starting at box {}; inspect switch, power, and uplink cable.", bname),
+            action: format!("انقطاع سلسلة صناديق بدءاً من {} — افحص سويتش وكهرباء الصندوق وكابل الربط.", bname),
             branch: if line.is_empty() { None } else { Some(line) },
             box_id: Some(cut_box_id),
             dashboard_only: false,
@@ -339,7 +432,7 @@ pub fn evaluate_m2_switch(
     }
 
     for ap in aps.values() {
-        if !ap.alive || ap.blackbox_replay.is_empty() {
+        if !ap.alive {
             continue;
         }
         let uptime_preserved = match (ap.uptime_sec, ap.last_uptime_sec) {
@@ -347,6 +440,35 @@ pub fn evaluate_m2_switch(
             (Some(_), None) => true,
             _ => false,
         };
+
+        // Tier B / no-blackbox recovery fallback (SNMP sysUpTime proved AP did not reboot during outage)
+        if ap.blackbox_replay.is_empty() {
+            if ap.tier != "A" && ap.agent_ver == 0 && uptime_preserved {
+                if let Some(off_ts) = ap.offline_since_sec {
+                    if (now_epoch - off_ts) >= 45 {
+                        let br = topo.branch_of(&ap.ip, ap.bridge_port.as_deref());
+                        let bid = topo.ap_to_box.get(&ap.ip).cloned();
+                        let gkey = bid.clone().unwrap_or_else(|| br.clone());
+                        verdicts.push(Verdict {
+                            fault_code: "SW_FROZEN_OR_UPLINK".into(),
+                            module_id: "M2_SWITCH".into(),
+                            severity: "WARNING".into(),
+                            scope: "SWITCH".into(),
+                            target_id: format!("{}:{}", gkey, ap.ip),
+                            confidence: 75,
+                            evidence: json!({"source": "snmp_uptime_fallback", "uptime_preserved": true}),
+                            action: "عاد الأكسس للاتصال دون إعادة تشغيل (ثبت بـ sysUpTime) — افحص السويتش أو سلك الداتا.".into(),
+                            branch: Some(br),
+                            box_id: bid,
+                            dashboard_only: false,
+                            suppressed_by: None,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+
         if !uptime_preserved {
             continue;
         }
@@ -380,7 +502,7 @@ pub fn evaluate_m2_switch(
                         "samples": samples.len(),
                         "uptime_span": [first_up, last_up]
                     }),
-                    action: "Box switch lost power or failed while AP power stayed intact.".into(),
+                    action: "سويتش الصندوق طفى أو تلف شاحنه بينما بقيت كهرباء الأكسسات سليمة — افحص محول السويتش.".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,
@@ -401,7 +523,7 @@ pub fn evaluate_m2_switch(
                         "uptime_span": [first_up, last_up],
                         "iface": samples.first().map(|s| s.iface.clone()).unwrap_or_default()
                     }),
-                    action: "AP did not lose power; inspect RJ45 data cable or switch port for this AP.".into(),
+                    action: "الأكسس لم يطفَ — افحص كابل الداتا (RJ45) أو منفذ السويتش الخاص بهذا الأكسس.".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,
@@ -425,7 +547,7 @@ pub fn evaluate_m2_switch(
                         "samples": samples.len(),
                         "uptime_span": [first_up, last_up]
                     }),
-                    action: "Box switch is healthy; inspect uplink data cable from parent box.".into(),
+                    action: "سويتش الصندوق سليم — افحص كابل الداتا الرئيسي (Uplink) القادم من الصندوق الأعلى.".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,
@@ -447,7 +569,7 @@ pub fn evaluate_m2_switch(
                         "samples": samples.len(),
                         "uptime_span": [first_up, last_up]
                     }),
-                    action: "Switch freeze detected; power-cycle or replace box switch.".into(),
+                    action: "تجمّد السويتش في هذا الصندوق (Switch Freeze) — أعد تشغيل السويتش أو استبدله.".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,
@@ -469,7 +591,7 @@ pub fn evaluate_m2_switch(
                         "samples": samples.len(),
                         "uptime_span": [first_up, last_up]
                     }),
-                    action: "Suspected switch freeze or uplink data cut (no peer configured).".into(),
+                    action: "اشتباه تجمّد سويتش الصندوق أو قطع كابل الـ Uplink القادم إليه.".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,
@@ -482,32 +604,64 @@ pub fn evaluate_m2_switch(
     verdicts
 }
 
-/// M3_FACTORY_RESET v2: 100% silent rogue DHCP + config tamper detection
+/// M3_FACTORY_RESET v2: Rogue DHCP + Neighbor default-identity + Silent bridge_host/ssh_key + Config Tamper
 pub fn evaluate_m3_factory_reset(
+    now_epoch: i64,
     aps: &HashMap<String, ApDiagState>,
     topo: &TopologyTree,
     mt: &MtSnapshot,
 ) -> Vec<Verdict> {
     let mut verdicts = Vec::new();
+    let mut mac_to_ap_ip: HashMap<String, String> = HashMap::new();
+    for ap in aps.values() {
+        if let Some(ref m) = ap.mac {
+            mac_to_ap_ip.insert(m.to_uppercase(), ap.ip.clone());
+        }
+    }
 
-    // 1. MikroTik DHCP Alert table (rogue DHCP server on LAN)
+    // 1. MikroTik DHCP Alert table -> differentiate known AP (AP_FACTORY_RESET_ROGUE_DHCP) vs unknown external router (ROGUE_DHCP_UNKNOWN)
     for alert in &mt.dhcp_alert {
         if let Some(unknown) = alert.get("unknown-server") {
-            if !unknown.is_empty() {
+            let u_up = unknown.trim().to_uppercase();
+            if u_up.is_empty() {
+                continue;
+            }
+            let iface = alert.get("interface").cloned().unwrap_or_default();
+            if let Some(ap_ip) = mac_to_ap_ip.get(&u_up) {
                 verdicts.push(Verdict {
                     fault_code: "AP_FACTORY_RESET_ROGUE_DHCP".into(),
                     module_id: "M3_FACTORY_RESET".into(),
                     severity: "CRITICAL".into(),
                     scope: "AP".into(),
-                    target_id: unknown.clone(),
+                    target_id: ap_ip.clone(),
                     confidence: 100,
                     evidence: json!({
                         "source": "mikrotik_dhcp_alert",
-                        "interface": alert.get("interface").cloned().unwrap_or_default(),
+                        "interface": iface,
+                        "unknown_server": unknown,
+                        "matched_ap_ip": ap_ip
+                    }),
+                    action: format!("تفرمت الأكسس ({}) وبدأ يوزع IP وهمي على الفرع {} — افصل بورته وأعد برمجته فوراً.", ap_ip, iface),
+                    branch: Some(iface),
+                    box_id: topo.ap_to_box.get(ap_ip).cloned(),
+                    dashboard_only: false,
+                    suppressed_by: None,
+                });
+            } else {
+                verdicts.push(Verdict {
+                    fault_code: "ROGUE_DHCP_UNKNOWN".into(),
+                    module_id: "M3_FACTORY_RESET".into(),
+                    severity: "CRITICAL".into(),
+                    scope: "SWITCH".into(),
+                    target_id: unknown.clone(),
+                    confidence: 95,
+                    evidence: json!({
+                        "source": "mikrotik_dhcp_alert",
+                        "interface": iface,
                         "unknown_server": unknown
                     }),
-                    action: "Rogue DHCP server detected on network (likely factory-reset AP); locate and isolate immediately.".into(),
-                    branch: alert.get("interface").cloned(),
+                    action: format!("جهاز خارجي غير مسجل ({}) يوزع IP وهمي على الفرع {} (غالباً راوتر مشترك مشبوك خطأ).", unknown, iface),
+                    branch: if iface.is_empty() { None } else { Some(iface) },
                     box_id: None,
                     dashboard_only: false,
                     suppressed_by: None,
@@ -516,29 +670,132 @@ pub fn evaluate_m3_factory_reset(
         }
     }
 
-    // 2. OpenWrt Tier A direct checks
-    for ap in aps.values() {
-        if !ap.alive || ap.tier != "A" {
-            continue;
+    // 2. Check offline APs for Neighbor factory identity or Silent MAC aging / SSH host-key change
+    let mut bhost_macs: HashSet<String> = HashSet::new();
+    for bh in &mt.bridge_host {
+        if let Some(m) = bh.get("mac-address") {
+            bhost_macs.insert(m.trim().to_uppercase());
         }
+    }
+
+    for ap in aps.values() {
         let br = topo.branch_of(&ap.ip, ap.bridge_port.as_deref());
         let bid = topo.ap_to_box.get(&ap.ip).cloned();
 
+        if !ap.alive {
+            let off_sec = ap.offline_since_sec.map(|t| now_epoch - t).unwrap_or(0);
+            if let Some(ref ap_mac) = ap.mac {
+                let ap_mac_up = ap_mac.to_uppercase();
+                // 2a. Neighbor factory reset detection (Layer 2 LLDP/MNDP)
+                if let Some(nb) = mt.neighbor.iter().find(|n| {
+                    n.get("mac-address").map(|m| m.trim().to_uppercase()) == Some(ap_mac_up.clone())
+                }) {
+                    let nb_ip = nb.get("address").map(|s| s.as_str()).unwrap_or("");
+                    let nb_id = nb.get("identity").map(|s| s.as_str()).unwrap_or("");
+                    let id_low = nb_id.to_lowercase();
+                    if nb_ip == "192.168.1.1"
+                        || nb_ip == "192.168.88.1"
+                        || nb_ip != ap.ip
+                        || id_low.contains("openwrt")
+                        || id_low.contains("x-wrt")
+                    {
+                        verdicts.push(Verdict {
+                            fault_code: "AP_RESET_NEIGHBOR".into(),
+                            module_id: "M3_FACTORY_RESET".into(),
+                            severity: "CRITICAL".into(),
+                            scope: "AP".into(),
+                            target_id: ap.ip.clone(),
+                            confidence: 98,
+                            evidence: json!({
+                                "neighbor_ip": nb_ip,
+                                "neighbor_identity": nb_id,
+                                "mac": ap_mac_up
+                            }),
+                            action: format!("ظهر الأكسس في جيران الشبكة (Neighbor) بإعدادات المصنع ({} / {}) — أعد برمجته.", nb_ip, nb_id),
+                            branch: Some(br.clone()),
+                            box_id: bid.clone(),
+                            dashboard_only: false,
+                            suppressed_by: None,
+                        });
+                        continue;
+                    }
+                }
+
+                // 2b. Silent factory reset (>180s offline while MAC stays alive in bridge_host)
+                if off_sec >= 180 && bhost_macs.contains(&ap_mac_up) {
+                    verdicts.push(Verdict {
+                        fault_code: "AP_RESET_SILENT".into(),
+                        module_id: "M3_FACTORY_RESET".into(),
+                        severity: "WARNING".into(),
+                        scope: "AP".into(),
+                        target_id: ap.ip.clone(),
+                        confidence: 90,
+                        evidence: json!({
+                            "offline_sec": off_sec,
+                            "mac_alive_in_bridge_host": true,
+                            "mac": ap_mac_up
+                        }),
+                        action: "انقطع IP الأكسس منذ >3 دقائق بينما ما زال الـ MAC الخاص به حياً في السويتش — اشتباه قوي بفرمتة صامتة.".into(),
+                        branch: Some(br.clone()),
+                        box_id: bid.clone(),
+                        dashboard_only: false,
+                        suppressed_by: None,
+                    });
+                }
+            }
+            continue;
+        }
+
+        // 3. Online AP direct checks (DHCP active, SSH host-key drift, config hash tamper)
         if ap.dhcp_server_active {
-            verdicts.push(Verdict {
-                fault_code: "AP_FACTORY_RESET_ROGUE_DHCP".into(),
-                module_id: "M3_FACTORY_RESET".into(),
-                severity: "CRITICAL".into(),
-                scope: "AP".into(),
-                target_id: ap.ip.clone(),
-                confidence: 100,
-                evidence: json!({"dhcp_server_active": true}),
-                action: "Active DHCP server detected on AP; disable dnsmasq/DHCP immediately.".into(),
-                branch: Some(br.clone()),
-                box_id: bid.clone(),
-                dashboard_only: false,
-                suppressed_by: None,
-            });
+            if ap.baseline_cfg_hash.is_none() {
+                verdicts.push(Verdict {
+                    fault_code: "AP_DHCP_ENABLED_ON_INSTALL".into(),
+                    module_id: "M3_FACTORY_RESET".into(),
+                    severity: "CRITICAL".into(),
+                    scope: "AP".into(),
+                    target_id: ap.ip.clone(),
+                    confidence: 100,
+                    evidence: json!({"dhcp_server_active": true, "baseline_rejected": true}),
+                    action: "خطأ إعداد: سيرفر DHCP مفعّل على هذا الأكسس — أغلقه قبل اعتماده كمرجع سليم.".into(),
+                    branch: Some(br.clone()),
+                    box_id: bid.clone(),
+                    dashboard_only: false,
+                    suppressed_by: None,
+                });
+            } else {
+                verdicts.push(Verdict {
+                    fault_code: "AP_FACTORY_RESET_ROGUE_DHCP".into(),
+                    module_id: "M3_FACTORY_RESET".into(),
+                    severity: "CRITICAL".into(),
+                    scope: "AP".into(),
+                    target_id: ap.ip.clone(),
+                    confidence: 100,
+                    evidence: json!({"dhcp_server_active": true}),
+                    action: "سيرفر DHCP نشط داخل الأكسس — أوقف dnsmasq DHCP على هذا الأكسس فوراً.".into(),
+                    branch: Some(br.clone()),
+                    box_id: bid.clone(),
+                    dashboard_only: false,
+                    suppressed_by: None,
+                });
+            }
+        } else if let (Some(base_sk), Some(cur_sk)) = (&ap.baseline_ssh_host_key_hash, &ap.ssh_host_key_hash) {
+            if base_sk != cur_sk {
+                verdicts.push(Verdict {
+                    fault_code: "AP_RESET_SILENT".into(),
+                    module_id: "M3_FACTORY_RESET".into(),
+                    severity: "CRITICAL".into(),
+                    scope: "AP".into(),
+                    target_id: ap.ip.clone(),
+                    confidence: 92,
+                    evidence: json!({"ssh_host_key_changed": true}),
+                    action: "تغيّر مفتاح هوية الأكسس (SSH Host Key) مقارنة بالمرجع — الأكسس تفرمت أو استُبدل.".into(),
+                    branch: Some(br.clone()),
+                    box_id: bid.clone(),
+                    dashboard_only: false,
+                    suppressed_by: None,
+                });
+            }
         } else if let (Some(base), Some(cur)) = (&ap.baseline_cfg_hash, &ap.cfg_hash) {
             if base != cur {
                 verdicts.push(Verdict {
@@ -553,7 +810,7 @@ pub fn evaluate_m3_factory_reset(
                         "baseline_cfg_hash": base,
                         "current_cfg_hash": cur
                     }),
-                    action: "AP config changed since baseline; verify changes or click Acknowledge Baseline.".into(),
+                    action: "تغيّرت إعدادات الأكسس عن البصمة المرجعية — راجع الإعدادات أو اضغط «اعتماد المرجع».".into(),
                     branch: Some(br),
                     box_id: bid,
                     dashboard_only: false,

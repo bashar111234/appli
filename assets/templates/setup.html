@@ -481,6 +481,7 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
       <!-- 3D: Auto-Discovered WANs, Estiraha VLANs, Admin Bypassed -->
       <div id="mtDiscoveryBox" class="sub-box" style="display:none">
         <h3>رابعاً: فصل وتصنيف الخطوط والفيلانات المكتشفة تلقائياً</h3>
+        <div id="mtProtoSummaryBox" style="display:none; margin-bottom:10px; padding:10px 12px; border-radius:9px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); font-size:.84rem"></div>
 
         <div class="sub-box" style="margin-bottom:12px;border-right:3px solid var(--brand)">
           <label class="fld" style="color:var(--brand-fg)">1) خطوط الإنترنت — راوتر الدمج (WAN / PPPoE فقط):</label>
@@ -1105,6 +1106,17 @@ async function verifyAndLocateMikrotik(role, overrideIp){
     const existingVlans = new Set(DISCOVERED_VLANS.map(x => x.name));
     (j.vlans || []).forEach(v => { if(!existingVlans.has(v.name)){ DISCOVERED_VLANS.push(v); existingVlans.add(v.name); } });
     if(Array.isArray(j.bypassed)){ DISCOVERED_BYPASS = j.bypassed; }
+    if(j.topology_profile){
+      const p = j.topology_profile;
+      const box = document.getElementById('mtProtoSummaryBox');
+      if(box){
+        const svcMap = { hotspot: 'Hotspot', pppoe: 'PPPoE', dhcp: 'DHCP مباشر', mixed: 'مختلط (Hotspot + PPPoE)', unknown: 'قيد الاكتشاف' };
+        const isoMap = { vlan_filtering: 'عزل VLAN', bridge_horizon: 'عزل Horizon', switch_chip: 'سويتش شبكي', bridge_filter: 'Bridge Filter', pppoe: 'عزل PPPoE', flat_unisolated: 'شبكة مسطحة بدون عزل' };
+        const portsStr = (p.ports || []).slice(0, 6).map(x => x.port_name).join('، ') || 'تلقائي';
+        box.style.display = 'block';
+        box.innerHTML = `<strong>✓ تم تحليل هيكل المايكروتيك تلقائياً:</strong> نوع الشبكة <b>${esc(svcMap[p.service_mode] || p.service_mode)}</b> • العزل: <b>${esc(isoMap[p.isolation_mode] || p.isolation_mode)}</b> • المنافذ المكتشفة: <span class="mono">${esc(portsStr)}</span>`;
+      }
+    }
   }
 
   document.getElementById('mtDiscoveryBox').style.display = 'block';

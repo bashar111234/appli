@@ -41,23 +41,45 @@ detect_uplink_iface() {
         cached=$(cat "$UPLINK_CACHE" 2>/dev/null)
         [ -n "$cached" ] && [ -d "/sys/class/net/$cached" ] && { echo "$cached"; return 0; }
     fi
-    best_if=""; best_pkts=-1; fallback_if=""
-    for d in /sys/class/net/*; do
-        [ -d "$d" ] || continue
-        n=$(basename "$d")
-        case "$n" in
-            lo|br-*|wlan*|phy*|ath*|ra*|rai*|sit*|gre*|tun*|wg*|teql*|bonding_masters|erspan*|ip6*|X_*|BR-*|clg|vlan) continue ;;
-        esac
-        if [ "$n" = "eth0" ]; then fallback_if="eth0"; continue; fi
-        car=$(cat "$d/carrier" 2>/dev/null || echo 0)
-        pkts=$(cat "$d/statistics/rx_packets" 2>/dev/null || echo 0)
-        if [ "$car" = "1" ]; then
-            if [ "$pkts" -gt "$best_pkts" ] 2>/dev/null; then best_pkts="$pkts"; best_if="$n"; fi
-        elif [ -z "$fallback_if" ]; then fallback_if="$n"; fi
-    done
-    if [ -n "$best_if" ]; then echo "$best_if" > "$UPLINK_CACHE"; echo "$best_if"
-    elif [ -n "$fallback_if" ]; then echo "$fallback_if"
-    else echo "eth0"; fi
+    DEF_IF=$(awk 'NR>1 && $2=="00000000" && $1!="lo"{print $1; exit}' /proc/net/route 2>/dev/null)
+    best_if=""
+    if [ -n "$DEF_IF" ] && [ -d "/sys/class/net/$DEF_IF/brif" ]; then
+        best_pkts=-1
+        for p in /sys/class/net/"$DEF_IF"/brif/*; do
+            [ -e "$p" ] || continue
+            pn=$(basename "$p")
+            case "$pn" in lo|br-*|wlan*|phy*|ath*|ra*|sit*|gre*|tun*|wg*|vlan) continue ;; esac
+            car=$(cat "/sys/class/net/$pn/carrier" 2>/dev/null || echo 0)
+            pkts=$(cat "/sys/class/net/$pn/statistics/rx_packets" 2>/dev/null || echo 0)
+            if [ "$car" = "1" ] && [ "$pkts" -gt "$best_pkts" ] 2>/dev/null; then best_pkts="$pkts"; best_if="$pn"; fi
+        done
+    fi
+    [ -z "$best_if" ] && [ -n "$DEF_IF" ] && best_if="$DEF_IF"
+    if [ -n "$best_if" ] && [ -d "/sys/class/net/$best_if" ]; then
+        low=$(ls "/sys/class/net/$best_if" 2>/dev/null | awk '/^lower_/{sub(/^lower_/,""); print; exit}')
+        [ -n "$low" ] && [ -d "/sys/class/net/$low" ] && best_if="$low"
+        base_if=${best_if%%.*}
+        [ -d "/sys/class/net/$base_if" ] && best_if="$base_if"
+    fi
+    if [ -z "$best_if" ] || [ ! -d "/sys/class/net/$best_if" ]; then
+        best_pkts=-1; fallback_if=""
+        for d in /sys/class/net/*; do
+            [ -d "$d" ] || continue
+            n=$(basename "$d")
+            case "$n" in
+                lo|br-*|wlan*|phy*|ath*|ra*|rai*|sit*|gre*|tun*|wg*|teql*|bonding_masters|erspan*|ip6*|X_*|BR-*|clg|vlan|*.*) continue ;;
+            esac
+            if [ "$n" = "eth0" ]; then fallback_if="eth0"; continue; fi
+            car=$(cat "$d/carrier" 2>/dev/null || echo 0)
+            pkts=$(cat "$d/statistics/rx_packets" 2>/dev/null || echo 0)
+            if [ "$car" = "1" ]; then
+                if [ "$pkts" -gt "$best_pkts" ] 2>/dev/null; then best_pkts="$pkts"; best_if="$n"; fi
+            elif [ -z "$fallback_if" ]; then fallback_if="$n"; fi
+        done
+        [ -z "$best_if" ] && best_if="${fallback_if:-eth0}"
+    fi
+    echo "$best_if" > "$UPLINK_CACHE"
+    echo "$best_if"
 }
 append_blackbox() {
     touch "$OUTAGE_FLAG"
@@ -153,9 +175,9 @@ impl DiagnosticEngine {
             self.prev_mt_uptime,
         );
         let v2 = evaluate_m2_switch(now_epoch, &self.aps, topo, mt);
-        let v3 = evaluate_m3_factory_reset(&self.aps, topo, mt);
-        let v4 = evaluate_m4_dhcp(&self.aps, topo, mt);
-        let v5 = self.m5.evaluate(&self.aps, topo, mt);
+        let v3 = evaluate_m3_factory_reset(now_epoch, &self.aps, topo, mt);
+        let v4 = evaluate_m4_dhcp(&mut self.aps, topo, mt);
+        let v5 = self.m5.evaluate(now_epoch, &mut self.aps, topo, mt);
         let v6 = self.m6.evaluate(now_epoch, mt, &self.aps);
         let v7 = evaluate_m7_rf(&mut self.aps, topo);
 
@@ -320,5 +342,60 @@ mod tests {
         assert!(after.boxes.is_empty());
         assert!(after.ap_to_box.is_empty());
         assert!(after.whitelist_macs.is_empty());
+    }
+
+    #[test]
+    fn test_m1_site_outage_and_m4_dhcp_two_cycles_and_m6_2of3() {
+        let mut boxes = vec![
+            BoxNode { id: "b1".into(), name: "B1".into(), location_note: "".into(), line_name: "L1".into(), bridge_port: "ether2".into(), parent_box_id: None, maintenance_until: 0 },
+            BoxNode { id: "b2".into(), name: "B2".into(), location_note: "".into(), line_name: "L2".into(), bridge_port: "ether3".into(), parent_box_id: None, maintenance_until: 0 },
+        ];
+        let mut ap_to_box = HashMap::new();
+        ap_to_box.insert("192.0.2.1".into(), "b1".into());
+        ap_to_box.insert("192.0.2.2".into(), "b1".into());
+        ap_to_box.insert("192.0.2.3".into(), "b2".into());
+        let tree = TopologyTree::build(TopologyInput { boxes: boxes.drain(..).collect(), ap_to_box, whitelist_macs: HashSet::new() });
+
+        let mut eng = DiagnosticEngine::new(0);
+        for (ip, port) in [("192.0.2.1", "ether2"), ("192.0.2.2", "ether2"), ("192.0.2.3", "ether3")] {
+            eng.aps.insert(ip.into(), ApDiagState {
+                ip: ip.into(), tier: "A".into(), alive: true,
+                uptime_sec: Some(20.0), last_uptime_sec: Some(500.0),
+                bridge_port: Some(port.into()),
+                ..Default::default()
+            });
+        }
+        let mt = MtSnapshot { ok: true, local_carrier: 1, ..Default::default() };
+        let (act, _, _) = eng.run_normal_cycle(300, &tree, &mt);
+        assert!(act.iter().any(|v| v.fault_code == "PWR_SITE_OUTAGE"));
+
+        // Reset uptimes cleanly and test M4 2-cycle ghost + M6 2-of-3 broadcast storm
+        let mut eng2 = DiagnosticEngine::new(0);
+        let ap = ApDiagState {
+            ip: "192.0.2.10".into(), tier: "A".into(), alive: true,
+            uptime_sec: Some(600.0), last_uptime_sec: Some(540.0),
+            wifi_clients: vec![
+                WifiClientSample { mac: "AA:11:22:33:44:01".into(), connected_sec: 40, rx_bytes: 500, tx_bytes: 200, ..Default::default() },
+                WifiClientSample { mac: "AA:11:22:33:44:02".into(), connected_sec: 45, rx_bytes: 100, tx_bytes: 0, ..Default::default() },
+                WifiClientSample { mac: "AA:11:22:33:44:03".into(), connected_sec: 50, rx_bytes: 0, tx_bytes: 0, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        eng2.aps.insert("192.0.2.10".into(), ap.clone());
+        let mut mt2 = MtSnapshot { ok: true, local_carrier: 1, cpu_load: Some(90), ..Default::default() };
+        mt2.rx_broadcast_by_iface.insert("ether5".into(), 1000);
+        let (a1, _, _) = eng2.run_normal_cycle(300, &tree, &mt2);
+        assert!(!a1.iter().any(|v| v.fault_code == "AP_DHCP_GHOST_CLIENTS"));
+
+        // Update uptime in place so consecutive_ghost_hits (1 -> 2) is preserved
+        if let Some(ap_ref) = eng2.aps.get_mut("192.0.2.10") {
+            ap_ref.last_uptime_sec = Some(600.0);
+            ap_ref.uptime_sec = Some(660.0);
+        }
+        mt2.rx_broadcast_by_iface.insert("ether5".into(), 46000); // 45000 / 60s = 750 pps (>500 & 5x baseline) + cpu>85%
+        let (a2, s2, _) = eng2.run_normal_cycle(360, &tree, &mt2);
+        assert!(a2.iter().any(|v| v.fault_code == "LOOP_BROADCAST_STORM"));
+        // Level-0 broadcast storm suppresses Level-2 AP_DHCP_GHOST_CLIENTS into `suppressed`
+        assert!(a2.iter().chain(s2.iter()).any(|v| v.fault_code == "AP_DHCP_GHOST_CLIENTS"));
     }
 }

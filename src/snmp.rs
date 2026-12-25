@@ -471,15 +471,14 @@ fn parse_band(v: Option<&String>) -> (Option<i64>, Option<i64>, Option<i64>, Opt
     (gi(0), gi(1), gi(2), gi(3), gi(4))
 }
 
-pub async fn poll_alqanas_agent(
+pub async fn poll_alqanas_agent_cmd(
     ip: &str,
-    community: &str,
+    cmd: &str,
     timeout_ms: u64,
 ) -> Option<serde_json::Value> {
     let target: SocketAddr = format!("{}:{}", ip, AGENT_UDP_PORT).parse().ok()?;
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
-    let req = format!("ALQ1:{}", community);
-    sock.send_to(req.as_bytes(), target).await.ok()?;
+    sock.send_to(cmd.as_bytes(), target).await.ok()?;
     let mut buf = [0u8; 2048];
     let n = tokio::time::timeout(
         Duration::from_millis(timeout_ms),
@@ -491,12 +490,77 @@ pub async fn poll_alqanas_agent(
     if n == 0 {
         return None;
     }
-    let val: serde_json::Value = serde_json::from_slice(&buf[..n]).ok()?;
-    if val.get("v").and_then(|v| v.as_i64()) == Some(1) {
+    serde_json::from_slice(&buf[..n]).ok()
+}
+
+pub async fn poll_alqanas_agent(
+    ip: &str,
+    community: &str,
+    timeout_ms: u64,
+) -> Option<serde_json::Value> {
+    let req = format!("ALQ1:{}", community);
+    let val = poll_alqanas_agent_cmd(ip, &req, timeout_ms).await?;
+    let v = val.get("v").and_then(|x| x.as_i64()).unwrap_or(0);
+    if v == 1 || v == 2 {
         Some(val)
     } else {
         None
     }
+}
+
+pub async fn poll_alqanas_agent_clients(
+    ip: &str,
+    community: &str,
+    total_chunks: usize,
+) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let cap = total_chunks.min(16);
+    for idx in 0..cap {
+        let cmd = format!("ALQ2_CLI:{}:{}", community, idx);
+        if let Some(v) = poll_alqanas_agent_cmd(ip, &cmd, 550).await {
+            if let Some(arr) = v.get("c").and_then(|x| x.as_array()) {
+                out.extend(arr.iter().cloned());
+            }
+        }
+        if idx + 1 < cap {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    out
+}
+
+pub async fn poll_alqanas_agent_blackbox(
+    ip: &str,
+    community: &str,
+) -> (String, Vec<serde_json::Value>) {
+    let mut iface = "eth0".to_string();
+    let mut out = Vec::new();
+    for idx in 0..8 {
+        let cmd = format!("ALQ2_BB:{}:{}", community, idx);
+        let Some(v) = poll_alqanas_agent_cmd(ip, &cmd, 650).await else {
+            break;
+        };
+        if idx == 0 {
+            if let Some(ifn) = v.get("if").and_then(|x| x.as_str()) {
+                if !ifn.is_empty() {
+                    iface = ifn.to_string();
+                }
+            }
+        }
+        let tot = v.get("tot").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        if let Some(arr) = v.get("b").and_then(|x| x.as_array()) {
+            out.extend(arr.iter().cloned());
+        }
+        if idx + 1 >= tot || tot == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if !out.is_empty() {
+        let ack = format!("ALQ2_BB_ACK:{}", community);
+        let _ = poll_alqanas_agent_cmd(ip, &ack, 450).await;
+    }
+    (iface, out)
 }
 
 pub async fn poll_single_ap(
@@ -526,6 +590,7 @@ pub async fn poll_single_ap(
     let mut raw_stats = String::new();
     let mut w2 = (None, None, None, None, None);
     let mut w5 = (None, None, None, None, None);
+    let mut diag_agent = serde_json::Map::new();
     let mut alerts: Vec<String> = Vec::new();
 
     // 1. Try ultra-lightweight alqanas-agent (UDP Pull on port 16161) first
@@ -533,7 +598,9 @@ pub async fn poll_single_ap(
     if let Some(ref ag) = agent_res {
         online = true;
         snmp_ok = 1;
-        raw_stats = "alqanas_agent_v1".to_string();
+        let aver = ag.get("v").and_then(|v| v.as_i64()).unwrap_or(1);
+        raw_stats = format!("alqanas_agent_v{}", aver);
+        diag_agent.insert("agent_ver".into(), serde_json::json!(aver));
         if let Some(h) = ag.get("host").and_then(|v| v.as_str()) {
             if !h.is_empty() {
                 hostname = h.to_string();
@@ -566,6 +633,14 @@ pub async fn poll_single_ap(
         };
         w2 = parse_band_arr("w2");
         w5 = parse_band_arr("w5");
+        for dk in [
+            "eth_car", "rx_drop", "bcast_pps", "cfg_h", "dhcp_act",
+            "br_ok", "stp_ev", "dfs", "w_err", "sched_reb", "bb_cnt", "cli_chunks", "w2", "w5",
+        ] {
+            if let Some(v) = ag.get(dk) {
+                diag_agent.insert(dk.to_string(), v.clone());
+            }
+        }
     }
 
     // 2. Fallback to SNMPv2c if alqanas-agent is not installed on this AP
@@ -681,6 +756,21 @@ pub async fn poll_single_ap(
                 tx_b = parsed.get("tx_b").and_then(|s| s.parse::<i64>().ok());
                 w2 = parse_band(parsed.get("w2"));
                 w5 = parse_band(parsed.get("w5"));
+                if let Some(dg) = parsed.get("dg") {
+                    // dg=car,dhcp,br,cfg8,werr,stp,dfs,sched,bb
+                    let ps: Vec<&str> = dg.split(',').collect();
+                    let p_i = |i: usize| -> Option<i64> { ps.get(i).and_then(|s| s.trim().parse::<i64>().ok()) };
+                    if let Some(v) = p_i(0) { diag_agent.insert("eth_car".into(), serde_json::json!(v)); }
+                    if let Some(v) = p_i(1) { diag_agent.insert("dhcp_act".into(), serde_json::json!(v)); }
+                    if let Some(v) = p_i(2) { diag_agent.insert("br_ok".into(), serde_json::json!(v)); }
+                    if let Some(v) = ps.get(3).filter(|s| !s.is_empty()) { diag_agent.insert("cfg_h".into(), serde_json::json!(*v)); }
+                    if let Some(v) = p_i(4) { diag_agent.insert("w_err".into(), serde_json::json!(v)); }
+                    if let Some(v) = p_i(5) { diag_agent.insert("stp_ev".into(), serde_json::json!(v)); }
+                    if let Some(v) = p_i(6) { diag_agent.insert("dfs".into(), serde_json::json!(v)); }
+                    if let Some(v) = p_i(7) { diag_agent.insert("sched_reb".into(), serde_json::json!(v)); }
+                    if let Some(v) = p_i(8) { diag_agent.insert("bb_cnt".into(), serde_json::json!(v)); }
+                    diag_agent.insert("agent_ver".into(), serde_json::json!(0));
+                }
             }
         }
     }
@@ -820,6 +910,7 @@ pub async fn poll_single_ap(
         "tx_bytes_total": tx_b,
         "w2_ch": w2.0, "w2_tx": w2.1, "w2_noise": w2.2, "w2_busy": w2.3.filter(|&v| (0..=100).contains(&v)), "w2_clients": w2.4,
         "w5_ch": w5.0, "w5_tx": w5.1, "w5_noise": w5.2, "w5_busy": w5.3.filter(|&v| (0..=100).contains(&v)), "w5_clients": w5.4,
+        "diag_agent": serde_json::Value::Object(diag_agent),
         "raw_stats": raw_stats,
         "alerts": alerts,
         "severity": severity,
