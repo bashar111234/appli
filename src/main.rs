@@ -5125,22 +5125,27 @@ async fn api_diag_topology(State(state): State<Arc<AppState>>, headers: HeaderMa
         let w = diagnostics::storage::list_whitelist(c).unwrap_or_default();
         let bs = diagnostics::storage::load_ap_baselines(c);
         let mut dlist = Vec::new();
-        if let Ok(mut st) = c.prepare("SELECT d.ip, COALESCE(NULLIF(d.custom_name,''), d.hostname, ''), COALESCE(d.model,''), COALESCE(d.mac,''), COALESCE(s.online,0), COALESCE(s.last_sample_json,'{}') FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE d.status != 'empty' ORDER BY d.ip") {
-            if let Ok(rows) = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let j: Value = serde_json::from_str(&row.5).unwrap_or(Value::Null);
-                    let aver = j.get("diag_agent").and_then(|d| d.get("agent_ver")).and_then(|v| v.as_i64()).unwrap_or(0);
-                    dlist.push((row.0, row.1, row.2, row.3, row.4, aver));
-                }
+        let mut st = match c.prepare("SELECT d.ip, COALESCE(NULLIF(d.custom_name,''), d.hostname, ''), COALESCE(d.model,''), COALESCE(s.online,0), COALESCE(s.last_sample_json,'{}') FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE COALESCE(d.status,'') != 'empty' ORDER BY d.ip") {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[api_diag_topology] SQL error: {}", e);
+                return (t, w, dlist, bs);
+            }
+        };
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        }) {
+            for row in rows.flatten() {
+                let j: Value = serde_json::from_str(&row.4).unwrap_or(Value::Null);
+                let aver = j.get("diag_agent").and_then(|d| d.get("agent_ver")).and_then(|v| v.as_i64()).unwrap_or(0);
+                let mac = j.get("mac").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                dlist.push((row.0, row.1, row.2, mac, row.3, aver));
             }
         }
         (t, w, dlist, bs)
@@ -5836,6 +5841,9 @@ async fn api_diag_deploy_agent(
     }
     let deployed = results.iter().filter(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count();
     let failed = results.len().saturating_sub(deployed);
+    if deployed > 0 {
+        state.poll_notify.notify_one();
+    }
 
     Json(json!({
         "ok": true,

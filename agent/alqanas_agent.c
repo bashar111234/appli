@@ -254,6 +254,10 @@ static int is_virtual_non_uplink(const char *n) {
     if (strncmp(n, "sit", 3) == 0 || strncmp(n, "gre", 3) == 0 || strncmp(n, "tun", 3) == 0 ||
         strncmp(n, "wg", 2) == 0 || strncmp(n, "teql", 4) == 0 || strncmp(n, "ip6", 3) == 0 ||
         strncmp(n, "erspan", 6) == 0 || strcmp(n, "bonding_masters") == 0 || strcmp(n, "vlan") == 0) return 1;
+    char brif[128];
+    struct stat st;
+    snprintf(brif, sizeof(brif), "/sys/class/net/%.31s/brif", n);
+    if (stat(brif, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
     return 0;
 }
 
@@ -391,6 +395,8 @@ static void find_active_bridge(const char *def_if, char *br_out, size_t br_sz, i
     *br_ok = 0;
     *stp_ev = 0;
     int any_wifi_iface = 0;
+    int wifi_in_any_up_bridge = 0;
+    int any_bridge_up = 0;
 
     DIR *d = opendir("/sys/class/net");
     if (!d) return;
@@ -404,24 +410,40 @@ static void find_active_bridge(const char *def_if, char *br_out, size_t br_sz, i
     int best_score = -1;
     while ((ent = readdir(d)) != NULL) {
         const char *n = ent->d_name;
-        if (strncmp(n, "br-", 3) != 0 && strcmp(n, "br0") != 0) continue;
-        int score = 1;
-        if (def_if && strcmp(n, def_if) == 0) score += 10;
+        if (n[0] == '.') continue;
         char brif_dir[320];
         snprintf(brif_dir, sizeof(brif_dir), "/sys/class/net/%.31s/brif", n);
         DIR *bd = opendir(brif_dir);
+        if (!bd) continue;
+
         int has_wifi = 0, has_wire = 0;
-        if (bd) {
-            struct dirent *be;
-            while ((be = readdir(bd)) != NULL) {
-                if (be->d_name[0] == '.') continue;
-                if (is_wifi_name(be->d_name)) has_wifi = 1;
-                else has_wire = 1;
-            }
-            closedir(bd);
+        struct dirent *be;
+        while ((be = readdir(bd)) != NULL) {
+            if (be->d_name[0] == '.') continue;
+            if (is_wifi_name(be->d_name)) has_wifi = 1;
+            else has_wire = 1;
         }
+        closedir(bd);
+
+        char p[320], op[32];
+        snprintf(p, sizeof(p), "/sys/class/net/%.31s/operstate", n);
+        int op_up = read_first_line(p, op, sizeof(op)) && (strcmp(op, "up") == 0 || strcmp(op, "unknown") == 0);
+        if (op_up) {
+            any_bridge_up = 1;
+            if (has_wifi && has_wire) wifi_in_any_up_bridge = 1;
+        }
+
+        snprintf(p, sizeof(p), "/sys/class/net/%.31s/bridge/topology_change", n);
+        long long tc1 = read_ll_file(p, 0);
+        snprintf(p, sizeof(p), "/sys/class/net/%.31s/bridge/topology_change_detected", n);
+        long long tc2 = read_ll_file(p, 0);
+        if (tc1 > 0 || tc2 > 0) *stp_ev = 1;
+
+        int score = 1;
+        if (def_if && strcmp(n, def_if) == 0) score += 10;
         if (has_wifi && has_wire) score += 20;
         else if (has_wifi) score += 5;
+        if (op_up) score += 3;
         if (score > best_score) {
             best_score = score;
             snprintf(best_br, sizeof(best_br), "%.31s", n);
@@ -431,27 +453,7 @@ static void find_active_bridge(const char *def_if, char *br_out, size_t br_sz, i
 
     if (best_br[0]) {
         snprintf(br_out, br_sz, "%s", best_br);
-        char p[128], op[32];
-        snprintf(p, sizeof(p), "/sys/class/net/%s/operstate", best_br);
-        int op_up = read_first_line(p, op, sizeof(op)) && (strcmp(op, "up") == 0 || strcmp(op, "unknown") == 0);
-        int wifi_in_br = 0;
-        char brif_dir[128];
-        snprintf(brif_dir, sizeof(brif_dir), "/sys/class/net/%s/brif", best_br);
-        DIR *bd = opendir(brif_dir);
-        if (bd) {
-            struct dirent *be;
-            while ((be = readdir(bd)) != NULL) {
-                if (is_wifi_name(be->d_name)) { wifi_in_br = 1; break; }
-            }
-            closedir(bd);
-        }
-        *br_ok = (op_up && (!any_wifi_iface || wifi_in_br)) ? 1 : 0;
-
-        snprintf(p, sizeof(p), "/sys/class/net/%s/bridge/topology_change", best_br);
-        long long tc1 = read_ll_file(p, 0);
-        snprintf(p, sizeof(p), "/sys/class/net/%s/bridge/topology_change_detected", best_br);
-        long long tc2 = read_ll_file(p, 0);
-        if (tc1 > 0 || tc2 > 0) *stp_ev = 1;
+        *br_ok = (!any_wifi_iface) ? (any_bridge_up ? 1 : 0) : (wifi_in_any_up_bridge ? 1 : 0);
     } else if (!any_wifi_iface) {
         *br_ok = 1;
     }

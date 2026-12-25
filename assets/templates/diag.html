@@ -798,12 +798,20 @@ async function deployAgentAll() {
     const d = await r.json();
     if (box) {
       if (d.ok) {
-        box.textContent = `تم تحديث ${d.deployed} من أصل ${d.total} أكسس ✓${d.failed ? ' (فشل: ' + d.failed + ')' : ''}`;
+        const failedList = (d.results || []).filter(x => !x.ok);
+        const failHtml = failedList.length
+          ? '<div style="margin-top:6px; font-size:12px; opacity:.9;">' +
+            failedList.slice(0, 12).map(x => `• <span style="direction:ltr;display:inline-block;">${escapeHtml(x.ip)}</span>: ${escapeHtml(x.error || 'فشل التثبيت')}`).join('<br>') +
+            (failedList.length > 12 ? `<br>... و ${failedList.length - 12} أجهزة أخرى` : '') +
+            '</div>'
+          : '';
+        box.innerHTML = `تم تحديث <b>${d.deployed}</b> من أصل <b>${d.total}</b> أكسس ✓${d.failed ? ' (فشل: ' + d.failed + ')' : ''}${failHtml}`;
       } else {
         box.textContent = d.error || 'تعذّر التحديث — تأكد من وجود أكسسات متصلة بـ SSH.';
       }
     }
     await refreshAll();
+    if (d.ok && d.deployed > 0) setTimeout(refreshAll, 6000);
   } catch (e) {
     if (box) box.textContent = 'حدث خطأ أثناء الاتصال بالخادم.';
   } finally {

@@ -831,7 +831,7 @@ fn load_agent_by_arch(cfg: &AppConfig, arch_key: &str) -> Option<(String, Vec<u8
 
 pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(String, Vec<u8>)> {
     let t = target.to_lowercase();
-    let arch_key = if t.contains("ipq") || t.contains("arm") {
+    let arch_key = if t.contains("ipq") || t.contains("arm") || t.contains("kt9200") {
         "armv7"
     } else if t.contains("mt7620") || t.contains("mt7621") || t.contains("mipsel") {
         "mipsel"
@@ -843,6 +843,48 @@ pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(St
         return None;
     };
     load_agent_by_arch(cfg, arch_key)
+}
+
+const SH_DECODE_B64_FN: &str = r#"decode_b64_to_file() {
+  if command -v base64 >/dev/null 2>&1; then
+    base64 -d "$1" > "$2" && return 0
+  fi
+  cat << 'EOF_AWK' > /tmp/alqanas_b64.awk
+BEGIN{b="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";for(i=1;i<=64;i++)m[substr(b,i,1)]=i-1;m["="]=-1}
+{gsub(/[^A-Za-z0-9+\/=]/,"");for(i=1;i<=length($0);i+=4){c1=m[substr($0,i,1)];c2=m[substr($0,i+1,1)];c3=m[substr($0,i+2,1)];c4=m[substr($0,i+3,1)];if(c1<0||c2<0)continue;n=c1*262144+c2*4096+(c3>=0?c3:0)*64+(c4>=0?c4:0);printf "%c",int(n/65536)%256;if(c3>=0)printf "%c",int(n/256)%256;if(c4>=0)printf "%c",n%256}}
+EOF_AWK
+  awk -f /tmp/alqanas_b64.awk "$1" > "$2"
+  local rc=$?
+  rm -f /tmp/alqanas_b64.awk
+  return $rc
+}"#;
+
+async fn upload_b64_chunked(
+    conn: &SshConn,
+    remote_path: &str,
+    raw_bytes: &[u8],
+    stop_flag: Option<&AtomicBool>,
+    abort_msg: &str,
+) -> Result<(), String> {
+    let b64 = B64_STD.encode(raw_bytes);
+    let _ = conn.exec_script(&format!("rm -f {}", remote_path), 10).await;
+    // Split into <=6000-byte lines (multiple of 4) inside 18000-byte exec chunks so BusyBox awk never hits LINE_MAX.
+    for chunk in b64.as_bytes().chunks(18000) {
+        if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
+            return Err(abort_msg.into());
+        }
+        let mut lines = String::with_capacity(chunk.len() + 8);
+        for line in chunk.chunks(6000) {
+            lines.push_str(std::str::from_utf8(line).unwrap_or(""));
+            lines.push('\n');
+        }
+        let cmd = format!("cat << 'EOF_B64' >> {}\n{}EOF_B64", remote_path, lines);
+        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
+        if code != 0 {
+            return Err(format!("فشل كتابة الدفعة ({}): {}", remote_path, serr));
+        }
+    }
+    Ok(())
 }
 
 async fn upload_and_start_agent_on_conn(
@@ -873,32 +915,46 @@ async fn upload_and_start_agent_on_conn(
         agent_bytes.len() / 1024,
         if ram_mode { "الرام /tmp" } else { "الفلاش" }
     ));
-    let b64 = B64_STD.encode(agent_bytes);
-    let _ = conn.exec_script("rm -f /tmp/alqanas_agent.b64", 10).await;
-    for chunk in b64.as_bytes().chunks(24000) {
-        if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
-            return Err("تم الإيقاف أثناء رفع alqanas-agent".into());
-        }
-        let chunk_s = std::str::from_utf8(chunk).unwrap_or("");
-        let cmd = format!("printf '%s' '{}' >> /tmp/alqanas_agent.b64", chunk_s);
-        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
-        if code != 0 {
-            return Err(format!("فشل كتابة دفعة alqanas-agent: {}", serr));
-        }
-    }
+    upload_b64_chunked(
+        conn,
+        "/tmp/alqanas_agent.b64",
+        agent_bytes,
+        stop_flag,
+        "تم الإيقاف أثناء رفع alqanas-agent",
+    ).await?;
 
+    let expected_len = agent_bytes.len();
     let safe_key = community.replace('\'', "");
     let safe_gw = gw_ip.trim().replace('"', "");
     let safe_peer = peer_ip.unwrap_or("").trim().replace('"', "");
     let apply_cmd = format!(
-        r#"/etc/init.d/alqanas-diag-agent stop 2>/dev/null || true
+        r#"{decode_fn}
+/etc/init.d/alqanas-diag-agent stop 2>/dev/null || true
 /etc/init.d/alqanas-diag-agent disable 2>/dev/null || true
 killall alqanas-agent alqanas_diag_agent.sh 2>/dev/null || true
-base64 -d /tmp/alqanas_agent.b64 > {bin} && \
-rm -f /tmp/alqanas_agent.b64 && \
-chmod +x {bin} && \
-printf '%s\n' '{key}' > /etc/alqanas_agent.key && \
-chmod 600 /etc/alqanas_agent.key && \
+rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err {bin}
+decode_b64_to_file /tmp/alqanas_agent.b64 {bin}
+DEC_RC=$?
+rm -f /tmp/alqanas_agent.b64
+SZ=$(wc -c < {bin} 2>/dev/null || echo 0)
+if [ "$DEC_RC" -ne 0 ] || [ "$SZ" != "{expected_len}" ]; then
+  rm -f {bin}
+  echo "ERR_DECODE:rc=$DEC_RC:size=$SZ:expected={expected_len}"
+  exit 1
+fi
+chmod +x {bin}
+{bin} --once > /tmp/alqanas_ag_chk.json 2> /tmp/alqanas_ag_err
+CHK_RC=$?
+if [ "$CHK_RC" -ne 0 ] || ! grep -q '"v":2' /tmp/alqanas_ag_chk.json 2>/dev/null; then
+  ERR_MSG="$(head -c 140 /tmp/alqanas_ag_err 2>/dev/null)"
+  ARCH_STR="$(uname -m 2>/dev/null)"
+  rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err {bin}
+  echo "ERR_EXEC:rc=$CHK_RC:arch=$ARCH_STR:$ERR_MSG"
+  exit 1
+fi
+HEAD_JSON="$(head -c 160 /tmp/alqanas_ag_chk.json 2>/dev/null)"
+rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err
+printf '%s\n' '{key}' > /etc/alqanas_agent.key && chmod 600 /etc/alqanas_agent.key
 cat << 'EOF_DCONF' > /etc/alqanas_diag_agent.conf
 GW_IP="{gw}"
 PEER_IP="{peer}"
@@ -917,21 +973,30 @@ start_service() {{
     procd_close_instance
 }}
 EOF_INIT
-chmod +x /etc/init.d/alqanas-agent && \
-/etc/init.d/alqanas-agent enable 2>/dev/null || true && \
-/etc/init.d/alqanas-agent restart 2>/dev/null || true && \
-{bin} --once | head -c 160 && echo "" && echo AGENT_DEPLOY_OK"#,
+chmod +x /etc/init.d/alqanas-agent
+/etc/init.d/alqanas-agent enable 2>/dev/null || true
+/etc/init.d/alqanas-agent restart 2>/dev/null || true
+sleep 1
+if ! grep -ql 'alqanas-agent' /proc/[0-9]*/cmdline 2>/dev/null && ! pidof alqanas-agent >/dev/null 2>&1; then
+  {bin} >/dev/null 2>&1 </dev/null &
+  sleep 1
+fi
+echo "$HEAD_JSON"
+echo AGENT_DEPLOY_OK"#,
+        decode_fn = SH_DECODE_B64_FN,
         bin = bin_dest,
+        expected_len = expected_len,
         key = safe_key,
         gw = safe_gw,
         peer = safe_peer,
     );
-    let (_, out, err) = conn.exec_script(&apply_cmd, 30).await?;
+    let (_, out, err) = conn.exec_script(&apply_cmd, 35).await?;
     if out.contains("AGENT_DEPLOY_OK") {
         log(&format!("  [{}] تم تثبيت وتشغيل alqanas-agent بنجاح ✓", ip));
         Ok(ram_mode)
     } else {
-        Err(format!("فشل تفعيل alqanas-agent: {} {}", out, err))
+        let brief = out.lines().chain(err.lines()).filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" | ");
+        Err(format!("فشل تفعيل alqanas-agent: {}", brief))
     }
 }
 
@@ -952,8 +1017,8 @@ async fn deploy_alqanas_agent_over_ssh(
 }
 
 /// Unified smart agent deployment for diagnostics & tight-flash APs:
-/// detects architecture dynamically over SSH (`uname -m` + endianness) when target_hint is unknown,
-/// writes gateway/peer config, deploys binary to flash or `/tmp` RAM when flash is tight.
+/// detects architecture dynamically over SSH (`uname -m` + cpuinfo + ld + ELF endianness via dd/awk)
+/// when target_hint is unknown, writes gateway/peer config, deploys binary to flash or `/tmp` RAM when flash is tight.
 pub async fn deploy_unified_agent_smart(
     cfg: &AppConfig,
     ip: &str,
@@ -970,19 +1035,23 @@ pub async fn deploy_unified_agent_smart(
         Some(hit)
     } else {
         let (_, arch_out, _) = conn
-            .exec_script("uname -m; awk 'BEGIN{print \"END\"}'; hexdump -C /bin/busybox 2>/dev/null | head -n1; grep -i target /etc/openwrt_release 2>/dev/null", 8)
+            .exec_script("uname -m; head -n 8 /proc/cpuinfo 2>/dev/null; ls /lib/ld-* 2>/dev/null; grep -i target /etc/openwrt_release 2>/dev/null; dd if=/bin/busybox bs=1 count=6 2>/dev/null | awk 'BEGIN{for(i=0;i<256;i++)o[sprintf(\"%c\",i)]=i}{for(i=1;i<=length($0);i++)printf \"%02x \",o[substr($0,i,1)];print \"\"}'", 10)
             .await
             .unwrap_or_default();
         let low = arch_out.to_lowercase();
         let arch_key = if low.contains("aarch64") || low.contains("arm64") {
             "aarch64"
-        } else if low.contains("armv7") || low.contains("armv8l") || low.contains("ipq") {
+        } else if low.contains("armv7") || low.contains("armv8l") || low.contains("ipq") || low.contains("arm") {
             "armv7"
         } else if low.contains("mips") {
-            if low.contains("mipsel") || low.contains("mt7620") || low.contains("mt7621") || low.contains("ramips") {
-                "mipsel"
-            } else if low.contains("7f 45 4c 46 01 01") {
-                // ELF32 little-endian
+            if low.contains("mipsel")
+                || low.contains("mt7620")
+                || low.contains("mt7621")
+                || low.contains("mt7628")
+                || low.contains("ramips")
+                || low.contains("ralink")
+                || low.contains("7f 45 4c 46 01 01")
+            {
                 "mipsel"
             } else {
                 "mips"
@@ -1027,32 +1096,40 @@ async fn deploy_tar_over_ssh_zero_reboot(
         }
     }
 
-    let b64 = B64_STD.encode(patch_bytes);
-    let _ = conn.exec_script("rm -f /tmp/alqanas_patch.b64 /tmp/alqanas_patch.tar.gz", 10).await;
-    for chunk in b64.as_bytes().chunks(24000) {
-        if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
-            conn.close().await;
-            return Err("تم الإيقاف أثناء رفع الباتش".into());
-        }
-        let s = std::str::from_utf8(chunk).unwrap_or("");
-        let cmd = format!("printf '%s' '{}' >> /tmp/alqanas_patch.b64", s);
-        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
-        if code != 0 {
-            conn.close().await;
-            return Err(format!("فشل كتابة دفعة الباتش: {}", serr));
-        }
+    let _ = conn.exec_script("rm -f /tmp/alqanas_patch.tar.gz", 10).await;
+    if let Err(e) = upload_b64_chunked(
+        &conn,
+        "/tmp/alqanas_patch.b64",
+        patch_bytes,
+        stop_flag,
+        "تم الإيقاف أثناء رفع الباتش",
+    ).await {
+        conn.close().await;
+        return Err(e);
     }
 
-    let apply_cmd = r#"
-base64 -d /tmp/alqanas_patch.b64 > /tmp/alqanas_patch.tar.gz && \
+    let expected_len = patch_bytes.len();
+    let apply_cmd = format!(
+        r#"{decode_fn}
+decode_b64_to_file /tmp/alqanas_patch.b64 /tmp/alqanas_patch.tar.gz
+DEC_RC=$?
+rm -f /tmp/alqanas_patch.b64
+SZ=$(wc -c < /tmp/alqanas_patch.tar.gz 2>/dev/null || echo 0)
+if [ "$DEC_RC" -ne 0 ] || [ "$SZ" != "{expected_len}" ]; then
+  rm -f /tmp/alqanas_patch.tar.gz
+  echo "ERR_PATCH_DECODE:rc=$DEC_RC:size=$SZ"
+  exit 1
+fi
 tar -xzf /tmp/alqanas_patch.tar.gz -C / && \
-rm -f /tmp/alqanas_patch.b64 /tmp/alqanas_patch.tar.gz && \
+rm -f /tmp/alqanas_patch.tar.gz && \
 chmod +x /usr/bin/alqanas_stats.sh /etc/init.d/snmpd 2>/dev/null || true
 /etc/init.d/snmpd enable 2>/dev/null || true
 /etc/init.d/snmpd restart 2>/dev/null || true
-echo DEPLOY_OK
-"#;
-    let res = conn.exec_script(apply_cmd, 40).await;
+echo DEPLOY_OK"#,
+        decode_fn = SH_DECODE_B64_FN,
+        expected_len = expected_len,
+    );
+    let res = conn.exec_script(&apply_cmd, 40).await;
     conn.close().await;
     let (_, out, _) = res?;
     if !out.contains("DEPLOY_OK") {
