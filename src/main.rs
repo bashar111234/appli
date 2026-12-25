@@ -5367,7 +5367,7 @@ async fn api_diag_history_clear(
         return e;
     }
     let deleted = state.db.with_conn(|c| {
-        c.execute("DELETE FROM diag_verdicts_history", []).unwrap_or(0)
+        c.execute("DELETE FROM diag_verdicts", []).unwrap_or(0)
     });
     Json(json!({ "ok": true, "deleted": deleted })).into_response()
 }
