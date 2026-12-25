@@ -4852,6 +4852,7 @@ async fn main() {
         .route("/api/diag/whitelist/remove", post(api_diag_whitelist_remove))
         .route("/api/diag/ack_config", post(api_diag_ack_config))
         .route("/api/diag/deploy_agent", post(api_diag_deploy_agent))
+        .route("/api/diag/history/clear", post(api_diag_history_clear))
         .route("/static/alqanas-theme.css", get(serve_css))
         .route("/static/alqanas-theme.js", get(serve_js))
         .route("/uploads/:filename", get(serve_upload))
@@ -5352,4 +5353,21 @@ async fn api_diag_deploy_agent(
         "total": results.len(),
         "results": results
     })).into_response()
+}
+
+async fn api_diag_history_clear(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) {
+        return json_err(StatusCode::FORBIDDEN, "CSRF rejected");
+    }
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+    let deleted = state.db.with_conn(|c| {
+        c.execute("DELETE FROM diag_verdicts_history", []).unwrap_or(0)
+    });
+    Json(json!({ "ok": true, "deleted": deleted })).into_response()
 }

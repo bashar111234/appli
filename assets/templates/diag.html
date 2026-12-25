@@ -7,59 +7,176 @@
 <link rel="stylesheet" href="/static/alqanas-theme.css">
 <script src="/static/alqanas-theme.js"></script>
 <style>
-  body { margin:0; padding:0 0 68px 0; font-family: system-ui, -apple-system, sans-serif; }
-  .diag-wrap { max-width: 1120px; margin: 0 auto; padding: 12px; }
-  .diag-top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
-  .diag-title { font-size:18px; font-weight:700; display:flex; align-items:center; gap:8px; }
-  .diag-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
-  .dtab { padding:8px 14px; border-radius:10px; border:1px solid rgba(148,163,184,.25); background:rgba(30,41,59,.55); color:inherit; cursor:pointer; font-weight:600; font-size:13px; }
-  [data-theme="light"] .dtab { background:#f1f5f9; border-color:#cbd5e1; color:#0f172a; }
-  .dtab.active { background:#0ea5e9; color:#fff; border-color:#0ea5e9; }
-  .dpanel { background:rgba(15,23,42,.68); border:1px solid rgba(148,163,184,.2); border-radius:14px; padding:14px; margin-bottom:14px; }
-  [data-theme="light"] .dpanel { background:#fff; border-color:#e2e8f0; color:#0f172a; }
-  .kpi-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:14px; }
-  .kpi-box { padding:12px; border-radius:12px; background:rgba(30,41,59,.55); border:1px solid rgba(148,163,184,.18); text-align:center; }
-  [data-theme="light"] .kpi-box { background:#f8fafc; border-color:#e2e8f0; color:#0f172a; }
-  .kpi-num { font-size:22px; font-weight:800; }
-  .kpi-lbl { font-size:12px; opacity:.8; margin-top:2px; }
-  .vcard { border-radius:12px; padding:12px; margin-bottom:10px; border-right:4px solid #0ea5e9; background:rgba(30,41,59,.5); }
-  [data-theme="light"] .vcard { background:#f8fafc; color:#0f172a; }
-  .vcard.CRITICAL { border-right-color:#ef4444; }
-  .vcard.WARNING { border-right-color:#f59e0b; }
-  .vcard.INFO { border-right-color:#10b981; }
-  .vhead { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-weight:700; font-size:14px; }
-  .vbadge { font-size:11px; padding:2px 8px; border-radius:999px; background:rgba(14,165,233,.2); }
-  .vbadge.crit { background:rgba(239,68,68,.2); color:#fca5a5; }
-  .vbadge.warn { background:rgba(245,158,11,.2); color:#fcd34d; }
-  [data-theme="light"] .vbadge.crit { color:#b91c1c; }
-  [data-theme="light"] .vbadge.warn { color:#b45309; }
-  .vact { font-size:13px; margin-top:6px; opacity:.92; }
-  .vmeta { font-size:11px; opacity:.7; margin-top:5px; direction:ltr; text-align:right; word-break:break-word; }
-  .tree-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px; }
-  .box-card { border-radius:12px; padding:12px; background:rgba(30,41,59,.5); border:1px solid rgba(148,163,184,.2); }
-  [data-theme="light"] .box-card { background:#f8fafc; border-color:#e2e8f0; color:#0f172a; }
-  .form-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px; }
-  .finput { width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid rgba(148,163,184,.3); background:rgba(15,23,42,.5); color:inherit; font-size:13px; }
-  [data-theme="light"] .finput { background:#fff; border-color:#cbd5e1; color:#0f172a; }
-  .ap-picks { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:6px; max-height:190px; overflow:auto; padding:8px; border-radius:8px; border:1px solid rgba(148,163,184,.2); margin-top:8px; }
-  .ap-pick { display:flex; align-items:center; gap:6px; font-size:12px; padding:4px 6px; border-radius:6px; background:rgba(148,163,184,.08); }
-  .btn-row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
-  .sbtn { padding:6px 11px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:600; background:#0ea5e9; color:#fff; }
-  .sbtn.alt { background:#475569; }
-  .sbtn.warn { background:#d97706; }
-  .sbtn.del { background:#dc2626; }
-  .sbtn.ok { background:#059669; }
-  .fixed-footer { position:fixed; bottom:0; left:0; right:0; padding:8px 14px; text-align:center; font-size:12px; background:rgba(15,23,42,.92); border-top:1px solid rgba(148,163,184,.18); z-index:40; }
-  [data-theme="light"] .fixed-footer { background:rgba(248,250,252,.96); color:#0f172a; border-top-color:#e2e8f0; }
+  :root {
+    --diag-panel: rgba(13, 21, 38, 0.84);
+    --diag-card: rgba(22, 33, 56, 0.78);
+    --diag-border: rgba(56, 189, 248, 0.22);
+    --diag-text: #e2e8f0;
+    --diag-muted: #94a3b8;
+    --diag-input: rgba(10, 17, 32, 0.75);
+  }
+  [data-theme="light"], body.light-mode {
+    --diag-panel: rgba(255, 255, 255, 0.94);
+    --diag-card: #f8fafc;
+    --diag-border: #cbd5e1;
+    --diag-text: #0f172a;
+    --diag-muted: #475569;
+    --diag-input: #ffffff;
+  }
+  body {
+    margin: 0;
+    padding: 0 0 72px 0;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--diag-text);
+    min-height: 100vh;
+    background-color: #060a14;
+    background-image:
+      radial-gradient(ellipse at top right, rgba(14, 165, 233, 0.14), transparent 55%),
+      radial-gradient(ellipse at bottom left, rgba(16, 185, 129, 0.10), transparent 55%);
+    background-attachment: fixed;
+  }
+  [data-theme="light"] body, body.light-mode {
+    background-color: #f1f5f9;
+    background-image:
+      radial-gradient(ellipse at top right, rgba(14, 165, 233, 0.08), transparent 55%),
+      radial-gradient(ellipse at bottom left, rgba(16, 185, 129, 0.06), transparent 55%);
+  }
+  .diag-wrap { max-width: 1180px; margin: 0 auto; padding: 14px; }
+  .diag-top {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 10px; margin-bottom: 14px;
+    padding: 12px 16px; border-radius: 14px;
+    background: var(--diag-panel); border: 1px solid var(--diag-border);
+    backdrop-filter: blur(10px);
+  }
+  .diag-title { font-size: 18px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+  .diag-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+  .diag-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .dtab {
+    padding: 9px 15px; border-radius: 10px; border: 1px solid var(--diag-border);
+    background: var(--diag-panel); color: var(--diag-text); cursor: pointer;
+    font-weight: 700; font-size: 13px; transition: all .15s ease;
+  }
+  .dtab.active { background: #0ea5e9; color: #fff; border-color: #0ea5e9; }
+  .dpanel {
+    background: var(--diag-panel); border: 1px solid var(--diag-border);
+    border-radius: 14px; padding: 15px; margin-bottom: 14px;
+    backdrop-filter: blur(8px);
+  }
+  .dpanel-head {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+  }
+  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi-box {
+    padding: 14px; border-radius: 12px; background: var(--diag-panel);
+    border: 1px solid var(--diag-border); text-align: center;
+  }
+  .kpi-num { font-size: 24px; font-weight: 800; color: #38bdf8; }
+  [data-theme="light"] .kpi-num { color: #0284c7; }
+  .kpi-lbl { font-size: 12px; color: var(--diag-muted); margin-top: 3px; }
+  .vcard {
+    border-radius: 12px; padding: 13px 14px; margin-bottom: 10px;
+    border-right: 4px solid #0ea5e9; background: var(--diag-card);
+    border-top: 1px solid rgba(148,163,184,.12);
+    border-bottom: 1px solid rgba(148,163,184,.12);
+    border-left: 1px solid rgba(148,163,184,.12);
+  }
+  .vcard.CRITICAL { border-right-color: #ef4444; }
+  .vcard.WARNING { border-right-color: #f59e0b; }
+  .vcard.INFO { border-right-color: #10b981; }
+  .vhead { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; font-weight: 700; font-size: 14px; }
+  .vbadge { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: rgba(14,165,233,.18); color: #7dd3fc; font-weight: 700; }
+  .vbadge.crit { background: rgba(239,68,68,.2); color: #fca5a5; }
+  .vbadge.warn { background: rgba(245,158,11,.2); color: #fcd34d; }
+  [data-theme="light"] .vbadge { color: #0369a1; }
+  [data-theme="light"] .vbadge.crit { color: #b91c1c; }
+  [data-theme="light"] .vbadge.warn { color: #b45309; }
+  .vact { font-size: 13px; margin-top: 7px; line-height: 1.65; }
+  .vdet { margin-top: 6px; font-size: 11px; color: var(--diag-muted); }
+  .vdet summary { cursor: pointer; user-select: none; }
+  .vdet pre {
+    margin: 6px 0 0 0; padding: 8px; border-radius: 8px;
+    background: rgba(2, 6, 23, 0.45); direction: ltr; text-align: left;
+    overflow-x: auto; font-size: 11px; color: var(--diag-text);
+  }
+  [data-theme="light"] .vdet pre { background: #e2e8f0; color: #0f172a; }
+  .tree-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .box-card { border-radius: 12px; padding: 12px; background: var(--diag-card); border: 1px solid var(--diag-border); }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .finput {
+    width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--diag-border); background: var(--diag-input);
+    color: var(--diag-text); font-size: 13px;
+  }
+  .ap-picks {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+    gap: 6px; max-height: 190px; overflow: auto; padding: 8px;
+    border-radius: 8px; border: 1px solid var(--diag-border); margin-top: 8px;
+  }
+  .ap-pick { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 6px; border-radius: 6px; background: rgba(148,163,184,.08); }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .sbtn {
+    padding: 7px 12px; border-radius: 8px; border: none; cursor: pointer;
+    font-size: 12px; font-weight: 700; background: #0ea5e9; color: #fff;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .sbtn.alt { background: #334155; color: #f8fafc; }
+  .sbtn.warn { background: #d97706; }
+  .sbtn.del { background: #dc2626; }
+  .sbtn.ok { background: #059669; }
+  .sbtn.indigo { background: #4f46e5; }
+  .fixed-footer {
+    position: fixed; bottom: 0; left: 0; right: 0; padding: 8px 14px;
+    text-align: center; font-size: 12px; background: rgba(8, 13, 25, 0.94);
+    border-top: 1px solid var(--diag-border); z-index: 40; color: var(--diag-muted);
+  }
+  [data-theme="light"] .fixed-footer { background: rgba(248, 250, 252, 0.96); }
+  .print-only-hdr { display: none; }
+
+  @media print {
+    body {
+      background: #ffffff !important;
+      color: #0f172a !important;
+      padding: 0 !important;
+    }
+    .no-print, .diag-tabs, .fixed-footer, .btn-row, #agentDeployStatus {
+      display: none !important;
+    }
+    .print-only-hdr {
+      display: block !important;
+      border-bottom: 2px solid #0284c7;
+      padding-bottom: 10px;
+      margin-bottom: 14px;
+    }
+    .dpanel, .kpi-box, .vcard, .box-card {
+      background: #ffffff !important;
+      color: #0f172a !important;
+      border: 1px solid #cbd5e1 !important;
+      box-shadow: none !important;
+      break-inside: avoid;
+    }
+    .kpi-num { color: #0284c7 !important; }
+    .vbadge { background: #e2e8f0 !important; color: #0f172a !important; }
+    #secVerdicts, #secTopo { display: block !important; }
+    #secWhite { display: none !important; }
+  }
 </style>
 </head>
 <body>
 <div class="diag-wrap">
-  <div class="diag-top">
+  <div class="print-only-hdr">
+    <h2 style="margin:0 0 4px 0; color:#0284c7;">تقرير التشخيص الجنائي وخريطة الشبكة — القناص NOC</h2>
+    <div id="printMeta" style="font-size:12px; color:#475569;"></div>
+  </div>
+
+  <div class="diag-top no-print">
     <div class="diag-title">🩺 التشخيص الجنائي وخريطة الصناديق</div>
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-      <a class="sbtn alt" href="/noc" style="text-decoration:none;">← العودة إلى NOC</a>
+    <div class="diag-actions">
+      <a class="sbtn alt" href="/noc">← العودة إلى NOC</a>
       <button class="sbtn alt" id="btnThemeToggle" onclick="toggleDiagTheme()">☀️ نهاري</button>
+      <button class="sbtn indigo" onclick="exportPdfReport()">📄 تقرير PDF</button>
+      <button class="sbtn alt" onclick="exportJsonReport()">⬇ تنزيل JSON</button>
       <button class="sbtn ok" id="btnDeployAgent" onclick="deployAgentAll()">📦 نشر الصندوق الأسود (AP Agent)</button>
       <button class="sbtn" onclick="refreshAll()">↻ تحديث</button>
     </div>
@@ -67,7 +184,7 @@
 
   <div id="agentDeployStatus" style="display:none; padding:10px 12px; border-radius:10px; margin-bottom:12px; font-size:13px; background:rgba(14,165,233,.16); border:1px solid rgba(14,165,233,.35);"></div>
 
-  <div class="diag-tabs">
+  <div class="diag-tabs no-print">
     <button class="dtab active" id="tabBtnVerdicts" onclick="switchDiagTab('verdicts')">🩺 الأسباب الجذرية والتشخيص</button>
     <button class="dtab" id="tabBtnTopo" onclick="switchDiagTab('topo')">🗺️ خريطة الصناديق (الشجرة)</button>
     <button class="dtab" id="tabBtnWhite" onclick="switchDiagTab('white')">✓ الاستثناءات المصرّح بها</button>
@@ -83,19 +200,24 @@
     </div>
 
     <div class="dpanel">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">الأسباب الجذرية النشطة الآن</h3>
-      <div id="activeList"><div style="opacity:.7; font-size:13px;">الشبكة سليمة — لا توجد أعطال نشطة حالياً.</div></div>
+      <div class="dpanel-head">
+        <h3 style="margin:0; font-size:15px;">الأسباب الجذرية النشطة الآن</h3>
+      </div>
+      <div id="activeList"><div style="opacity:.75; font-size:13px;">الشبكة مستقرة — لا توجد أعطال نشطة حالياً.</div></div>
     </div>
 
     <div class="dpanel">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">السجل الجنائي الأخير</h3>
-      <div id="historyList"><div style="opacity:.7; font-size:13px;">لا يوجد سجل محفوظ بعد.</div></div>
+      <div class="dpanel-head">
+        <h3 style="margin:0; font-size:15px;">السجل الجنائي الأخير</h3>
+        <button class="sbtn del no-print" onclick="clearDiagHistory()">🗑 مسح السجل القديم</button>
+      </div>
+      <div id="historyList"><div style="opacity:.75; font-size:13px;">لا يوجد سجل محفوظ بعد.</div></div>
     </div>
   </div>
 
   <!-- TAB 2: TREE TOPOLOGY -->
   <div id="secTopo" style="display:none;">
-    <div class="dpanel">
+    <div class="dpanel no-print">
       <h3 style="margin:0 0 10px 0; font-size:15px;">إضافة / تعديل صندوق في الشجرة</h3>
       <div class="form-grid">
         <input class="finput" id="fBoxId" placeholder="معرّف الصندوق (مثال: box_1)">
@@ -141,7 +263,37 @@
 
 <script>
 const CSRF_TOKEN = "{{ csrf_token }}";
+let summaryData = { active: [], suppressed: [], history: [] };
 let topoData = { boxes: [], ap_to_box: {}, devices: [], whitelist: [], peer_map: {} };
+
+const FAULT_AR = {
+  AP_OFFLINE_CLEAN: { title: 'انقطاع اتصال الأكسس', action: 'الجهاز غير متصل حالياً؛ تحقق من التغذية الكهربائية أو كابل الشبكة إذا استمر الانقطاع.' },
+  AP_OFFLINE_PWR_FAIL: { title: 'انقطاع كهرباء / تلف محوّل التغذية', action: 'انقطع الأكسس بعد تكرر إعادة التشغيل؛ افحص الشاحن أو خط الكهرباء المغذي.' },
+  PWR_CHARGER_WEAK: { title: 'ضعف شاحن أو تذبذب كهرباء الأكسس', action: 'تكرر إعادة تشغيل الأكسس تلقائياً؛ استبدل المحوّل (PoE) أو افحص جهد التغذية.' },
+  POWER_LINE_OUTAGE: { title: 'انقطاع خط كهرباء جماعي', action: 'عدة أجهزة على نفس الخط انقطعت معاً؛ افحص القاطع أو مصدر التغذية الرئيسي للخط.' },
+  BOX_TREE_OUTAGE: { title: 'انقطاع صندوق رئيسي وتفرعاته', action: 'الصندوق الأب انقطع مع الصناديق التابعة له؛ ابدأ الفحص من الصندوق الأب فقط.' },
+  SW_UPLINK_CUT: { title: 'انقطاع الكابل الرئيسي للسويتش (Uplink)', action: 'الصندوق الأسود يثبت بقاء السويتش حياً مع انقطاع المسار للمايكروتيك؛ افحص الكابل الواصل من السويتش الأعلى.' },
+  SW_FROZEN_OR_UPLINK: { title: 'تجمّد سويتش أو انقطاع مؤقت بالـ Uplink', action: 'توقف مرور البيانات دون إعادة تشغيل الأكسس؛ افحص السويتش أو الكابل الرئيسي لهذا الفرع.' },
+  SW_FROZEN: { title: 'تجمّد (تعليق) السويتش في الصندوق', action: 'السويتش معلّق ويجب إعادة تشغيله (فصل وإعادة الكهرباء) أو استبداله إذا تكرر.' },
+  AP_LINK_DROP_ONLY: { title: 'فصل كابل الإيثرنت الخاص بالأكسس فقط', action: 'انقطع رابط الكابل (Carrier=0) عن هذا الأكسس وحده؛ افحص الكابل والـ RJ45 أو منفذ السويتش.' },
+  ETH_SPEED_DEGRADED: { title: 'هبوط سرعة الكابل إلى 10Mbps', action: 'هبطت سرعة منفذ الإيثرنت عن الطبيعي؛ افحص تأكسد الـ RJ45 أو سلامة أسلاك البيانات.' },
+  AP_CONFIG_TAMPERED: { title: 'تغيّر إعدادات الأكسس أو إعادة ضبط مصنع', action: 'اختلفت بصمة إعدادات الأكسس عن المرجع؛ راجع الإعدادات أو اعتمدها كمرجع جديد إن كان التعديل مقصوداً.' },
+  AP_ROGUE_DHCP: { title: 'خادم DHCP دخيل على الأكسس', action: 'خدمة DHCP مفعّلة على الأكسس وقد تعطّل توزيع العناوين؛ أوقف DHCP على هذا الأكسس فوراً.' },
+  DHCP_POOL_EXHAUSTION: { title: 'امتلاء نطاق عناوين الـ DHCP', action: 'نطاق العناوين قارب على الامتلاء؛ وسّع الـ Pool أو قلّل مدة الإيجار (Lease Time) في المايكروتيك.' },
+  DHCP_ROGUE_ALERT: { title: 'تنبيه خادم DHCP دخيل في الشبكة', action: 'التقط المايكروتيك خادم DHCP غير مصرّح به؛ افحص الجهاز المربوط على المنفذ المذكور.' },
+  DUP_MAC_BYPASS_SPOOF: { title: 'اشتباه انتحال MAC / تجاوز غير مصرّح', action: 'نفس عنوان الـ MAC ظهر على عدة أكسسات أو عناوين مشبوهة؛ تحقّق من الجهاز أو أضفه للاستثناءات إن كان مصرّحاً به.' },
+  DUP_MAC_REPEATER: { title: 'مكرر إشارة / راوتر مشترك (MAC متعدد العناوين)', action: 'جهاز واحد يسحب عدة عناوين على نفس الشبكة؛ أضفه للاستثناءات إذا كان مستقبلاً معتمداً.' },
+  LOOP_STP_EVENT: { title: 'حدث تغيّر مسار / اشتباه حلقة (STP)', action: 'رُصد تغيّر حديث في جسر الأكسس خلال آخر 5 دقائق؛ افحص كابلات هذا الفرع للتأكد من عدم وجود Loop.' },
+  LOOP_BROADCAST_STORM: { title: 'عاصفة بث (Broadcast Storm / Loop)', action: 'ارتفاع حاد في حزم البث على المنفذ؛ افصل الفرع المشتبه به فوراً لإيقاف الحلقة.' },
+  LOOP_PROTECT_TRIGGERED: { title: 'تفعيل حماية الحلقات (Loop Protect)', action: 'قام المايكروتيك برصد حلقة على المنفذ؛ افحص الكابلات والسويتشات المرتبطة بهذا المنفذ.' },
+  MT_API_UNREACHABLE: { title: 'تعذّر الاتصال براوتر التوزيع (MikroTik)', action: 'تأكد من اتصال راوتر التوزيع ومن صحة بيانات API في إعدادات المايكروتيك.' },
+  RF_EXTERNAL_CONGESTION: { title: 'تشويش وتزاحم ترددي خارجي (RF)', action: 'القناة مزدحمة من شبكات مجاورة؛ انقل الأكسس إلى قناة أقل ازدحاماً.' },
+  RF_HIGH_LOAD_CLEAN: { title: 'حمل مستخدمين مرتفع على التردد (بدون تشويش)', action: 'إشغال القناة ناتج عن سحب مشتركين فعليين؛ وزّع الحمل أو أضف أكسساً مسانداً عند الحاجة.' },
+  RF_DFS_RADAR: { title: 'تبديل قناة رادار (DFS) على 5GHz', action: 'تم رصد رادار على القناة؛ اختر قناة غير خاضعة لـ DFS إذا تكرر الانقطاع.' }
+};
+
+const SEV_AR = { CRITICAL: 'حرج', WARNING: 'تحذير', INFO: 'معلومة' };
+const EVT_AR = { OPEN_ACTIVE: 'بدء عطل', RESOLVED: 'تم الحل', UPDATE: 'تحديث' };
 
 function escapeHtml(v) {
   return String(v == null ? '' : v)
@@ -155,6 +307,7 @@ function escapeHtml(v) {
 function applyDiagTheme(theme) {
   const t = (theme === 'light') ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', t);
+  if (document.body) document.body.classList.toggle('light-mode', t === 'light');
   const btn = document.getElementById('btnThemeToggle');
   if (btn) btn.textContent = (t === 'light') ? '🌙 ليلي' : '☀️ نهاري';
 }
@@ -162,13 +315,18 @@ function applyDiagTheme(theme) {
 function toggleDiagTheme() {
   const cur = document.documentElement.getAttribute('data-theme') || 'dark';
   const nxt = (cur === 'light') ? 'dark' : 'light';
-  try { localStorage.setItem('alqanas_theme', nxt); } catch (e) {}
+  try {
+    localStorage.setItem('alqanas_theme', nxt);
+    localStorage.setItem('theme', nxt);
+  } catch (e) {}
   applyDiagTheme(nxt);
 }
 
 (function initTheme() {
   let saved = 'dark';
-  try { saved = localStorage.getItem('alqanas_theme') || document.documentElement.getAttribute('data-theme') || 'dark'; } catch (e) {}
+  try {
+    saved = localStorage.getItem('alqanas_theme') || localStorage.getItem('theme') || 'dark';
+  } catch (e) {}
   applyDiagTheme(saved);
 })();
 
@@ -195,6 +353,7 @@ async function refreshAll() {
     fetch('/api/diag/summary').then(r => r.json()),
     fetch('/api/diag/topology').then(r => r.json())
   ]);
+  summaryData = sRes;
   topoData = tRes;
   renderSummary(sRes);
   renderTopology(tRes);
@@ -203,6 +362,12 @@ async function refreshAll() {
 
 function safeSeverity(sev) {
   return (sev === 'CRITICAL' || sev === 'WARNING' || sev === 'INFO') ? sev : 'INFO';
+}
+
+function faultInfo(code, fallbackAction) {
+  const f = FAULT_AR[code];
+  if (f) return f;
+  return { title: code || 'تنبيه تشخيصي', action: fallbackAction || '' };
 }
 
 function renderSummary(data) {
@@ -221,6 +386,7 @@ function renderSummary(data) {
     al.innerHTML = active.map(v => {
       const sev = safeSeverity(v.severity);
       const bcls = sev === 'CRITICAL' ? 'crit' : (sev === 'WARNING' ? 'warn' : '');
+      const fi = faultInfo(v.fault_code, v.action);
       let extraBtn = '';
       if (v.fault_code === 'AP_CONFIG_TAMPERED') {
         extraBtn = `<button class="sbtn ok" data-act="ack-cfg" data-val="${escapeHtml(v.target_id)}">✓ اعتماد الإعدادات كمرجع جديد</button>`;
@@ -228,9 +394,15 @@ function renderSummary(data) {
         extraBtn = `<button class="sbtn alt" data-act="quick-wl" data-val="${escapeHtml(v.target_id)}">✓ استثناء هذا الجهاز</button>`;
       }
       return `<div class="vcard ${sev}">
-        <div class="vhead"><span>${escapeHtml(v.fault_code)} — ${escapeHtml(v.target_id)}</span><span class="vbadge ${bcls}">${escapeHtml(sev)} | ${escapeHtml(v.confidence)}%</span></div>
-        <div class="vact">${escapeHtml(v.action || '')}</div>
-        <div class="vmeta">${escapeHtml(JSON.stringify(v.evidence || {}))}</div>
+        <div class="vhead">
+          <span>${escapeHtml(fi.title)} — <span style="direction:ltr; display:inline-block;">${escapeHtml(v.target_id)}</span></span>
+          <span class="vbadge ${bcls}">${escapeHtml(SEV_AR[sev] || sev)} | ثقة ${escapeHtml(v.confidence)}%</span>
+        </div>
+        <div class="vact">${escapeHtml(fi.action)}</div>
+        <details class="vdet no-print">
+          <summary>تفاصيل فنية (${escapeHtml(v.fault_code)})</summary>
+          <pre>${escapeHtml(JSON.stringify(v.evidence || {}, null, 2))}</pre>
+        </details>
         ${extraBtn ? '<div class="btn-row">' + extraBtn + '</div>' : ''}
       </div>`;
     }).join('');
@@ -238,15 +410,17 @@ function renderSummary(data) {
 
   const hl = document.getElementById('historyList');
   if (!hist.length) {
-    hl.innerHTML = '<div style="opacity:.7; font-size:13px;">لا توجد أحداث مسجّلة في السجل الجنائي بعد.</div>';
+    hl.innerHTML = '<div style="opacity:.75; font-size:13px;">لا توجد أحداث مسجّلة في السجل الجنائي بعد.</div>';
   } else {
-    hl.innerHTML = hist.slice(0, 30).map(h => {
+    hl.innerHTML = hist.slice(0, 40).map(h => {
       const sev = safeSeverity(h.severity);
+      const fi = faultInfo(h.fault_code, '');
+      const evtLabel = EVT_AR[h.event] || h.event;
       const ts = (h.ts_utc || '').slice(0, 19).replace('T', ' ');
-      return `<div class="vcard ${sev}" style="padding:8px 10px;">
+      return `<div class="vcard ${sev}" style="padding:8px 11px;">
         <div class="vhead" style="font-size:12px;">
-          <span>[${escapeHtml(h.event)}] ${escapeHtml(h.fault_code)} — ${escapeHtml(h.target_id)}</span>
-          <span style="opacity:.75; direction:ltr;">${escapeHtml(ts)}</span>
+          <span>[${escapeHtml(evtLabel)}] ${escapeHtml(fi.title)} — <span style="direction:ltr; display:inline-block;">${escapeHtml(h.target_id)}</span></span>
+          <span style="opacity:.75; direction:ltr;">${escapeHtml(ts)} UTC</span>
         </div>
       </div>`;
     }).join('');
@@ -323,6 +497,51 @@ document.addEventListener('click', (ev) => {
   else if (act === 'maint-box') toggleMaint(val, parseInt(btn.getAttribute('data-hours') || '0', 10));
   else if (act === 'del-wl') delWhitelist(val);
 });
+
+function exportJsonReport() {
+  const payload = {
+    exported_at_iso: new Date().toISOString(),
+    exported_at_local: new Date().toLocaleString('ar-YE'),
+    kpis: {
+      active_verdicts: (summaryData.active || []).length,
+      suppressed_verdicts: (summaryData.suppressed || []).length,
+      boxes: (topoData.boxes || []).length,
+      mapped_aps: Object.keys(topoData.ap_to_box || {}).length,
+      total_devices: (topoData.devices || []).length
+    },
+    active_verdicts: summaryData.active || [],
+    suppressed_verdicts: summaryData.suppressed || [],
+    history: summaryData.history || [],
+    topology: {
+      boxes: topoData.boxes || [],
+      ap_to_box: topoData.ap_to_box || {},
+      peer_map: topoData.peer_map || {},
+      whitelist: topoData.whitelist || []
+    }
+  };
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `alqanas-diag-report-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+function exportPdfReport() {
+  const meta = document.getElementById('printMeta');
+  if (meta) {
+    meta.textContent = `تاريخ التقرير: ${new Date().toLocaleString('ar-YE')} | أسباب جذرية نشطة: ${(summaryData.active || []).length} | صناديق مرسومة: ${(topoData.boxes || []).length}`;
+  }
+  window.print();
+}
+
+async function clearDiagHistory() {
+  if (!confirm('مسح السجل الجنائي القديم بالكامل؟')) return;
+  await apiPost('/api/diag/history/clear', {});
+  await refreshAll();
+}
 
 function editBox(bid) {
   const b = (topoData.boxes || []).find(x => x.id === bid);

@@ -59,9 +59,10 @@ BR_OK=0
 echo "hash=${HASH}|dhcp_active=${DHCP_ACT}|bridge_ok=${BR_OK}"
 
 echo "===DMESG==="
-DM=$(dmesg 2>/dev/null | tail -n 80)
+UP_NOW=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)
+DM=$(dmesg 2>/dev/null | tail -n 80 | awk -v up="$UP_NOW" 'match($0, /\[[[:space:]]*[0-9]+/) { s = substr($0, RSTART + 1, RLENGTH - 1); gsub(/[^0-9]/, "", s); ts = s + 0; if (up > 60 && ts > 45 && (up - ts) <= 300) print $0; }')
 WERR=$(echo "$DM" | grep -ciE "tx.*fail|beacon.*stuck|phy.*error|wlan.*reset|mt76.*timeout|ath9k.*reset" || echo 0)
-STP=$(echo "$DM" | grep -ciE "topology change|blocking state|port .* entered disabled" || echo 0)
+STP=$(echo "$DM" | grep -ciE "topology change|loop detected" || echo 0)
 echo "wifi_err=${WERR}|stp=${STP}"
 
 echo "===RF==="
