@@ -5778,14 +5778,14 @@ async fn run_single_diag_agent_deploy(
             }),
         }
     };
-    let v = match tokio::time::timeout(Duration::from_secs(45), work).await {
+    let v = match tokio::time::timeout(Duration::from_secs(75), work).await {
         Ok(res) => res,
         Err(_) => json!({
             "ip": ip,
             "ok": false,
             "gw_ip": gw,
             "peer_ip": peer,
-            "error": "انتهت مهلة التثبيت (45ث)"
+            "error": "انتهت مهلة التثبيت (75ث)"
         }),
     };
     if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {

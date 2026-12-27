@@ -845,43 +845,64 @@ pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(St
     load_agent_by_arch(cfg, arch_key)
 }
 
-const SH_DECODE_B64_FN: &str = r#"decode_b64_to_file() {
-  if command -v base64 >/dev/null 2>&1; then
-    base64 -d "$1" > "$2" && return 0
-  fi
-  cat << 'EOF_AWK' > /tmp/alqanas_b64.awk
-BEGIN{b="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";for(i=1;i<=64;i++)m[substr(b,i,1)]=i-1;m["="]=-1}
-{gsub(/[^A-Za-z0-9+\/=]/,"");for(i=1;i<=length($0);i+=4){c1=m[substr($0,i,1)];c2=m[substr($0,i+1,1)];c3=m[substr($0,i+2,1)];c4=m[substr($0,i+3,1)];if(c1<0||c2<0)continue;n=c1*262144+c2*4096+(c3>=0?c3:0)*64+(c4>=0?c4:0);printf "%c",int(n/65536)%256;if(c3>=0)printf "%c",int(n/256)%256;if(c4>=0)printf "%c",n%256}}
-EOF_AWK
-  awk -f /tmp/alqanas_b64.awk "$1" > "$2"
-  local rc=$?
-  rm -f /tmp/alqanas_b64.awk
-  return $rc
-}"#;
+fn gzip_bytes_fast(raw: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(raw).ok()?;
+    enc.finish().ok()
+}
 
-async fn upload_b64_chunked(
+async fn upload_binary_via_printf_octal(
     conn: &SshConn,
-    remote_path: &str,
+    remote_tmp_path: &str,
     raw_bytes: &[u8],
     stop_flag: Option<&AtomicBool>,
     abort_msg: &str,
 ) -> Result<(), String> {
-    let b64 = B64_STD.encode(raw_bytes);
-    let _ = conn.exec_script(&format!("rm -f {}", remote_path), 10).await;
-    // Split into <=6000-byte lines (multiple of 4) inside 18000-byte exec chunks so BusyBox awk never hits LINE_MAX.
-    for chunk in b64.as_bytes().chunks(18000) {
+    let _ = conn.exec_script(&format!("rm -f {}", remote_tmp_path), 10).await;
+    let mut line_cmds: Vec<String> = Vec::new();
+    for chunk in raw_bytes.chunks(600) {
+        let mut s = String::with_capacity(chunk.len() * 3 + 20);
+        s.push_str("printf '%b' '");
+        for &b in chunk {
+            if (0x20..=0x7e).contains(&b) && b != b'\\' && b != b'\'' {
+                s.push(b as char);
+            } else {
+                use std::fmt::Write;
+                let _ = write!(s, "\\0{:03o}", b);
+            }
+        }
+        s.push('\'');
+        line_cmds.push(s);
+    }
+
+    let mut batch = String::with_capacity(8192);
+    let mut count_in_batch = 0usize;
+    for lcmd in line_cmds {
         if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
             return Err(abort_msg.into());
         }
-        let mut lines = String::with_capacity(chunk.len() + 8);
-        for line in chunk.chunks(6000) {
-            lines.push_str(std::str::from_utf8(line).unwrap_or(""));
-            lines.push('\n');
+        if batch.is_empty() {
+            batch.push_str("{\n");
         }
-        let cmd = format!("cat << 'EOF_B64' >> {}\n{}EOF_B64", remote_path, lines);
-        let (code, _, serr) = conn.exec_script(&cmd, 15).await?;
+        batch.push_str(&lcmd);
+        batch.push('\n');
+        count_in_batch += 1;
+        if batch.len() >= 6000 || count_in_batch >= 3 {
+            batch.push_str(&format!("}} >> {}", remote_tmp_path));
+            let (code, _, serr) = conn.exec_script(&batch, 25).await?;
+            if code != 0 {
+                return Err(format!("فشل رفع دفعة ({}): {}", remote_tmp_path, serr));
+            }
+            batch.clear();
+            count_in_batch = 0;
+        }
+    }
+    if !batch.is_empty() {
+        batch.push_str(&format!("}} >> {}", remote_tmp_path));
+        let (code, _, serr) = conn.exec_script(&batch, 25).await?;
         if code != 0 {
-            return Err(format!("فشل كتابة الدفعة ({}): {}", remote_path, serr));
+            return Err(format!("فشل رفع دفعة ({}): {}", remote_tmp_path, serr));
         }
     }
     Ok(())
@@ -898,12 +919,22 @@ async fn upload_and_start_agent_on_conn(
     log: &mut (dyn FnMut(&str) + Send),
 ) -> Result<bool, String> {
     let mut ram_mode = false;
-    if let Ok((_, ovl_out, _)) = conn.exec_script("df -k /overlay 2>/dev/null | tail -n 1", 10).await {
-        if let Some(free_kb) = ovl_out.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
-            let need_kb = ((agent_bytes.len() as i64) / 1024) + 24;
-            if free_kb < need_kb {
-                ram_mode = true;
-                log(&format!("  [{}] مساحة الفلاش ضيقة ({} KB < {} KB) — التحويل للتشغيل في الرام (/tmp)", ip, free_kb, need_kb));
+    let mut has_gunzip = false;
+    if let Ok((_, probe_out, _)) = conn
+        .exec_script(
+            "df -k /overlay 2>/dev/null | tail -n 1; (command -v gunzip || command -v zcat) >/dev/null 2>&1 && echo HAS_GUNZIP",
+            10,
+        )
+        .await
+    {
+        has_gunzip = probe_out.contains("HAS_GUNZIP");
+        if let Some(first_line) = probe_out.lines().next() {
+            if let Some(free_kb) = first_line.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
+                let need_kb = ((agent_bytes.len() as i64) / 1024) + 24;
+                if free_kb < need_kb {
+                    ram_mode = true;
+                    log(&format!("  [{}] مساحة الفلاش ضيقة ({} KB < {} KB) — التحويل للتشغيل في الرام (/tmp)", ip, free_kb, need_kb));
+                }
             }
         }
     }
@@ -915,45 +946,69 @@ async fn upload_and_start_agent_on_conn(
         agent_bytes.len() / 1024,
         if ram_mode { "الرام /tmp" } else { "الفلاش" }
     ));
-    upload_b64_chunked(
-        conn,
-        "/tmp/alqanas_agent.b64",
-        agent_bytes,
-        stop_flag,
-        "تم الإيقاف أثناء رفع alqanas-agent",
-    ).await?;
+
+    let _ = conn.exec_script("killall awk 2>/dev/null || true; rm -f /tmp/alqanas_agent.b64 /tmp/alqanas_b64.awk /tmp/alqanas_ag.tmp.gz /tmp/alqanas_ag.bin", 10).await;
+
+    let gz_opt = if has_gunzip { gzip_bytes_fast(agent_bytes).filter(|g| g.len() + 256 < agent_bytes.len()) } else { None };
+    let used_gz = gz_opt.is_some();
+    if let Some(ref gz_bytes) = gz_opt {
+        upload_binary_via_printf_octal(
+            conn,
+            "/tmp/alqanas_ag.tmp.gz",
+            gz_bytes,
+            stop_flag,
+            "تم الإيقاف أثناء رفع alqanas-agent",
+        ).await?;
+    } else {
+        upload_binary_via_printf_octal(
+            conn,
+            "/tmp/alqanas_ag.bin",
+            agent_bytes,
+            stop_flag,
+            "تم الإيقاف أثناء رفع alqanas-agent",
+        ).await?;
+    }
+
+    let prep_bin = if used_gz {
+        "gunzip -c /tmp/alqanas_ag.tmp.gz > /tmp/alqanas_ag.bin 2>/dev/null || zcat /tmp/alqanas_ag.tmp.gz > /tmp/alqanas_ag.bin\nDEC_RC=$?\nrm -f /tmp/alqanas_ag.tmp.gz"
+    } else {
+        "DEC_RC=0"
+    };
 
     let expected_len = agent_bytes.len();
     let safe_key = community.replace('\'', "");
     let safe_gw = gw_ip.trim().replace('"', "");
     let safe_peer = peer_ip.unwrap_or("").trim().replace('"', "");
+    let move_bin = if ram_mode {
+        format!("mv -f /tmp/alqanas_ag.bin {bin} && chmod +x {bin}", bin = bin_dest)
+    } else {
+        format!("cp -f /tmp/alqanas_ag.bin {bin} && rm -f /tmp/alqanas_ag.bin && chmod +x {bin}", bin = bin_dest)
+    };
     let apply_cmd = format!(
-        r#"{decode_fn}
-/etc/init.d/alqanas-diag-agent stop 2>/dev/null || true
+        r#"/etc/init.d/alqanas-diag-agent stop 2>/dev/null || true
 /etc/init.d/alqanas-diag-agent disable 2>/dev/null || true
 killall alqanas-agent alqanas_diag_agent.sh 2>/dev/null || true
-rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err {bin}
-decode_b64_to_file /tmp/alqanas_agent.b64 {bin}
-DEC_RC=$?
-rm -f /tmp/alqanas_agent.b64
-SZ=$(wc -c < {bin} 2>/dev/null || echo 0)
+rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err
+{prep_bin}
+SZ=$(wc -c < /tmp/alqanas_ag.bin 2>/dev/null || echo 0)
 if [ "$DEC_RC" -ne 0 ] || [ "$SZ" != "{expected_len}" ]; then
-  rm -f {bin}
+  rm -f /tmp/alqanas_ag.bin
   echo "ERR_DECODE:rc=$DEC_RC:size=$SZ:expected={expected_len}"
   exit 1
 fi
-chmod +x {bin}
-{bin} --once > /tmp/alqanas_ag_chk.json 2> /tmp/alqanas_ag_err
+chmod +x /tmp/alqanas_ag.bin
+/tmp/alqanas_ag.bin --once > /tmp/alqanas_ag_chk.json 2> /tmp/alqanas_ag_err
 CHK_RC=$?
 if [ "$CHK_RC" -ne 0 ] || ! grep -q '"v":2' /tmp/alqanas_ag_chk.json 2>/dev/null; then
   ERR_MSG="$(head -c 140 /tmp/alqanas_ag_err 2>/dev/null)"
   ARCH_STR="$(uname -m 2>/dev/null)"
-  rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err {bin}
+  rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err /tmp/alqanas_ag.bin
   echo "ERR_EXEC:rc=$CHK_RC:arch=$ARCH_STR:$ERR_MSG"
   exit 1
 fi
 HEAD_JSON="$(head -c 160 /tmp/alqanas_ag_chk.json 2>/dev/null)"
 rm -f /tmp/alqanas_ag_chk.json /tmp/alqanas_ag_err
+{move_bin}
 printf '%s\n' '{key}' > /etc/alqanas_agent.key && chmod 600 /etc/alqanas_agent.key
 cat << 'EOF_DCONF' > /etc/alqanas_diag_agent.conf
 GW_IP="{gw}"
@@ -983,19 +1038,23 @@ if ! grep -ql 'alqanas-agent' /proc/[0-9]*/cmdline 2>/dev/null && ! pidof alqana
 fi
 echo "$HEAD_JSON"
 echo AGENT_DEPLOY_OK"#,
-        decode_fn = SH_DECODE_B64_FN,
-        bin = bin_dest,
+        prep_bin = prep_bin,
         expected_len = expected_len,
+        move_bin = move_bin,
+        bin = bin_dest,
         key = safe_key,
         gw = safe_gw,
         peer = safe_peer,
     );
-    let (_, out, err) = conn.exec_script(&apply_cmd, 35).await?;
+    let (code, out, err) = conn.exec_script(&apply_cmd, 45).await?;
     if out.contains("AGENT_DEPLOY_OK") {
         log(&format!("  [{}] تم تثبيت وتشغيل alqanas-agent بنجاح ✓", ip));
         Ok(ram_mode)
     } else {
-        let brief = out.lines().chain(err.lines()).filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" | ");
+        let mut brief = out.lines().chain(err.lines()).filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" | ");
+        if brief.is_empty() {
+            brief = format!("exit={}", code);
+        }
         Err(format!("فشل تفعيل alqanas-agent: {}", brief))
     }
 }
@@ -1097,9 +1156,9 @@ async fn deploy_tar_over_ssh_zero_reboot(
     }
 
     let _ = conn.exec_script("rm -f /tmp/alqanas_patch.tar.gz", 10).await;
-    if let Err(e) = upload_b64_chunked(
+    if let Err(e) = upload_binary_via_printf_octal(
         &conn,
-        "/tmp/alqanas_patch.b64",
+        "/tmp/alqanas_patch.tar.gz",
         patch_bytes,
         stop_flag,
         "تم الإيقاف أثناء رفع الباتش",
@@ -1110,14 +1169,10 @@ async fn deploy_tar_over_ssh_zero_reboot(
 
     let expected_len = patch_bytes.len();
     let apply_cmd = format!(
-        r#"{decode_fn}
-decode_b64_to_file /tmp/alqanas_patch.b64 /tmp/alqanas_patch.tar.gz
-DEC_RC=$?
-rm -f /tmp/alqanas_patch.b64
-SZ=$(wc -c < /tmp/alqanas_patch.tar.gz 2>/dev/null || echo 0)
-if [ "$DEC_RC" -ne 0 ] || [ "$SZ" != "{expected_len}" ]; then
+        r#"SZ=$(wc -c < /tmp/alqanas_patch.tar.gz 2>/dev/null || echo 0)
+if [ "$SZ" != "{expected_len}" ]; then
   rm -f /tmp/alqanas_patch.tar.gz
-  echo "ERR_PATCH_DECODE:rc=$DEC_RC:size=$SZ"
+  echo "ERR_PATCH_SIZE:size=$SZ:expected={expected_len}"
   exit 1
 fi
 tar -xzf /tmp/alqanas_patch.tar.gz -C / && \
@@ -1126,7 +1181,6 @@ chmod +x /usr/bin/alqanas_stats.sh /etc/init.d/snmpd 2>/dev/null || true
 /etc/init.d/snmpd enable 2>/dev/null || true
 /etc/init.d/snmpd restart 2>/dev/null || true
 echo DEPLOY_OK"#,
-        decode_fn = SH_DECODE_B64_FN,
         expected_len = expected_len,
     );
     let res = conn.exec_script(&apply_cmd, 40).await;
