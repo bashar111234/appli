@@ -2891,3 +2891,30 @@ pub async fn fetch_mt_web_info(
         is_v7,
     })
 }
+
+/// Fetches live `/ip/neighbor` entries `(ip, mac, identity, platform)` from distribution router for AP auto-discovery.
+pub async fn fetch_neighbor_ap_candidates(db: &Db) -> Vec<(String, String, String, String)> {
+    let Some((dist_ip, api_port, api_user, api_pass)) = extract_dist_mt_creds(db) else {
+        return Vec::new();
+    };
+    let Ok(mut api) = RouterOsClient::connect(&dist_ip, api_port, &api_user, &api_pass).await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Ok(rows) = api
+        .query("/ip/neighbor/print", &["address", "mac-address", "identity", "platform"])
+        .await
+    {
+        for r in rows {
+            let ip = r.get("address").map(|s| s.trim().to_string()).unwrap_or_default();
+            if !validate_ipv4(&ip) {
+                continue;
+            }
+            let mac = norm_mac(r.get("mac-address").map(|s| s.as_str()));
+            let idn = r.get("identity").map(|s| s.trim().to_string()).unwrap_or_default();
+            let plat = r.get("platform").map(|s| s.trim().to_string()).unwrap_or_default();
+            out.push((ip, mac, idn, plat));
+        }
+    }
+    out
+}

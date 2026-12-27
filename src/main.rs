@@ -61,6 +61,7 @@ const TPL_INDEX: &str = include_str!("../assets/templates/index.html");
 const TPL_NOC: &str = include_str!("../assets/templates/noc.html");
 const TPL_DIAG: &str = include_str!("../assets/templates/diag.html");
 const TPL_WIZARD_MODAL: &str = include_str!("../assets/templates/_wizard_modal.html");
+const TPL_SHARED_MODALS: &str = include_str!("../assets/templates/_shared_settings_modals.html");
 const STATIC_CSS: &[u8] = include_bytes!("../assets/static/alqanas-theme.css");
 const STATIC_JS: &[u8] = include_bytes!("../assets/static/alqanas-theme.js");
 
@@ -1105,21 +1106,27 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             .map(|arr| arr.iter().any(|r| r.get("online").and_then(|v| v.as_bool()).unwrap_or(false)))
             .unwrap_or(false);
     let dur = start.elapsed().as_millis() as u64;
+    if mt_payload.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
+        if let Ok(mt_str) = serde_json::to_string(&mt_payload) {
+            state.db.set_setting("noc_last_mt_payload", &mt_str);
+        }
+    }
+    state.db.set_setting("noc_last_poll_ts", &tz_now);
     {
         let mut pm = state.poll_meta.lock().unwrap();
         pm.polling = false;
-    pm.last_poll_ts = tz_now;
-    pm.last_duration_ms = dur;
-    pm.last_poll_instant = Some(Instant::now());
-    pm.cycle_count += 1;
-    if online_cnt > 0 && snmp_ok_cnt == 0 && !mt_any_ok {
-        pm.last_error = format!(
-            "لا توجد استجابة مراقبة من أي جهاز ({} جهاز متصل بالشبكة) — تأكد من مطابقة مفتاح المراقبة والسماح بعنوان IP لهذا الجهاز في المايكروتيك وأجهزة البث.",
-            online_cnt
-        );
-    } else {
-        pm.last_error.clear();
-    }
+        pm.last_poll_ts = tz_now;
+        pm.last_duration_ms = dur;
+        pm.last_poll_instant = Some(Instant::now());
+        pm.cycle_count += 1;
+        if online_cnt > 0 && snmp_ok_cnt == 0 && !mt_any_ok {
+            pm.last_error = format!(
+                "لا توجد استجابة مراقبة من أي جهاز ({} جهاز متصل بالشبكة) — تأكد من مطابقة مفتاح المراقبة والسماح بعنوان IP لهذا الجهاز في المايكروتيك وأجهزة البث.",
+                online_cnt
+            );
+        } else {
+            pm.last_error.clear();
+        }
         pm.mt_payload = mt_payload;
     }
     run_diagnostics_cycle_hook(&state, mt_any_ok).await;
@@ -1235,9 +1242,160 @@ async fn bg_poller_loop(state: Arc<AppState>) {
             let known_ips: Vec<String> = state.db.list_devices().into_iter().filter(|d| d.status != "empty").map(|d| d.ip).collect();
             let _ = mikrotik::refresh_and_save_topology_profile(&state.db, &known_ips).await;
         }
+        // Periodic background discovery of newly added APs (~every 15 cycles)
+        if tick % 15 == 2 && enabled && state.is_setup_done() {
+            auto_discover_new_aps(state.clone()).await;
+        }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(interval.max(20))) => {}
             _ = state.poll_notify.notified() => {}
+        }
+    }
+}
+
+/// Discovers newly added APs in the background from MikroTik `/ip/neighbor` and saved `ap_subnets`,
+/// strictly filtering by AP fingerprint (alqanas-agent / SNMP / LuCI-OpenWrt / TP-Link / Tenda / Dropbear)
+/// so subscriber phones and laptops are never added by mistake.
+async fn auto_discover_new_aps(state: Arc<AppState>) {
+    let mut excl: HashSet<String> = state
+        .db
+        .list_devices()
+        .into_iter()
+        .map(|d| d.ip)
+        .collect();
+    state.exclude_infra_ips(&mut excl);
+
+    let mut cands: Vec<String> = Vec::new();
+    let mut neigh_meta: HashMap<String, (String, String, String)> = HashMap::new();
+    for (ip, mac, idn, plat) in mikrotik::fetch_neighbor_ap_candidates(&state.db).await {
+        let low_p = plat.to_lowercase();
+        if low_p.contains("mikrotik") || low_p.contains("routeros") {
+            continue;
+        }
+        if !excl.contains(&ip) && !ip.ends_with(".1") {
+            neigh_meta.insert(ip.clone(), (mac, idn, plat));
+            cands.push(ip);
+        }
+    }
+
+    let mut sub_list: Vec<String> = serde_json::from_str(&state.db.get_setting("setup_ap_subnets", "[]")).unwrap_or_default();
+    let raw_subs = state.db.get_setting("ap_subnets", "");
+    for ln in raw_subs.lines() {
+        let t = ln.trim().to_string();
+        if !t.is_empty() && !sub_list.contains(&t) {
+            sub_list.push(t);
+        }
+    }
+    if !sub_list.is_empty() {
+        if let Ok(expanded) = expand_targets(&sub_list, &excl) {
+            for ip in expanded.into_iter().take(260) {
+                if !neigh_meta.contains_key(&ip) && cands.len() < 300 {
+                    cands.push(ip);
+                }
+            }
+        }
+    }
+    if cands.is_empty() {
+        return;
+    }
+
+    let comm = state.monitor_key();
+    let sem = Arc::new(Semaphore::new(24));
+    let tz_now = state.now_str();
+    let mut handles = Vec::new();
+    for ip in cands {
+        let permit = sem.clone().acquire_owned().await.unwrap();
+        let comm_c = comm.clone();
+        let nmeta = neigh_meta.get(&ip).cloned();
+        handles.push(tokio::spawn(async move {
+            let _p = permit;
+            let ag = snmp::poll_alqanas_agent(&ip, &comm_c, 450).await;
+            let snmp_ok_res = if ag.is_none() {
+                snmp::check_snmp_alqanas(&ip, &comm_c).await
+            } else {
+                String::new()
+            };
+            let has_ag = ag.is_some();
+            let has_snmp = snmp_ok_res.contains('=');
+            let http_open = ubus::tcp_open(&ip, 80, 500, 1).await;
+            let fp = if !has_ag && !has_snmp && http_open {
+                ubus::probe_http_fingerprint(&ip).await
+            } else {
+                json!({})
+            };
+            let is_owrt = fp.get("is_openwrt").and_then(|v| v.as_bool()).unwrap_or(false);
+            let vendor = fp.get("vendor").and_then(|v| v.as_str()).unwrap_or("");
+            let ssh_banner = if !has_ag && !has_snmp && !is_owrt && vendor.is_empty() {
+                ubus::check_ssh_banner(&ip, 1000, 1).await
+            } else {
+                String::new()
+            };
+            let is_ap = has_ag
+                || has_snmp
+                || is_owrt
+                || matches!(vendor, "TP-Link" | "Tenda" | "Ubiquiti" | "Mercusys")
+                || ssh_banner.to_lowercase().contains("dropbear");
+            if !is_ap {
+                return None;
+            }
+            let host = ag
+                .as_ref()
+                .and_then(|v| v.get("host").and_then(|x| x.as_str()))
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| nmeta.as_ref().map(|x| x.1.clone()).filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| ip.clone());
+            let model_grp = if !vendor.is_empty() {
+                vendor.to_string()
+            } else if is_owrt || has_ag || ssh_banner.to_lowercase().contains("dropbear") {
+                nmeta.as_ref().map(|x| x.2.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "OpenWrt (مكتشف تلقائياً)".to_string())
+            } else {
+                "جهاز شبكة (SNMP)".to_string()
+            };
+            let status = if has_ag || has_snmp { "provisioned" } else { "discovered" };
+            Some((ip, host, model_grp, status.to_string(), has_ag || has_snmp))
+        }));
+    }
+
+    let mut discovered_list = Vec::new();
+    for h in handles {
+        if let Ok(Some((ip, host, model_grp, status, has_mon))) = h.await {
+            let mut m = serde_json::Map::new();
+            m.insert("hostname".into(), json!(host));
+            m.insert("model_group".into(), json!(model_grp));
+            m.insert("status".into(), json!(status));
+            m.insert("has_snmpd".into(), json!(if has_mon { 1 } else { 0 }));
+            m.insert("last_note".into(), json!("تم اكتشاف أكسس جديد تلقائياً بالشبكة"));
+            state.db.upsert_device_map(&ip, &m, &tz_now);
+            state.db.add_snmp_event(
+                &tz_now,
+                &ip,
+                &host,
+                "auto_discover",
+                "info",
+                &format!("تم اكتشاف أكسس جديد تلقائياً ({} — {})", host, model_grp),
+            );
+            discovered_list.push((ip, host, model_grp));
+        }
+    }
+
+    if !discovered_list.is_empty() {
+        let tg_tok = state.db.get_telegram_token();
+        let tg_chat = state.db.get_setting("telegram_chat_id", "");
+        let brand = state.db.get_setting("brand_network_name", "");
+        if !tg_tok.is_empty() && !tg_chat.is_empty() {
+            let summary: Vec<String> = discovered_list
+                .iter()
+                .take(8)
+                .map(|(ip, h, mg)| format!("• {} ({} — {})", ip, h, mg))
+                .collect();
+            let msg = format!(
+                "🔍 تم اكتشاف {} أكسس جديد في الشبكة تلقائياً:\n{}\nافتح لوحة الإدارة لتفعيله وفحصه.",
+                discovered_list.len(),
+                summary.join("\n")
+            );
+            let k_key = format!("auto_disc_{}", discovered_list[0].0);
+            telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand, &tz_now, "auto_discover", &k_key, &msg, 300);
         }
     }
 }
@@ -1567,6 +1725,10 @@ async fn page_noc(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     let pm = state.poll_meta.lock().unwrap();
     let iv = pm.interval;
     drop(pm);
+    let init_noc = build_noc_payload(&state, root);
+    let init_noc_json = serde_json::to_string(&init_noc)
+        .unwrap_or_else(|_| "{}".to_string())
+        .replace("</", "<\\/");
     let tpl = state.jinja.get_template("noc.html").unwrap();
     let html = tpl.render(context! {
         brand => state.db.get_brand_settings(),
@@ -1579,6 +1741,7 @@ async fn page_noc(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         default_interval => iv,
         proxy_allowed => (root || state.is_proxy_allowed_for_admin()),
         proxy_allow_admin => state.is_proxy_allowed_for_admin(),
+        initial_noc_json => init_noc_json,
         app_version => APP_VERSION,
         report_footer => FIXED_REPORT_FOOTER,
     }).unwrap_or_default();
@@ -4940,12 +5103,16 @@ async fn main() {
     jinja.add_template("noc.html", TPL_NOC).expect("noc.html");
     jinja.add_template("diag.html", TPL_DIAG).expect("diag.html");
     jinja.add_template("_wizard_modal.html", TPL_WIZARD_MODAL).expect("_wizard_modal.html");
+    jinja.add_template("_shared_settings_modals.html", TPL_SHARED_MODALS).expect("_shared_settings_modals.html");
 
     let init_interval = db
         .get_setting("snmp_interval", &cfg.default_poll_interval.to_string())
         .parse::<u64>()
         .unwrap_or(cfg.default_poll_interval)
         .clamp(20, 600);
+    let saved_mt_payload: Value = serde_json::from_str(&db.get_setting("noc_last_mt_payload", ""))
+        .unwrap_or_else(|_| json!({"enabled": false, "waiting": true}));
+    let saved_poll_ts = db.get_setting("noc_last_poll_ts", "");
 
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
@@ -4961,12 +5128,12 @@ async fn main() {
             polling: false,
             poll_done: 0,
             poll_total: 0,
-            last_poll_ts: String::new(),
+            last_poll_ts: saved_poll_ts,
             last_duration_ms: 0,
             last_poll_instant: None,
             cycle_count: 0,
             last_error: String::new(),
-            mt_payload: json!({"enabled": false, "waiting": true}),
+            mt_payload: saved_mt_payload,
         }),
         poll_notify: Notify::new(),
         last_plan: Mutex::new(json!({"wave": "custom", "options": {}, "created_at": "", "plans": [], "rules_summary": []})),
@@ -5817,10 +5984,13 @@ async fn run_single_diag_agent_deploy(
                 "gw_ip": gw,
                 "peer_ip": peer,
             }),
-            Err(ref e) if e == "no_matching_agent_binary" => {
-                let sh_res = diagnostics::collector::deploy_agent_to_targets(vec![ip.clone()], (*creds).clone(), &tree, Some(gw.clone())).await;
-                sh_res.into_iter().next().unwrap_or_else(|| json!({"ip": ip, "ok": false, "error": "deploy_failed"}))
-            }
+            Err(ref e) if e == "no_matching_agent_binary" => json!({
+                "ip": ip,
+                "ok": false,
+                "gw_ip": gw,
+                "peer_ip": peer,
+                "error": "لم يتم العثور على نسخة وكيل alqanas-agent مطابقة لمعمارية الجهاز"
+            }),
             Err(e) => json!({
                 "ip": ip,
                 "ok": false,

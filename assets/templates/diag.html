@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>أعطال الشبكة وخريطة الصناديق — القناص</title>
 <link rel="stylesheet" href="/static/alqanas-theme.css">
 <script src="/static/alqanas-theme.js"></script>
@@ -163,6 +164,8 @@
     <div class="diag-actions">
       <a class="sbtn ok" href="/noc">📡 المراقبة الحية</a>
       <a class="sbtn alt" href="/">🛠️ الفحص والإصلاح</a>
+      <button class="sbtn alt" type="button" onclick="openMtSettingsModal()">🖧 المايكروتيك</button>
+      <button class="sbtn alt" type="button" onclick="openApCredsModal()">🔑 الأكسسات</button>
       <button class="sbtn indigo" onclick="exportPdfReport()">📄 طباعة تقرير</button>
       {% if is_root %}
       <button class="sbtn alt" onclick="exportJsonReport()">⬇ JSON</button>
@@ -444,7 +447,12 @@ function safeSeverity(sev) {
 
 function faultInfo(code, fallbackAction) {
   const f = FAULT_AR[code];
-  if (f) return f;
+  if (f) {
+    return {
+      title: f.title,
+      action: (fallbackAction && String(fallbackAction).trim()) ? fallbackAction : f.action
+    };
+  }
   return { title: code || 'تنبيه تشخيصي', action: fallbackAction || '' };
 }
 
@@ -866,5 +874,6 @@ async function ackCfg(ip) {
 refreshAll();
 fetch('/api/diag/deploy_status').then(r => r.json()).then(st => { if (st && st.ok && st.running) pollDeployStatusLoop(); }).catch(() => {});
 </script>
+{% include '_shared_settings_modals.html' %}
 </body>
 </html>

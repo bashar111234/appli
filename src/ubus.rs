@@ -336,6 +336,11 @@ pub async fn upload_patch_bytes(ip: &str, sid: &str, patch_bytes: Vec<u8>) -> Re
         );
         let _ = write!(
             body,
+            "--{0}\r\nContent-Disposition: form-data; name=\"filemode\"\r\n\r\n0600\r\n",
+            boundary
+        );
+        let _ = write!(
+            body,
             "--{0}\r\nContent-Disposition: form-data; name=\"filedata\"; filename=\"backup.tar.gz\"\r\nContent-Type: application/gzip\r\n\r\n",
             boundary
         );
@@ -448,6 +453,297 @@ pub async fn unlock_ssh_live_ubus(ip: &str, sid: &str) -> Result<String, String>
         }
     }
     Err("لم يستجب منفذ SSH بعد إعادة تشغيل dropbear".into())
+}
+
+/// Checks `session.access` ACL for a given object/function via OpenWrt `ubus`.
+#[allow(dead_code)]
+pub async fn ubus_access(ip: &str, sid: &str, scope: &str, obj: &str, func: &str) -> bool {
+    if let Ok(r) = ubus_call(
+        ip,
+        sid,
+        "session",
+        "access",
+        json!({"scope": scope, "object": obj, "function": func}),
+        4000,
+    )
+    .await
+    {
+        return r.get(0).and_then(|v| v.as_i64()) == Some(0)
+            && r.get(1)
+                .and_then(|v| v.get("access"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+    }
+    false
+}
+
+/// Strategy L1 (Zero-Reboot): writes ephemeral Ed25519 pubkey directly into `/etc/dropbear/authorized_keys`
+/// via `ubus file.write` and restarts `dropbear`, allowing root SSH login without knowing root password.
+pub async fn unlock_ssh_l1_pubkey_ubus(ip: &str, sid: &str, pub_openssh: &str) -> Result<String, String> {
+    let mut existing = String::new();
+    if let Ok(r) = ubus_call(
+        ip,
+        sid,
+        "file",
+        "read",
+        json!({"path": "/etc/dropbear/authorized_keys"}),
+        4500,
+    )
+    .await
+    {
+        if r.get(0).and_then(|v| v.as_i64()) == Some(0) {
+            if let Some(d) = r.get(1).and_then(|v| v.get("data")).and_then(|v| v.as_str()) {
+                existing = d.to_string();
+            }
+        }
+    }
+    let clean_pub = pub_openssh.trim();
+    let mut new_data = existing.clone();
+    if !existing.contains(clean_pub) {
+        if !new_data.is_empty() && !new_data.ends_with('\n') {
+            new_data.push('\n');
+        }
+        new_data.push_str(clean_pub);
+        new_data.push('\n');
+    }
+
+    let rw = ubus_call(
+        ip,
+        sid,
+        "file",
+        "write",
+        json!({"path": "/etc/dropbear/authorized_keys", "data": new_data, "mode": 384}),
+        5500,
+    )
+    .await?;
+    if rw.get(0).and_then(|v| v.as_i64()) != Some(0) {
+        return Err(format!("رفض ubus file.write على authorized_keys: {}", rw));
+    }
+
+    let _ = ubus_call(
+        ip,
+        sid,
+        "luci",
+        "setInitAction",
+        json!({"name": "dropbear", "action": "enable"}),
+        5000,
+    )
+    .await;
+    let _ = ubus_call(
+        ip,
+        sid,
+        "luci",
+        "setInitAction",
+        json!({"name": "dropbear", "action": "restart"}),
+        7000,
+    )
+    .await;
+
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let banner = check_ssh_banner(ip, 2500, 1).await;
+        if !banner.is_empty() {
+            return Ok(banner);
+        }
+    }
+    Err("تمت كتابة المفتاح عبر L1 لكن منفذ SSH لا يستجيب".into())
+}
+
+/// Strategy L3 (Zero-Reboot): triggers `/etc/init.d/dropbear enable` + `restart` directly via `ubus file.exec`.
+pub async fn unlock_ssh_l3_file_exec(ip: &str, sid: &str) -> Result<String, String> {
+    let _ = ubus_call(
+        ip,
+        sid,
+        "file",
+        "exec",
+        json!({"command": "/etc/init.d/dropbear", "params": ["enable"]}),
+        6000,
+    )
+    .await;
+    let r2 = ubus_call(
+        ip,
+        sid,
+        "file",
+        "exec",
+        json!({"command": "/etc/init.d/dropbear", "params": ["restart"]}),
+        7000,
+    )
+    .await?;
+    if r2.get(0).and_then(|v| v.as_i64()) != Some(0) {
+        return Err(format!("رفض ubus file.exec على dropbear: {}", r2));
+    }
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let banner = check_ssh_banner(ip, 2500, 1).await;
+        if !banner.is_empty() {
+            return Ok(banner);
+        }
+    }
+    Err("تم تنفيذ L3 file.exec لكن منفذ SSH مغلق".into())
+}
+
+/// Three-tier reboot via `ubus`: `system.reboot` -> `rpc-sys.reboot` -> `file.exec /sbin/reboot`.
+pub async fn ubus_reboot_3tier(ip: &str, sid: &str) -> Result<&'static str, String> {
+    let mut trace = Vec::new();
+    for (obj, meth, params, label) in [
+        ("system", "reboot", json!({}), "system.reboot"),
+        ("rpc-sys", "reboot", json!({}), "rpc-sys.reboot"),
+        ("file", "exec", json!({"command": "/sbin/reboot", "params": []}), "file.exec:/sbin/reboot"),
+    ] {
+        match ubus_call(ip, sid, obj, meth, params, 8000).await {
+            Ok(v) if v.get(0).and_then(|x| x.as_i64()) == Some(0) => return Ok(label),
+            Ok(v) => trace.push(format!("{}={}", label, v)),
+            Err(e) => trace.push(format!("{}=err({})", label, e)),
+        }
+    }
+    Err(format!("تعذر إعادة التشغيل بكل المسارات ({})", trace.join("; ")))
+}
+
+/// Reads `/overlay` available KiB using `df -k /overlay` or `luci.getMountPoints`.
+pub async fn get_overlay_free_kb_ubus(ip: &str, sid: &str) -> Option<i64> {
+    if let Ok(df_r) = ubus_call(
+        ip,
+        sid,
+        "file",
+        "exec",
+        json!({"command": "/bin/df", "params": ["-k", "/overlay"]}),
+        5000,
+    )
+    .await
+    {
+        if let Some(out) = df_r.get(1).and_then(|v| v.get("stdout")).and_then(|v| v.as_str()) {
+            for ln in out.lines() {
+                if ln.contains("/overlay") {
+                    if let Some(kb) = ln.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
+                        return Some(kb);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mp) = ubus_call(ip, sid, "luci", "getMountPoints", json!({}), 5000).await {
+        if let Some(arr) = mp.get(1).and_then(|v| v.get("result")).and_then(|v| v.as_array()) {
+            for item in arr {
+                if item.get("mount").and_then(|v| v.as_str()) == Some("/overlay") {
+                    if let Some(free_b) = item.get("free").and_then(|v| v.as_i64()) {
+                        return Some(free_b / 1024);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves real OpenWrt version, opkg architecture, and target even on rebranded firmwares
+/// using 3 layers: `distfeeds.conf`/`opkg.conf` -> `kernel` -> `board.system`.
+pub async fn resolve_openwrt_ver_arch_ubus(
+    ip: &str,
+    sid: &str,
+    raw_target: &str,
+    fw_version: &str,
+    kernel: &str,
+    board_system: &str,
+) -> (Option<String>, Option<String>, String) {
+    let target_to_arch = |t: &str| -> Option<&'static str> {
+        match t.trim() {
+            "ramips/mt7621" | "ramips/mt7620" | "ramips/mt76x8" => Some("mipsel_24kc"),
+            "ath79/generic" | "ar71xx/generic" => Some("mips_24kc"),
+            "mediatek/mt7622" | "mediatek/filogic" => Some("aarch64_cortex-a53"),
+            "ipq40xx/generic" => Some("arm_cortex-a7_neon-vfpv4"),
+            "ipq806x/generic" => Some("arm_cortex-a15_neon-vfpv4"),
+            _ => None,
+        }
+    };
+
+    let mut real_target = if target_to_arch(raw_target).is_some() {
+        raw_target.trim().to_string()
+    } else {
+        String::new()
+    };
+    let mut arch: Option<String> = target_to_arch(&real_target).map(|s| s.to_string());
+    let mut owrt_ver: Option<String> = Regex::new(r"(\d+\.\d+\.\d+)")
+        .ok()
+        .and_then(|re| re.captures(fw_version))
+        .map(|c| c[1].to_string());
+
+    if arch.is_none() || real_target.is_empty() || owrt_ver.is_none() {
+        for path in ["/etc/opkg/distfeeds.conf", "/etc/opkg.conf"] {
+            if let Ok(fr) = ubus_call(ip, sid, "file", "read", json!({"path": path}), 4500).await {
+                if fr.get(0).and_then(|v| v.as_i64()) == Some(0) {
+                    let txt = fr.get(1).and_then(|v| v.get("data")).and_then(|v| v.as_str()).unwrap_or("");
+                    if owrt_ver.is_none() {
+                        owrt_ver = Regex::new(r"releases/(\d+\.\d+\.\d+)/")
+                            .ok()
+                            .and_then(|re| re.captures(txt))
+                            .map(|c| c[1].to_string());
+                    }
+                    if real_target.is_empty() {
+                        if let Some(m) = Regex::new(r"targets/([a-z0-9_-]+/[a-z0-9_-]+)/packages")
+                            .ok()
+                            .and_then(|re| re.captures(txt))
+                        {
+                            real_target = m[1].to_string();
+                        }
+                    }
+                    if arch.is_none() {
+                        if let Some(m) = Regex::new(r"packages/([a-z0-9_-]+)/base")
+                            .ok()
+                            .and_then(|re| re.captures(txt))
+                        {
+                            arch = Some(m[1].to_string());
+                        }
+                    }
+                    if arch.is_none() {
+                        if let Ok(re) = Regex::new(r"(?m)^arch\s+([a-z0-9_-]+)\s+\d+") {
+                            for cap in re.captures_iter(txt) {
+                                let cand = &cap[1];
+                                if cand != "all" && cand != "noarch" {
+                                    arch = Some(cand.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !real_target.is_empty() && arch.is_none() {
+            arch = target_to_arch(&real_target).map(|s| s.to_string());
+        }
+    }
+
+    if owrt_ver.is_none() {
+        owrt_ver = if kernel.starts_with("5.10.") {
+            Some("22.03.5".into())
+        } else if kernel.starts_with("5.15.") {
+            Some("23.05.5".into())
+        } else if kernel.starts_with("5.4.") {
+            Some("21.02.5".into())
+        } else if kernel.starts_with("6.6.") {
+            Some("24.10.0".into())
+        } else {
+            None
+        };
+    }
+
+    if arch.is_none() {
+        let sys_low = board_system.to_lowercase();
+        if sys_low.contains("armv7") || sys_low.contains("cortex-a7") {
+            arch = Some("arm_cortex-a7_neon-vfpv4".into());
+            if real_target.is_empty() {
+                real_target = "ipq40xx/generic".into();
+            }
+        } else if ["mt7621", "mt7620", "mt7628", "mt7688"].iter().any(|k| sys_low.contains(k)) {
+            arch = Some("mipsel_24kc".into());
+        } else if sys_low.contains("aarch64") || sys_low.contains("armv8") || sys_low.contains("cortex-a53") {
+            arch = Some("aarch64_cortex-a53".into());
+        } else if ["mips 24kc", "qca9", "ar9"].iter().any(|k| sys_low.contains(k)) {
+            arch = Some("mips_24kc".into());
+        }
+    }
+
+    (owrt_ver, arch, real_target)
 }
 
 pub async fn close_ssh_live_ubus(ip: &str, sid: &str) -> bool {

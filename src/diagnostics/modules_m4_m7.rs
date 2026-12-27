@@ -804,24 +804,36 @@ pub fn evaluate_m7_rf(aps: &mut HashMap<String, ApDiagState>, topo: &TopologyTre
             let is_clean_load = rf.busy_pct >= 75.0 && rf.self_tx_pct >= 40.0 && rf.tx_retry_pct < 15.0;
 
             // Self-interference: 40MHz on 2.4G OR parent/child/same-box AP sharing identical channel with high busy/retry
-            let mut adj_conflict = false;
-            if let Some(ref b) = bid {
-                if let Some(box_node) = topo.boxes.get(b) {
-                    if let Some(ref pid) = box_node.parent_box_id {
-                        if let Some(ch_map) = box_channels.get(&(pid.clone(), band.clone())) {
-                            if ch_map.contains_key(&rf.channel) && rf.channel > 0 {
-                                adj_conflict = true;
+            let mut conflict_peers: Vec<String> = Vec::new();
+            if rf.channel > 0 {
+                if let Some(ref b) = bid {
+                    if let Some(box_node) = topo.boxes.get(b) {
+                        if let Some(ref pid) = box_node.parent_box_id {
+                            if let Some(ch_map) = box_channels.get(&(pid.clone(), band.clone())) {
+                                if let Some(peers) = ch_map.get(&rf.channel) {
+                                    for p in peers {
+                                        if p != &ap_ip && !conflict_peers.contains(p) {
+                                            conflict_peers.push(p.clone());
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                    if let Some(ch_map) = box_channels.get(&(b.clone(), band.clone())) {
-                        if ch_map.get(&rf.channel).map(|v| v.len() >= 2).unwrap_or(false) {
-                            adj_conflict = true;
+                        if let Some(ch_map) = box_channels.get(&(b.clone(), band.clone())) {
+                            if let Some(peers) = ch_map.get(&rf.channel) {
+                                for p in peers {
+                                    if p != &ap_ip && !conflict_peers.contains(p) {
+                                        conflict_peers.push(p.clone());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            let is_self_int = (band == "2.4G" && rf.width_mhz >= 40 && (rf.busy_pct >= 60.0 || rf.tx_retry_pct >= 25.0))
+            let adj_conflict = !conflict_peers.is_empty();
+            let is_40mhz_2g = band == "2.4G" && rf.width_mhz >= 40;
+            let is_self_int = (is_40mhz_2g && (rf.busy_pct >= 60.0 || rf.tx_retry_pct >= 25.0))
                 || (adj_conflict && (rf.busy_pct >= 60.0 || rf.tx_retry_pct >= 25.0));
 
             // Bad client drag: clean air + high busy/retry + 1-2 weak clients (<= -82dBm) causing >=50% retries
@@ -893,6 +905,26 @@ pub fn evaluate_m7_rf(aps: &mut HashMap<String, ApDiagState>, topo: &TopologyTre
                     suppressed_by: None,
                 });
             } else if self_hits >= 3 {
+                let peers_str = conflict_peers.join("، ");
+                let exact_action = if is_40mhz_2g && adj_conflict {
+                    format!(
+                        "عرض القناة 40MHz على 2.4G مع تطابق القناة {} مع ({}) — حوّل لـ 20MHz ووزّع القنوات (1 / 6 / 11).",
+                        rf.channel, peers_str
+                    )
+                } else if is_40mhz_2g {
+                    format!(
+                        "عرض القناة الحالي {}MHz على 2.4GHz (القناة {}) يسبب تداخلاً ذاتياً (إشغال {:.0}% / إعادة إرسال {:.0}%) — حوّل العرض إلى 20MHz.",
+                        rf.width_mhz, rf.channel, rf.busy_pct, rf.tx_retry_pct
+                    )
+                } else {
+                    format!(
+                        "نفس القناة {} ({}MHz) مستخدمة بالتزامن في أكسس مجاور ({}) — بدّل قناة أحدهما ({}) وخفّض TX Power عند الحاجة.",
+                        rf.channel,
+                        rf.width_mhz,
+                        peers_str,
+                        if band == "2.4G" { "وزّع 1 / 6 / 11" } else { "اختر قناة غير متداخلة" }
+                    )
+                };
                 verdicts.push(Verdict {
                     fault_code: "RF_SELF_INTERFERENCE".into(),
                     module_id: "M7_RF_INTERFERENCE".into(),
@@ -900,8 +932,17 @@ pub fn evaluate_m7_rf(aps: &mut HashMap<String, ApDiagState>, topo: &TopologyTre
                     scope: "RF".into(),
                     target_id: format!("{}:{}", ap_ip, band),
                     confidence: 95,
-                    evidence: json!({"band": band, "channel": rf.channel, "width_mhz": rf.width_mhz, "busy_pct": rf.busy_pct.round()}),
-                    action: format!("تداخل ذاتي على {} القناة {} (عرض {}MHz) — وزّع القنوات (1/6/11 لـ 2.4G) وخفّض TX Power.", band, rf.channel, rf.width_mhz),
+                    evidence: json!({
+                        "band": band,
+                        "channel": rf.channel,
+                        "width_mhz": rf.width_mhz,
+                        "busy_pct": rf.busy_pct.round(),
+                        "tx_retry_pct": rf.tx_retry_pct.round(),
+                        "width_40mhz": is_40mhz_2g,
+                        "same_channel_conflict": adj_conflict,
+                        "conflict_peers": conflict_peers,
+                    }),
+                    action: exact_action,
                     branch: Some(br.clone()),
                     box_id: bid.clone(),
                     dashboard_only: true,
@@ -958,4 +999,80 @@ pub fn evaluate_m7_rf(aps: &mut HashMap<String, ApDiagState>, topo: &TopologyTre
     }
 
     verdicts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::models::{ApDiagState, BoxNode, RfBandSample, TopologyInput};
+
+    #[test]
+    fn test_m7_self_interference_exact_cause_and_peers() {
+        let mut topo_in = TopologyInput::default();
+        topo_in.boxes.push(BoxNode {
+            id: "box1".into(),
+            name: "صندوق التجربة".into(),
+            location_note: String::new(),
+            line_name: "L1".into(),
+            bridge_port: "ether2".into(),
+            parent_box_id: None,
+            maintenance_until: 0,
+        });
+        topo_in.ap_to_box.insert("10.0.2.69".into(), "box1".into());
+        topo_in.ap_to_box.insert("10.0.2.70".into(), "box1".into());
+        let topo = TopologyTree::build(topo_in);
+
+        let mut ap1 = ApDiagState {
+            ip: "10.0.2.69".into(),
+            alive: true,
+            tier: "A".into(),
+            ..Default::default()
+        };
+        ap1.rf_bands.insert(
+            "2.4G".into(),
+            RfBandSample {
+                channel: 6,
+                width_mhz: 20,
+                busy_pct: 68.0,
+                noise_dbm: -92,
+                tx_retry_pct: 30.0,
+                ..Default::default()
+            },
+        );
+        let mut ap2 = ApDiagState {
+            ip: "10.0.2.70".into(),
+            alive: true,
+            tier: "A".into(),
+            ..Default::default()
+        };
+        ap2.rf_bands.insert(
+            "2.4G".into(),
+            RfBandSample {
+                channel: 6,
+                width_mhz: 20,
+                busy_pct: 55.0,
+                noise_dbm: -92,
+                tx_retry_pct: 18.0,
+                ..Default::default()
+            },
+        );
+
+        let mut aps = HashMap::new();
+        aps.insert("10.0.2.69".into(), ap1);
+        aps.insert("10.0.2.70".into(), ap2);
+
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            out = evaluate_m7_rf(&mut aps, &topo);
+        }
+        let v = out
+            .iter()
+            .find(|x| x.fault_code == "RF_SELF_INTERFERENCE" && x.target_id == "10.0.2.69:2.4G")
+            .expect("should emit RF_SELF_INTERFERENCE");
+        assert_eq!(v.evidence["width_40mhz"], json!(false));
+        assert_eq!(v.evidence["same_channel_conflict"], json!(true));
+        assert_eq!(v.evidence["conflict_peers"], json!(["10.0.2.70"]));
+        assert!(v.action.contains("10.0.2.70"));
+        assert!(!v.action.contains("40MHz"));
+    }
 }

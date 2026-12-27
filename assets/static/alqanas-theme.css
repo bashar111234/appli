@@ -919,3 +919,24 @@ input[type="text"], input[type="number"], input[type="password"], input[type="da
   display: inline-flex; align-items: center; justify-content: center;
 }
 .aq-pass-eye:hover { background: var(--surface-inset); color: var(--text); }
+
+/* Skeleton Shimmer Loading for Instant Perceived Response */
+@keyframes aqShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.aq-skel {
+  background: linear-gradient(90deg, var(--surface-inset) 25%, rgba(148, 163, 184, 0.16) 50%, var(--surface-inset) 75%);
+  background-size: 200% 100%;
+  animation: aqShimmer 1.35s ease-in-out infinite;
+  border-radius: 8px;
+}
+.aq-skel-card {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 13px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}

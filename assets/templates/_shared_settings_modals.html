@@ -1,0 +1,301 @@
+<style>
+  .aq-sh-overlay{
+    display:none;position:fixed;inset:0;z-index:1120;
+    background:rgba(2,6,23,.78);backdrop-filter:blur(6px);
+    align-items:center;justify-content:center;padding:14px;
+  }
+  .aq-sh-box{
+    background:var(--surface,#0f172a);color:var(--text,#f1f5f9);
+    border:1px solid var(--border-strong,rgba(255,255,255,.16));
+    border-radius:16px;width:100%;max-height:90vh;overflow:auto;padding:18px;
+    box-shadow:0 22px 58px rgba(0,0,0,.48);
+  }
+  .aq-sh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+  .aq-sh-fld{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted,#94a3b8)}
+  .aq-sh-fld input,.aq-sh-fld textarea{
+    background:var(--input-bg,var(--surface-inset,#0b1220));
+    color:var(--text,#f1f5f9);border:1px solid var(--border-strong,#334155);
+    border-radius:9px;padding:8px 10px;font-family:inherit;font-size:13px;min-height:38px;
+  }
+</style>
+
+<!-- SHARED MODAL: AP Credentials & Subnets -->
+<div id="apCredsModal" class="aq-sh-overlay" onclick="if(event.target===this)this.style.display='none'">
+  <div class="aq-sh-box" style="max-width:640px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px">
+      <h3 style="margin:0;font-size:16px;color:#38bdf8">🔑 إعدادات الاتصال بالأكسسات وكلمات المرور</h3>
+      <button type="button" class="btn btn-sm" onclick="document.getElementById('apCredsModal').style.display='none'">✕ إغلاق</button>
+    </div>
+    <div style="margin-bottom:12px">
+      <label class="aq-sh-fld">نطاقات عناوين الأكسسات (مثال: 10.0.2.2-115 أو 10.0.2.0/24 — سطر لكل نطاق)
+        <textarea id="apSubnetsInp" rows="2" class="mono" style="direction:ltr"></textarea>
+      </label>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <strong style="font-size:13px">حسابات وكلمات مرور أجهزة البث المحفوظة</strong>
+      <button type="button" class="btn btn-sm" onclick="addApCredRow('root','')">+ إضافة كلمة مرور</button>
+    </div>
+    <div id="apCredRows" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"></div>
+    <div id="apCredMsg" style="font-size:12.5px;margin-bottom:10px;color:#34d399"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+      <button type="button" class="btn" onclick="document.getElementById('apCredsModal').style.display='none'">إلغاء</button>
+      <button type="button" class="btn btn-emerald" onclick="saveApCredsModal()">💾 حفظ إعدادات الأكسسات</button>
+    </div>
+  </div>
+</div>
+
+<!-- SHARED MODAL: MikroTik Core & Admin Bypass Settings -->
+<div id="mtSettingsModal" class="aq-sh-overlay" onclick="if(event.target===this) closeMtSettingsModal()">
+  <div class="aq-sh-box" style="max-width:780px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px">
+      <div>
+        <h3 style="margin:0;color:#2dd4bf;font-size:16px">🖧 إعدادات ربط راوترات المايكروتيك (الدمج والتوزيع) وأجهزة الإدارة</h3>
+        <div style="font-size:11.5px;color:var(--muted,#94a3b8);margin-top:2px">{% if is_root %}مراقبة فائقة الخفة (SNMP للدمج والتوزيع + API قراءة فقط على 8728 لقائمة المتصلين){% else %}مراقبة فائقة الخفة لراوترات الدمج والتوزيع وقائمة المتصلين{% endif %}</div>
+      </div>
+      <button type="button" class="btn btn-sm" onclick="closeMtSettingsModal()">✕ إغلاق</button>
+    </div>
+    <div id="mtSettingsBody">جاري التحميل...</div>
+  </div>
+</div>
+
+<script>
+function _aqShEsc(s){
+  if(typeof window.escapeHtml === 'function') return window.escapeHtml(s);
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+function _aqShHdrs(isJson){
+  const m = document.querySelector('meta[name="csrf-token"]');
+  const h = isJson ? {'Content-Type':'application/json'} : {};
+  if(m && m.content) h['X-CSRF-Token'] = m.content;
+  else if(typeof CSRF_TOKEN === 'string' && CSRF_TOKEN) h['X-CSRF-Token'] = CSRF_TOKEN;
+  return h;
+}
+
+function addApCredRow(user, pass){
+  const wrap = document.getElementById('apCredRows');
+  const row = document.createElement('div');
+  row.className = 'ap-cred-row';
+  row.style.cssText = 'display:grid;grid-template-columns:110px 1fr auto auto;gap:6px;align-items:center';
+  row.innerHTML = `<input class="ap-u mono" value="${(user||'root').replace(/"/g,'&quot;')}" placeholder="root" style="padding:8px;border-radius:9px;border:1px solid var(--border,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)">
+    <input class="ap-p mono" type="password" value="${(pass||'').replace(/"/g,'&quot;')}" placeholder="كلمة المرور" style="padding:8px;border-radius:9px;border:1px solid var(--border,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)">
+    <button type="button" class="btn btn-sm" onclick="const i=this.previousElementSibling;i.type=i.type==='password'?'text':'password';this.textContent=i.type==='text'?'إخفاء':'إظهار'">إظهار</button>
+    <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">✕</button>`;
+  wrap.appendChild(row);
+}
+async function openApCredsModal(){
+  const m = document.getElementById('apCredsModal');
+  const wrap = document.getElementById('apCredRows');
+  const msg = document.getElementById('apCredMsg');
+  m.style.display = 'flex'; wrap.innerHTML = ''; msg.textContent = 'جاري التحميل...';
+  try{
+    const r = await fetch('/api/settings/ap_credentials');
+    const j = await r.json();
+    document.getElementById('apSubnetsInp').value = j.subnets || (j.subnet ? j.subnet + '.2-115' : '');
+    let cnt = 0;
+    (j.groups || []).forEach(g => (g.passwords || []).forEach(pw => { addApCredRow(g.username, pw); cnt++; }));
+    if(!cnt) addApCredRow('root', '');
+    msg.textContent = cnt ? ('تم تحميل ' + cnt + ' كلمة مرور فعلية محفوظة') : 'لا توجد كلمات مرور صالحة حالياً — أضف كلمات المرور واضغط حفظ.';
+  }catch(e){ msg.textContent = 'خطأ: ' + e.message; }
+}
+async function saveApCredsModal(){
+  const msg = document.getElementById('apCredMsg');
+  const map = {};
+  document.querySelectorAll('#apCredRows .ap-cred-row').forEach(r => {
+    const u = (r.querySelector('.ap-u').value || 'root').trim() || 'root';
+    const p = r.querySelector('.ap-p').value.trim();
+    if(p){ if(!map[u]) map[u]=[]; if(!map[u].includes(p)) map[u].push(p); }
+  });
+  const groups = Object.entries(map).map(([username, passwords]) => ({username, passwords}));
+  const subnets = document.getElementById('apSubnetsInp').value.trim();
+  msg.textContent = 'جاري الحفظ...';
+  const r = await fetch('/api/settings/ap_credentials', {
+    method: 'POST', headers: _aqShHdrs(true),
+    body: JSON.stringify({groups, subnets})
+  });
+  const j = await r.json();
+  msg.textContent = j.ok ? ('✓ تم الحفظ بنجاح (' + (j.count||0) + ' كلمة مرور)') : (j.error || 'فشل الحفظ');
+}
+
+function mtLbRowHtml(name, ip){
+  return `<div class="mts-lb-row" style="display:grid;grid-template-columns:120px 1fr auto;gap:6px;align-items:center;">
+    <input type="text" class="mts-lb-name" value="${_aqShEsc(name)}" placeholder="LB-1" style="padding:7px 9px;border-radius:8px;border:1px solid var(--border-strong,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)">
+    <input type="text" class="mts-lb-ip mono" value="${_aqShEsc(ip)}" placeholder="192.168.254.1" style="padding:7px 9px;border-radius:8px;border:1px solid var(--border-strong,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9);direction:ltr">
+    <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">✕</button>
+  </div>`;
+}
+async function openMtSettingsModal(){
+  const modal = document.getElementById('mtSettingsModal');
+  modal.style.display = 'flex';
+  const box = document.getElementById('mtSettingsBody');
+  box.innerHTML = '<div style="text-align:center;padding:20px;color:#94a3b8;">جاري تحميل إعدادات المايكروتيك...</div>';
+  try{
+    const r = await fetch('/api/mikrotik/settings');
+    const j = await r.json();
+    if(!j.ok){ box.innerHTML = 'تعذر الجلب'; return; }
+    const s = j.settings || {};
+    const admTxt = (s.admin_bypass_devices || []).map(a => `${a.mac} | ${a.label}`).join('\n');
+    const lbs = (Array.isArray(s.load_balancers) && s.load_balancers.length)
+      ? s.load_balancers : (s.lb_ip ? [{name: 'LB-1', ip: s.lb_ip}] : []);
+    const lbRowsHtml = lbs.map(lb => mtLbRowHtml(lb.name || 'LB', lb.ip || '')).join('');
+    box.innerHTML = `
+      <div class="aq-sh-grid">
+        <label class="aq-sh-fld">IP راوتر التوزيع (v6)<input type="text" id="mtsDistIp" value="${_aqShEsc(s.dist_ip || '')}" dir="ltr"></label>
+        <label class="aq-sh-fld">مفتاح المراقبة (SNMP)<input type="text" id="mtsComm" value="${_aqShEsc(s.snmp_community || 'public')}" dir="ltr"></label>
+        <label class="aq-sh-fld">منفذ API (الأخف: 8728)<input type="text" id="mtsPort" value="${_aqShEsc(s.api_port || 8728)}" dir="ltr"></label>
+        <label class="aq-sh-fld">مستخدم API (قراءة فقط)<input type="text" id="mtsUser" value="${_aqShEsc(s.api_user || '')}" dir="ltr"></label>
+        <label class="aq-sh-fld">كلمة مرور API<input type="text" id="mtsPass" placeholder="${s.has_api_pass ? 'محفوظة ✓' : 'أدخل كلمة المرور'}" dir="ltr"></label>
+        <label class="aq-sh-fld">عتبة ضوضاء الفيلان (Mbps)<input type="text" id="mtsNoise" value="${_aqShEsc(s.vlan_noise_floor_mbps ?? 0.05)}" dir="ltr"></label>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin-top:8px;cursor:pointer;"><input type="checkbox" id="mtsEnabled" ${s.enabled ? 'checked' : ''}> تفعيل مراقبة المايكروتيك</label>
+      </div>
+      <div style="margin-top:12px;padding:10px;border-radius:11px;border:1px solid var(--border,#1e293b);background:rgba(15,23,42,.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:12.5px;">راوترات الدمج (Multi-LB)</strong>
+          <button type="button" class="btn btn-sm" onclick="document.getElementById('mtsLbList').insertAdjacentHTML('beforeend', mtLbRowHtml('LB-'+(document.querySelectorAll('.mts-lb-row').length+1), ''))">+ إضافة راوتر دمج</button>
+        </div>
+        <div id="mtsLbList" style="display:flex;flex-direction:column;gap:6px;">${lbRowsHtml}</div>
+      </div>
+      <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:7px;">
+        <button type="button" class="btn btn-cyan btn-sm" onclick="mtDiscoverIfacesNow()">🔍 اكتشاف الواجهات والـ VLANs</button>
+        <button type="button" class="btn btn-teal btn-sm" onclick="mtFetchBypassNow()">🔄 جلب أجهزة الإدارة (Bypass) تلقائياً</button>
+        <button type="button" class="btn btn-indigo btn-sm" onclick="mtGenScriptNow()">📋 سكربت تهيئة المايكروتيك</button>
+      </div>
+      <div id="mtsToolsOut" style="margin-top:8px;"></div>
+      <div class="aq-sh-fld" style="margin-top:10px;">
+        <span>أجهزة الإدارة (بدون حساب — MAC | الاسم):</span>
+        <textarea id="mtsAdmins" rows="5" style="direction:ltr;font-family:monospace;font-size:12px;">${_aqShEsc(admTxt)}</textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button type="button" class="btn" onclick="closeMtSettingsModal()">إلغاء</button>
+        <button type="button" class="btn btn-emerald" onclick="saveMtSettingsForm()">💾 حفظ وتحديث القراءة الآن</button>
+      </div>`;
+  }catch(e){ box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${_aqShEsc(e)}</div>`; }
+}
+async function mtDiscoverIfacesNow(){
+  const out = document.getElementById('mtsToolsOut');
+  out.innerHTML = '<div style="font-size:12px;color:#38bdf8;">جاري اكتشاف الواجهات من راوتر التوزيع...</div>';
+  try{
+    const r = await fetch('/api/setup/mikrotik/verify_and_locate', {
+      method:'POST', headers: _aqShHdrs(true),
+      body: JSON.stringify({
+        ip: document.getElementById('mtsDistIp').value.trim(),
+        dist_ip: document.getElementById('mtsDistIp').value.trim(),
+        snmp_community: document.getElementById('mtsComm').value.trim() || 'public',
+        api_port: Number(document.getElementById('mtsPort').value)||8728,
+        api_user: document.getElementById('mtsUser').value.trim(),
+        api_pass: document.getElementById('mtsPass').value
+      })
+    });
+    const j = await r.json();
+    if(!j.ok){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(j.error||'تعذر الاكتشاف')}</div>`; return; }
+    const vlans = j.vlans || j.interfaces || [];
+    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;font-size:12px;">
+      <strong style="color:#34d399;">✓ تم الاتصال — الواجهات المكتشفة (${vlans.length}):</strong>
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${vlans.slice(0,80).map(v => `<span class="badge" style="direction:ltr;font-family:monospace;">${_aqShEsc(typeof v==='string'?v:(v.name||JSON.stringify(v)))}</span>`).join('')}</div>
+    </div>`;
+  }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(e)}</div>`; }
+}
+async function mtFetchBypassNow(){
+  const out = document.getElementById('mtsToolsOut');
+  out.innerHTML = '<div style="font-size:12px;color:#38bdf8;">جاري جلب أجهزة Bypass من المايكروتيك...</div>';
+  try{
+    const r = await fetch('/api/mikrotik/live_bypass', {
+      method:'POST', headers: _aqShHdrs(true),
+      body: JSON.stringify({
+        ip: document.getElementById('mtsDistIp').value.trim(),
+        dist_ip: document.getElementById('mtsDistIp').value.trim(),
+        api_port: Number(document.getElementById('mtsPort').value)||8728,
+        api_user: document.getElementById('mtsUser').value.trim(),
+        api_pass: document.getElementById('mtsPass').value
+      })
+    });
+    const j = await r.json();
+    const rows = j.devices || j.bypass || j.rows || [];
+    if(!j.ok || !rows.length){ out.innerHTML = `<div style="color:#fbbf24;font-size:12px;">${_aqShEsc(j.error||'لا توجد أجهزة Bypass مكتشفة')}</div>`; return; }
+    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;font-size:12px;">
+      <strong style="color:#34d399;">اضغط على أي جهاز لإضافته لقائمة الإدارة (${rows.length}):</strong>
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${rows.map(d => {
+        const mac = d.mac || d['mac-address'] || '';
+        const lbl = d.label || d.comment || d.address || mac;
+        return `<button type="button" class="btn btn-sm" onclick="mtAddBypassLine('${_aqShEsc(mac)}','${_aqShEsc(lbl)}')">+ ${_aqShEsc(lbl)} (${_aqShEsc(mac)})</button>`;
+      }).join('')}</div>
+    </div>`;
+  }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(e)}</div>`; }
+}
+function mtAddBypassLine(mac, lbl){
+  const ta = document.getElementById('mtsAdmins');
+  if(!mac || !ta || ta.value.toUpperCase().includes(mac.toUpperCase())) return;
+  ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + mac + ' | ' + lbl;
+}
+async function mtGenScriptNow(){
+  const out = document.getElementById('mtsToolsOut');
+  try{
+    const r = await fetch('/api/setup/mikrotik/monitoring_script', {
+      method:'POST', headers: _aqShHdrs(true),
+      body: JSON.stringify({
+        snmp_community: document.getElementById('mtsComm').value.trim() || 'public',
+        api_user: document.getElementById('mtsUser').value.trim() || 'alqanas_ro',
+        api_pass: document.getElementById('mtsPass').value || 'Alqanas@RO123',
+        api_port: Number(document.getElementById('mtsPort').value)||8728
+      })
+    });
+    const j = await r.json();
+    const sc = j.script || j.dist_script || JSON.stringify(j, null, 2);
+    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+        <strong style="font-size:12px;color:#38bdf8;">سكربت تهيئة المايكروتيك (RouterOS):</strong>
+        <button type="button" class="btn btn-sm" onclick="navigator.clipboard.writeText(this.parentElement.nextElementSibling.textContent)">نسخ</button>
+      </div>
+      <pre style="margin:0;white-space:pre-wrap;direction:ltr;font-size:11px;color:#e2e8f0;max-height:130px;overflow:auto;">${_aqShEsc(sc)}</pre>
+    </div>`;
+  }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(e)}</div>`; }
+}
+function closeMtSettingsModal(){ const m = document.getElementById('mtSettingsModal'); if(m) m.style.display = 'none'; }
+async function saveMtSettingsForm(){
+  const lines = (document.getElementById('mtsAdmins').value || '').split(/\r?\n/);
+  const adms = [];
+  for(const ln of lines){
+    const t = ln.trim();
+    if(!t) continue;
+    const parts = t.split('|');
+    const mac = (parts[0] || '').trim();
+    const label = (parts[1] || mac).trim();
+    if(mac) adms.push({mac, label});
+  }
+  const lbs = [];
+  document.querySelectorAll('.mts-lb-row').forEach(r => {
+    const name = (r.querySelector('.mts-lb-name').value || 'LB').trim();
+    const ip = (r.querySelector('.mts-lb-ip').value || '').trim();
+    if(ip) lbs.push({name, ip});
+  });
+  const payload = {
+    enabled: document.getElementById('mtsEnabled').checked,
+    dist_ip: document.getElementById('mtsDistIp').value.trim(),
+    lb_ip: lbs.length ? lbs[0].ip : '',
+    load_balancers: lbs,
+    snmp_community: document.getElementById('mtsComm').value.trim(),
+    api_port: Number(document.getElementById('mtsPort').value) || 8728,
+    api_user: document.getElementById('mtsUser').value.trim(),
+    api_pass: document.getElementById('mtsPass').value,
+    vlan_noise_floor_mbps: Number(document.getElementById('mtsNoise').value) || 0.05,
+    admin_bypass_devices: adms,
+  };
+  const r = await fetch('/api/mikrotik/settings', {
+    method:'POST', headers: _aqShHdrs(true), body: JSON.stringify(payload)
+  });
+  const j = await r.json();
+  if(j.ok){
+    closeMtSettingsModal();
+    if(typeof loadLive === 'function') setTimeout(loadLive, 1200);
+    else if(typeof toast === 'function') toast('تم حفظ إعدادات المايكروتيك ✓');
+  } else {
+    alert(j.error || 'تعذر الحفظ');
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if(e.key !== 'Escape') return;
+  const apm = document.getElementById('apCredsModal');
+  if(apm && apm.style.display === 'flex'){ apm.style.display = 'none'; return; }
+  const mtm = document.getElementById('mtSettingsModal');
+  if(mtm && mtm.style.display === 'flex'){ closeMtSettingsModal(); }
+});
+</script>

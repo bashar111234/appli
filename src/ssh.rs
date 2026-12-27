@@ -640,14 +640,29 @@ pub fn match_shadow_in_backup(backup_tgz: &[u8], creds: &[CredGroup]) -> Option<
 /// - Preserves ALL entries from `baseline_backup_tgz` (if given), so zero customer Wi-Fi/VLAN/IP loss!
 /// - Injects `etc/config/dropbear`, `etc/rc.d/S19dropbear`, `etc/dropbear/authorized_keys` (with ephemeral key),
 ///   and optionally a matching-arch static `usr/sbin/dropbear` binary if missing from `/rom`.
+#[allow(dead_code)]
 pub fn build_universal_ssh_patch_tgz(
     baseline_backup_tgz: Option<&[u8]>,
     ephem_pub_openssh: Option<&str>,
     static_dropbear_bytes: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
+    build_universal_ssh_patch_tgz_ex(baseline_backup_tgz, ephem_pub_openssh, static_dropbear_bytes, &[])
+}
+
+/// Extended OpenWrt backup-merge archive builder supporting extra `.ipk` extracted files
+/// (regular files + symlinks) and `rc.local` SSH key boot starter (L4/L5 compatible).
+pub fn build_universal_ssh_patch_tgz_ex(
+    baseline_backup_tgz: Option<&[u8]>,
+    ephem_pub_openssh: Option<&str>,
+    static_dropbear_bytes: Option<&[u8]>,
+    extra_files: &[(String, u32, Option<String>, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
     let enc = GzEncoder::new(Vec::new(), Compression::default());
     let mut builder = Builder::new(enc);
     let mut existing_auth_keys = String::new();
+    let mut existing_rc_local = String::new();
+    let extra_names: std::collections::HashSet<String> =
+        extra_files.iter().map(|(n, _, _, _)| n.trim_start_matches('/').to_string()).collect();
 
     if let Some(orig) = baseline_backup_tgz {
         let dec = GzDecoder::new(Cursor::new(orig));
@@ -667,8 +682,13 @@ pub fn build_universal_ssh_patch_tgz(
                     let _ = entry.read_to_string(&mut existing_auth_keys);
                     continue;
                 }
+                if clean == "etc/rc.local" {
+                    let _ = entry.read_to_string(&mut existing_rc_local);
+                    continue;
+                }
                 if clean == "etc/config/dropbear"
                     || clean == "etc/rc.d/S19dropbear"
+                    || extra_names.contains(&clean)
                     || (static_dropbear_bytes.is_some() && clean == "usr/sbin/dropbear")
                 {
                     continue;
@@ -758,9 +778,39 @@ pub fn build_universal_ssh_patch_tgz(
         )?;
     }
 
+    for (nm, mode, link_opt, data) in extra_files {
+        let clean = nm.trim_start_matches("./").trim_start_matches('/');
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some(target_link) = link_opt {
+            let mut lh = Header::new_ustar();
+            lh.set_entry_type(EntryType::Symlink);
+            lh.set_mode(*mode);
+            lh.set_size(0);
+            lh.set_mtime(1_700_000_000);
+            let _ = builder.append_link(&mut lh, clean, target_link);
+        } else {
+            append_file(&mut builder, clean, *mode, data)?;
+        }
+    }
+
     if let Some(bin) = static_dropbear_bytes {
         append_file(&mut builder, "usr/sbin/dropbear", 0o755, bin)?;
     }
+
+    // Ensure authorized_keys perms & dropbear startup even when rc.d symlinks are ignored
+    let boot_snip = "\n# alqanas-ssh-starter\nchmod 0600 /etc/dropbear/authorized_keys 2>/dev/null\n[ -x /usr/sbin/dropbear ] && chmod +x /usr/sbin/dropbear /etc/init.d/dropbear 2>/dev/null\n/etc/init.d/dropbear enable 2>/dev/null\n/etc/init.d/dropbear restart 2>/dev/null || /etc/init.d/dropbear start 2>/dev/null\n";
+    let merged_rc = if existing_rc_local.trim().is_empty() {
+        format!("#!/bin/sh\n{}\nexit 0\n", boot_snip.trim())
+    } else if existing_rc_local.contains("alqanas-ssh-starter") {
+        existing_rc_local
+    } else if let Some(pos) = existing_rc_local.rfind("exit 0") {
+        format!("{}{}\n{}", &existing_rc_local[..pos], boot_snip, &existing_rc_local[pos..])
+    } else {
+        format!("{}\n{}\nexit 0\n", existing_rc_local, boot_snip)
+    };
+    append_file(&mut builder, "etc/rc.local", 0o755, merged_rc.as_bytes())?;
 
     let enc = builder
         .into_inner()

@@ -194,7 +194,13 @@ fi
 uci show watchcat 2>/dev/null | sed 's/^/WATCHCAT=/' || true
 uci show autoreboot 2>/dev/null | sed 's/^/AUTOREBOOT=/' || true
 echo "===SEC:STATS==="
-[ -x /usr/bin/alqanas_stats.sh ] && /usr/bin/alqanas_stats.sh 2>/dev/null || echo "NO_STATS"
+if pidof alqanas-agent >/dev/null 2>&1 || grep -ql alqanas-agent /proc/[0-9]*/cmdline 2>/dev/null; then
+  echo "ALQANAS_AGENT_V2"
+elif [ -x /usr/bin/alqanas_stats.sh ]; then
+  /usr/bin/alqanas_stats.sh 2>/dev/null || echo "NO_STATS"
+else
+  echo "NO_STATS"
+fi
 echo "===SEC:END==="
 "#;
 
@@ -1065,23 +1071,25 @@ pub fn build_plan_from_preflight(
         ));
     }
 
-    if stats_out == "NO_STATS" || stats_out.contains("Noise:") || !stats_out.contains("ram=") || !stats_out.contains("rx_b=") {
-        let cur_lbl = if stats_out == "NO_STATS" { "غير مثبت" } else { "إصدار قديم" };
-        items.push(make_item(
-            ip, "fix_broken_stats_sh", "alqanas_stats",
-            cur_lbl, "alqanas_stats.sh v5.3",
-            "المراقبة SNMP: تثبيت/ترقية /usr/bin/alqanas_stats.sh",
-            vec![], vec![], true, false, false, "",
-        ));
-    }
-    if let Some((ex, _, run)) = svcs.get("snmpd") {
-        if *ex && !*run {
+    if !stats_out.contains("ALQANAS_AGENT_V2") {
+        if stats_out == "NO_STATS" || stats_out.contains("Noise:") || !stats_out.contains("ram=") || !stats_out.contains("rx_b=") {
+            let cur_lbl = if stats_out == "NO_STATS" { "غير مثبت" } else { "إصدار قديم" };
             items.push(make_item(
-                ip, "restart_snmpd_svc", "snmpd", "snmpd متوقفة", "تشغيل وتفعيل snmpd",
-                "المراقبة SNMP: تشغيل خدمة snmpd",
-                vec![], vec!["/etc/init.d/snmpd enable 2>/dev/null || true".into(), "/etc/init.d/snmpd restart 2>/dev/null || true".into()],
-                false, false, false, "",
+                ip, "fix_broken_stats_sh", "alqanas_stats",
+                cur_lbl, "alqanas_stats.sh v5.3",
+                "المراقبة SNMP: تثبيت/ترقية /usr/bin/alqanas_stats.sh",
+                vec![], vec![], true, false, false, "",
             ));
+        }
+        if let Some((ex, _, run)) = svcs.get("snmpd") {
+            if *ex && !*run {
+                items.push(make_item(
+                    ip, "restart_snmpd_svc", "snmpd", "snmpd متوقفة", "تشغيل وتفعيل snmpd",
+                    "المراقبة SNMP: تشغيل خدمة snmpd",
+                    vec![], vec!["/etc/init.d/snmpd enable 2>/dev/null || true".into(), "/etc/init.d/snmpd restart 2>/dev/null || true".into()],
+                    false, false, false, "",
+                ));
+            }
         }
     }
     if tmp_logs_cnt > 0 {
@@ -1544,10 +1552,23 @@ pub async fn apply_single_ap(
         match bkp_res {
             Ok((0, raw_cfg, _)) if raw_cfg.contains("config wifi-") && raw_cfg.len() >= 50 => {
                 let _ = fs::create_dir_all(&cfg.backup_dir);
-                bkp_name = format!("remed_wireless_{}_{}.cfg", ip, ts_now);
-                let _ = fs::write(cfg.backup_dir.join(&bkp_name), raw_cfg.as_bytes());
-                db.register_device_backup(ip, &bkp_name, Some(false), "remediate", &ts_db);
-                log(&format!("[{}] تم حفظ النسخة الاحتياطية: {}", ip, bkp_name));
+                let reused = db
+                    .latest_remed_backup(ip)
+                    .filter(|prev| {
+                        fs::read(cfg.backup_dir.join(prev))
+                            .map(|prev_b| prev_b == raw_cfg.as_bytes())
+                            .unwrap_or(false)
+                    });
+                if let Some(prev_name) = reused {
+                    bkp_name = prev_name;
+                    log(&format!("[{}] الإعدادات مطابقة لآخر نسخة — إعادة استخدام: {}", ip, bkp_name));
+                } else {
+                    bkp_name = format!("remed_wireless_{}_{}.cfg", ip, ts_now);
+                    let _ = fs::write(cfg.backup_dir.join(&bkp_name), raw_cfg.as_bytes());
+                    db.register_device_backup(ip, &bkp_name, Some(false), "remediate", &ts_db);
+                    db.prune_remed_backups(ip, 4, &cfg.backup_dir);
+                    log(&format!("[{}] تم حفظ النسخة الاحتياطية (مع الإبقاء على أحدث 4): {}", ip, bkp_name));
+                }
             }
             _ => {
                 conn.close().await;

@@ -3,15 +3,17 @@ use crate::db::{CredGroup, Db};
 use crate::packs::{classify_device_group, match_platform};
 use crate::snmp;
 use crate::ssh::{
-    build_universal_ssh_patch_tgz, generate_ephemeral_ed25519, match_shadow_in_backup,
+    build_universal_ssh_patch_tgz_ex, generate_ephemeral_ed25519, match_shadow_in_backup,
     EphemeralSshKey, SshConn, EPHEM_KEY_MARKER,
 };
 use crate::ubus;
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine as _};
 use regex::Regex;
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -845,6 +847,178 @@ pub fn find_static_agent_for_target(cfg: &AppConfig, target: &str) -> Option<(St
     load_agent_by_arch(cfg, arch_key)
 }
 
+type IpkEntryList = Vec<(String, u32, Option<String>, Vec<u8>)>;
+
+/// Extracts `data.tar.gz` entries from an OpenWrt `.ipk` package (`tar.gz`) purely in memory.
+fn extract_ipk_data_entries(ipk_bytes: &[u8]) -> Result<IpkEntryList, String> {
+    let mut dec = flate2::read::GzDecoder::new(std::io::Cursor::new(ipk_bytes));
+    let mut outer = tar::Archive::new(&mut dec);
+    let mut data_tgz = Vec::new();
+    for ent in outer.entries().map_err(|e| format!("فشل قراءة ipk tar: {}", e))? {
+        let Ok(mut e) = ent else { continue };
+        let path_s = e.path().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        if path_s.ends_with("data.tar.gz") {
+            e.read_to_end(&mut data_tgz)
+                .map_err(|er| format!("فشل قراءة data.tar.gz: {}", er))?;
+            break;
+        }
+    }
+    if data_tgz.is_empty() {
+        return Err("الحزمة .ipk لا تحتوي على data.tar.gz (تنسيق غير مدعوم)".into());
+    }
+    let mut dec2 = flate2::read::GzDecoder::new(std::io::Cursor::new(&data_tgz));
+    let mut inner = tar::Archive::new(&mut dec2);
+    let mut out: IpkEntryList = Vec::new();
+    for ent in inner.entries().map_err(|e| format!("فشل قراءة data.tar.gz: {}", e))? {
+        let Ok(mut e) = ent else { continue };
+        let path_s = e
+            .path()
+            .map(|p| p.to_string_lossy().trim_start_matches("./").trim_start_matches('/').to_string())
+            .unwrap_or_default();
+        if path_s.is_empty()
+            || path_s == "etc/config/dropbear"
+            || path_s == "etc/rc.local"
+            || path_s == "etc/dropbear/authorized_keys"
+        {
+            continue;
+        }
+        let etype = e.header().entry_type();
+        let raw_mode = e.header().mode().unwrap_or(0o644);
+        let mode = if path_s == "usr/sbin/dropbear" || path_s == "etc/init.d/dropbear" {
+            0o755
+        } else {
+            raw_mode
+        };
+        if etype.is_symlink() {
+            if let Ok(Some(l)) = e.link_name() {
+                out.push((path_s, 0o777, Some(l.to_string_lossy().to_string()), Vec::new()));
+            }
+        } else if etype.is_file() {
+            let mut buf = Vec::new();
+            if e.read_to_end(&mut buf).is_ok() {
+                out.push((path_s, mode, None, buf));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("لم يتم العثور على ملفات dropbear داخل الحزمة".into());
+    }
+    Ok(out)
+}
+
+/// Strategy L5 OpenWrt `dropbear_*.ipk` fetcher (local cache first, then official OpenWrt feeds + SHA256 verification).
+async fn fetch_and_extract_dropbear_ipk(
+    cfg: &AppConfig,
+    owrt_ver: &str,
+    arch: &str,
+    real_target: &str,
+) -> Result<(IpkEntryList, String), String> {
+    let cache_dir = cfg.patch_dir.join("ipk_cache");
+    let _ = fs::create_dir_all(&cache_dir);
+    let cached_path = cache_dir.join(format!("dropbear_{}_{}.ipk", owrt_ver, arch));
+    if let Ok(bytes) = fs::read(&cached_path) {
+        if bytes.len() > 10_000 {
+            if let Ok(entries) = extract_ipk_data_entries(&bytes) {
+                return Ok((entries, format!("cache:{}", cached_path.file_name().unwrap_or_default().to_string_lossy())));
+            }
+        }
+    }
+
+    let ver_s = owrt_ver.to_string();
+    let arch_s = arch.to_string();
+    let tgt_s = real_target.to_string();
+    let dl_res = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
+        let mut feeds = Vec::new();
+        if !tgt_s.is_empty() {
+            feeds.push(format!("https://downloads.openwrt.org/releases/{}/targets/{}/packages", ver_s, tgt_s));
+        }
+        feeds.push(format!("https://downloads.openwrt.org/releases/{}/packages/{}/base", ver_s, arch_s));
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(20))
+            .build();
+        let mut ipk_url = String::new();
+        let mut ipk_file = String::new();
+        let mut exp_sha = String::new();
+        let mut last_err = String::new();
+
+        for base_url in &feeds {
+            let idx_url = format!("{}/Packages.gz", base_url);
+            let resp = match agent.get(&idx_url).call() {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("{}: {}", idx_url, e);
+                    continue;
+                }
+            };
+            let mut gz_raw = Vec::new();
+            if resp.into_reader().take(4 * 1024 * 1024).read_to_end(&mut gz_raw).is_err() {
+                continue;
+            }
+            let mut txt = String::new();
+            if flate2::read::GzDecoder::new(std::io::Cursor::new(&gz_raw))
+                .read_to_string(&mut txt)
+                .is_err()
+            {
+                continue;
+            }
+            for block in txt.split("\n\n") {
+                let mut pkg = "";
+                let mut fname = "";
+                let mut sha = "";
+                for line in block.lines() {
+                    if let Some((k, v)) = line.split_once(": ") {
+                        match k.trim() {
+                            "Package" => pkg = v.trim(),
+                            "Filename" => fname = v.trim(),
+                            "SHA256sum" => sha = v.trim(),
+                            _ => {}
+                        }
+                    }
+                }
+                if pkg == "dropbear" && !fname.is_empty() {
+                    ipk_file = fname.to_string();
+                    ipk_url = format!("{}/{}", base_url, fname);
+                    exp_sha = sha.to_string();
+                    break;
+                }
+            }
+            if !ipk_url.is_empty() {
+                break;
+            }
+        }
+        if ipk_url.is_empty() {
+            return Err(format!("لم يُعثر على dropbear في مستودع OpenWrt ({}/{}; {})", ver_s, arch_s, last_err));
+        }
+        let resp = agent
+            .get(&ipk_url)
+            .call()
+            .map_err(|e| format!("فشل تنزيل {}: {}", ipk_url, e))?;
+        let mut ipk_bytes = Vec::new();
+        resp.into_reader()
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut ipk_bytes)
+            .map_err(|e| format!("خطأ قراءة حزمة {}: {}", ipk_file, e))?;
+        if !exp_sha.is_empty() {
+            let mut h = Sha256::new();
+            h.update(&ipk_bytes);
+            let actual = hex::encode(h.finalize());
+            if !actual.eq_ignore_ascii_case(&exp_sha) {
+                return Err(format!("فشل تطابق SHA256 لحزمة {} ({} != {})", ipk_file, &actual[..12], &exp_sha[..12.min(exp_sha.len())]));
+            }
+        }
+        Ok((ipk_bytes, format!("downloaded:{}", ipk_file)))
+    })
+    .await
+    .map_err(|e| format!("ipk task err: {}", e))??;
+
+    let (ipk_bytes, src_lbl) = dl_res;
+    let _ = fs::write(&cached_path, &ipk_bytes);
+    let entries = extract_ipk_data_entries(&ipk_bytes)?;
+    Ok((entries, src_lbl))
+}
+
 fn gzip_bytes_fast(raw: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1036,6 +1210,8 @@ if ! grep -ql 'alqanas-agent' /proc/[0-9]*/cmdline 2>/dev/null && ! pidof alqana
   {bin} >/dev/null 2>&1 </dev/null &
   sleep 1
 fi
+# Retire legacy dual shell agents once unified C agent is confirmed active
+rm -f /etc/init.d/alqanas-diag-agent /etc/rc.d/*alqanas-diag-agent* /usr/bin/alqanas_diag_agent.sh /usr/bin/alqanas_stats.sh 2>/dev/null || true
 echo "$HEAD_JSON"
 echo AGENT_DEPLOY_OK"#,
         prep_bin = prep_bin,
@@ -1059,6 +1235,7 @@ echo AGENT_DEPLOY_OK"#,
     }
 }
 
+#[allow(dead_code)]
 async fn deploy_alqanas_agent_over_ssh(
     ip: &str,
     creds: &[CredGroup],
@@ -1087,7 +1264,20 @@ pub async fn deploy_unified_agent_smart(
     peer_ip: Option<&str>,
     target_hint: &str,
 ) -> Result<(String, bool, String), String> {
-    let conn = SshConn::connect(ip, creds, 8, false, true, None).await?;
+    deploy_unified_agent_with_key(cfg, ip, creds, None, community, gw_ip, peer_ip, target_hint).await
+}
+
+pub async fn deploy_unified_agent_with_key(
+    cfg: &AppConfig,
+    ip: &str,
+    creds: &[CredGroup],
+    ephem: Option<&EphemeralSshKey>,
+    community: &str,
+    gw_ip: &str,
+    peer_ip: Option<&str>,
+    target_hint: &str,
+) -> Result<(String, bool, String), String> {
+    let conn = SshConn::connect(ip, creds, 8, false, true, ephem).await?;
     let ssh_lbl = conn.auth_label.clone();
 
     let picked = if let Some(hit) = find_static_agent_for_target(cfg, target_hint) {
@@ -1132,6 +1322,7 @@ pub async fn deploy_unified_agent_smart(
     res.map(|ram_mode| (ssh_lbl, ram_mode, ag_name))
 }
 
+#[allow(dead_code)]
 async fn deploy_tar_over_ssh_zero_reboot(
     ip: &str,
     creds: &[CredGroup],
@@ -1293,6 +1484,7 @@ pub async fn provision_single_ap(
     let rel = bobj.get("release").cloned().unwrap_or_else(|| json!({}));
     let hostname = bobj.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let board_name = bobj.get("board_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let board_system = bobj.get("system").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let kernel = bobj.get("kernel").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let distribution = rel.get("distribution").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let fw_version = rel.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1305,40 +1497,18 @@ pub async fn provision_single_ap(
     let reboot_wait = spec_opt.as_ref().map(|s| s.reboot_wait_sec).unwrap_or(60);
     let allow_none = spec_opt.as_ref().map(|s| s.auth_none_hint).unwrap_or(false);
     let family = family_opt.unwrap_or_else(|| format!("OpenWrt ({})", board_name));
-    let patch_path = patch_opt.as_deref().and_then(|p| cfg.resolve_patch_path(p));
+    let _patch_path = patch_opt.as_deref().and_then(|p| cfg.resolve_patch_path(p));
+    let _spec_meta = (spec_opt, min_overlay_kb);
 
     let ts = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-    // Case A: SSH already open
+    // Case A: SSH already open — always deploy single unified C alqanas-agent (UDP 16161)
     if was_ssh_open {
-        if mode != "ssh_only" && snmp_blocked {
-            // Tight-flash devices (e.g. Phicomm K2 X-WRT): deploy ~40KB alqanas-agent instead of 1.5MB net-snmp
-            if let Some((ag_name, ag_bytes)) = find_static_agent_for_target(cfg, &target) {
-                if let Ok(ssh_lbl) = deploy_alqanas_agent_over_ssh(ip, creds, None, &ag_bytes, community, stop_flag, log).await {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    let ok_ag = snmp::poll_alqanas_agent(ip, community, 1200).await.is_some();
-                    return (
-                        Ok(json!({
-                            "ssh_banner": initial_banner,
-                            "snmp_raw": if ok_ag { "alqanas_agent_v1" } else { "" },
-                            "backup_file": "",
-                            "family": family,
-                            "auth_status": ssh_lbl,
-                            "was_ssh_open": true,
-                            "opened_by_us": false,
-                            "snmp_blocked": false,
-                            "strategy_used": format!("alqanas_agent_tight_flash ({})", ag_name),
-                        })),
-                        None,
-                    );
-                }
-            }
-        }
-        if mode == "ssh_only" || snmp_blocked {
+        if mode == "ssh_only" {
             return (
                 Ok(json!({
                     "ssh_banner": initial_banner,
-                    "snmp_raw": if snmp_blocked { String::new() } else { snmp::check_snmp_alqanas(ip, community).await },
+                    "snmp_raw": "",
                     "backup_file": "",
                     "family": family,
                     "auth_status": auth_label,
@@ -1350,75 +1520,46 @@ pub async fn provision_single_ap(
                 None,
             );
         }
-        let cur_snmp = snmp::check_snmp_alqanas(ip, community).await;
-        if cur_snmp.contains('=') {
-            log(&format!("[{}] ({}) SSH + SNMP يعملان بالفعل ✓", ip, family));
+        if snmp::poll_alqanas_agent(ip, community, 700).await.is_some() {
+            log(&format!("[{}] ({}) SSH + alqanas-agent يعملان بالفعل ✓", ip, family));
             return (
                 Ok(json!({
                     "ssh_banner": initial_banner,
-                    "snmp_raw": cur_snmp,
+                    "snmp_raw": "alqanas_agent_v2",
                     "backup_file": "",
                     "family": family,
                     "auth_status": auth_label,
                     "was_ssh_open": true,
                     "opened_by_us": false,
-                    "strategy_used": "already_ready",
+                    "strategy_used": "already_ready_agent",
                 })),
                 None,
             );
         }
-        // Prefer lightweight static alqanas-agent (~40KB) if no full patch exists or flash is tight
-        if patch_path.is_none() || min_overlay_kb < 300 {
-            if let Some((ag_name, ag_bytes)) = find_static_agent_for_target(cfg, &target) {
-                if let Ok(ssh_lbl) = deploy_alqanas_agent_over_ssh(ip, creds, None, &ag_bytes, community, stop_flag, log).await {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    let ok_ag = snmp::poll_alqanas_agent(ip, community, 1200).await.is_some();
-                    return (
-                        Ok(json!({
-                            "ok": true,
-                            "ip": ip,
-                            "status": if ok_ag { "provisioned" } else { "discovered" },
-                            "strategy_used": format!("alqanas_agent_ssh ({})", ag_name),
-                            "auth_status": ssh_lbl,
-                            "has_snmpd": if ok_ag { 1 } else { 0 },
-                            "has_stats": if ok_ag { 1 } else { 0 },
-                        })),
-                        None,
-                    );
-                }
+        let gw_auto = crate::diagnostics::collector::infer_gateway_for_ip(ip, None);
+        if let Ok((ssh_lbl, ram_mode, ag_name)) = deploy_unified_agent_with_key(
+            cfg, ip, creds, None, community, &gw_auto, None, &target,
+        ).await {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let ok_ag = snmp::poll_alqanas_agent(ip, community, 1200).await.is_some();
+            if ok_ag {
+                return (
+                    Ok(json!({
+                        "ssh_banner": initial_banner,
+                        "snmp_raw": "alqanas_agent_v2",
+                        "backup_file": "",
+                        "family": family,
+                        "auth_status": ssh_lbl,
+                        "was_ssh_open": true,
+                        "opened_by_us": false,
+                        "snmp_blocked": false,
+                        "strategy_used": format!("alqanas_agent_unified ({}{})", ag_name, if ram_mode { "/ram" } else { "" }),
+                    })),
+                    None,
+                );
             }
         }
-        if let Some(ref pp) = patch_path {
-            if spec_opt.as_ref().map(|s| s.supports_zero_reboot_ssh_tar).unwrap_or(false) {
-                let mut bkp_file = String::new();
-                if let Some(ref s) = sid {
-                    if let Ok(b_bytes) = ubus::download_backup_bytes(ip, s).await {
-                        bkp_file = save_backup_to_disk(cfg, db, ip, &hostname, &b_bytes, "initial_backup", &ts);
-                    }
-                }
-                if let Ok(p_bytes) = fs::read(pp) {
-                    if let Err(e) = deploy_tar_over_ssh_zero_reboot(ip, creds, None, &p_bytes, min_overlay_kb, stop_flag, log).await {
-                        return (Err(e), None);
-                    }
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    let snmp_out = snmp::check_snmp_alqanas(ip, community).await;
-                    return (
-                        Ok(json!({
-                            "ssh_banner": initial_banner,
-                            "snmp_raw": snmp_out,
-                            "backup_file": bkp_file,
-                            "family": family,
-                            "auth_status": auth_label,
-                            "was_ssh_open": true,
-                            "opened_by_us": false,
-                            "strategy_used": "zero_reboot_ssh_tar",
-                        })),
-                        None,
-                    );
-                }
-            }
-        }
-        // Generic OpenWrt device with SSH open: ready for audit/hardware tree
+        let cur_snmp = snmp::check_snmp_alqanas(ip, community).await;
         return (
             Ok(json!({
                 "ssh_banner": initial_banner,
@@ -1467,121 +1608,75 @@ pub async fn provision_single_ap(
         }
     }
 
-    // Tier 2: Zero-Reboot live ubus unlock (works on X-WRT + any OpenWrt with dropbear in /rom)
+    // Prepare session ephemeral Ed25519 key (v2.1 pubkey entry without knowing root password, Policy A1 auto-cleanup)
+    let ephem = match generate_ephemeral_ed25519() {
+        Ok(k) => k,
+        Err(e) => return (Err(e), None),
+    };
+    let gw_auto = crate::diagnostics::collector::infer_gateway_for_ip(ip, None);
+
+    // Inspect /usr/sbin/dropbear availability in /rom
     let has_dropbear_rom = match ubus::ubus_call(ip, active_sid, "file", "stat", json!({"path": "/usr/sbin/dropbear"}), 3500).await {
         Ok(r) => r.get(0).and_then(|v| v.as_i64()) == Some(0),
         Err(_) => false,
     };
-    if has_dropbear_rom
-        && (mode == "ssh_only"
-            || snmp_blocked
-            || patch_path.is_none()
-            || spec_opt.as_ref().map(|s| s.supports_live_ubus_unlock).unwrap_or(false))
-    {
-        match ubus::unlock_ssh_live_ubus(ip, active_sid).await {
-            Ok(live_banner) => {
-                log(&format!("[{}] تم فتح SSH فورياً عبر ubus بدون إعادة تشغيل ({})", ip, live_banner));
-                // Verify actual SSH auth works with our passwords; otherwise we'll fall through to ephemeral key patch!
-                if SshConn::connect(ip, &effective_creds, 6, false, allow_none, None).await.is_ok() {
-                    let mut snmp_out = String::new();
-                    let mut strat = "ubus_live".to_string();
-                    if mode == "ssh_snmp" && !snmp_blocked {
-                        if let Some(ref pp) = patch_path {
-                            if spec_opt.as_ref().map(|s| s.supports_zero_reboot_ssh_tar).unwrap_or(false) {
-                                if let Ok(pb) = fs::read(pp) {
-                                    if deploy_tar_over_ssh_zero_reboot(ip, &effective_creds, None, &pb, min_overlay_kb, stop_flag, log).await.is_ok() {
-                                        tokio::time::sleep(Duration::from_secs(3)).await;
-                                        snmp_out = snmp::check_snmp_alqanas(ip, community).await;
-                                        strat = "ubus_live+zero_reboot_ssh_tar".into();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return (
-                        Ok(json!({
-                            "ssh_banner": live_banner,
-                            "snmp_raw": snmp_out,
-                            "backup_file": bkp_file,
-                            "family": family,
-                            "auth_status": auth_label,
-                            "was_ssh_open": false,
-                            "opened_by_us": true,
-                            "snmp_blocked": snmp_blocked,
-                            "strategy_used": strat,
-                        })),
-                        None,
-                    );
-                } else {
-                    log(&format!("[{}] فُتح المنفذ عبر ubus لكن كلمة مرور SSH مختلفة — الانتقال لمسار المفتاح المؤقت في الباك أب", ip));
-                }
-            }
-            Err(e) => {
-                log(&format!("[{}] تعذر الفتح الحي عبر ubus ({}) — الانتقال لمسار الباتش الآمن", ip, e));
-            }
-        }
-    }
 
-    // Tier 4A: Verified Strategy Pack tarball + Safe Restore + Reboot (when matched & file exists)
-    if mode == "ssh_snmp" && !snmp_blocked {
-        if let Some(ref pp) = patch_path {
-            if min_overlay_kb > 0 {
-                if let Ok(df_r) = ubus::ubus_call(ip, active_sid, "file", "exec", json!({"command": "/bin/df", "params": ["-k", "/overlay"]}), 6000).await {
-                    if let Some(out) = df_r.get(1).and_then(|v| v.get("stdout")).and_then(|v| v.as_str()) {
-                        for ln in out.lines() {
-                            if ln.contains("/overlay") {
-                                if let Some(free_kb) = ln.split_whitespace().nth(3).and_then(|s| s.parse::<i64>().ok()) {
-                                    if free_kb < min_overlay_kb {
-                                        return (Err(format!("توقف أمان (حارس الفلاش): مساحة /overlay ({} KB) < الحد الأدنى ({} KB)", free_kb, min_overlay_kb)), None);
-                                    }
-                                }
-                            }
+    // Waterfall L1 -> L2 -> L3 (Zero-Reboot strategies when /usr/sbin/dropbear exists)
+    if has_dropbear_rom {
+        // L1: Direct ubus file.write of ephemeral Ed25519 pubkey into authorized_keys (works even without root password!)
+        if let Ok(banner_l1) = ubus::unlock_ssh_l1_pubkey_ubus(ip, active_sid, &ephem.pub_openssh).await {
+            if SshConn::connect(ip, &effective_creds, 6, true, allow_none, Some(&ephem)).await.is_ok() {
+                log(&format!("[{}] [L1] تم فتح SSH بمفتاح الجلسة عبر ubus بدون ريبوت ({})", ip, banner_l1));
+                let mut snmp_out = String::new();
+                let mut strat = "L1_ubus_pubkey_noreboot".to_string();
+                if mode == "ssh_snmp" {
+                    if let Ok((_, ram_mode, ag_name)) = deploy_unified_agent_with_key(
+                        cfg, ip, &effective_creds, Some(&ephem), community, &gw_auto, None, &target,
+                    ).await {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        if snmp::poll_alqanas_agent(ip, community, 1200).await.is_some() {
+                            snmp_out = "alqanas_agent_v2".to_string();
+                            strat = format!("L1_pubkey+agent({}{})", ag_name, if ram_mode { "/ram" } else { "" });
                         }
                     }
                 }
-            }
-            if let Ok(patch_bytes) = fs::read(pp) {
-                log(&format!("[{}] ({}) رفع الباتش الموثّق {}...", ip, family, pp.file_name().unwrap_or_default().to_string_lossy()));
-                if let Err(e) = ubus::upload_patch_bytes(ip, active_sid, patch_bytes).await {
-                    return (Err(e), None);
-                }
-                let res = ubus::ubus_call(
-                    ip, active_sid, "file", "exec",
-                    json!({"command": "/sbin/sysupgrade", "params": ["--restore-backup", "/tmp/backup.tar.gz"]}),
-                    35000,
-                )
-                .await;
-                let ok_rest = res
-                    .as_ref()
-                    .map(|v| v.get(0).and_then(|x| x.as_i64()) == Some(0) && v.get(1).and_then(|x| x.get("code")).and_then(|x| x.as_i64()) == Some(0))
-                    .unwrap_or(false);
-                if !ok_rest {
-                    return (Err(format!("فشل sysupgrade --restore-backup: {:?}", res)), None);
-                }
-                log(&format!("[{}] إعادة التشغيل وانتظار عودة SSH (حتى {} ثانية)...", ip, reboot_wait + 45));
-                let _ = ubus::ubus_call(ip, active_sid, "system", "reboot", json!({}), 8000).await;
-                tokio::time::sleep(Duration::from_secs(20)).await;
-                let mut banner = String::new();
-                let steps = ((reboot_wait + 45) / 5).max(15);
-                for _ in 0..steps {
-                    if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
-                        return (Err("تم الإيقاف أثناء انتظار عودة الجهاز".into()), None);
-                    }
-                    let _ = snmp::wake_host(ip, 2, stop_flag).await;
-                    banner = ubus::check_ssh_banner(ip, 3500, 1).await;
-                    if !banner.is_empty() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-                if banner.is_empty() {
-                    return (Err("لم يستجب منفذ SSH بعد إعادة التشغيل".into()), None);
-                }
-                tokio::time::sleep(Duration::from_secs(6)).await;
-                let snmp_out = snmp::check_snmp_alqanas(ip, community).await;
                 return (
                     Ok(json!({
-                        "ssh_banner": banner,
+                        "ssh_banner": banner_l1,
+                        "snmp_raw": snmp_out,
+                        "backup_file": bkp_file,
+                        "family": family,
+                        "auth_status": "ephemeral_ed25519_key",
+                        "was_ssh_open": false,
+                        "opened_by_us": true,
+                        "snmp_blocked": false,
+                        "strategy_used": strat,
+                    })),
+                    Some(ephem),
+                );
+            }
+        }
+
+        // L2: uci.set + uci.apply(rollback=false) password auth unlock (Zero-Reboot)
+        if let Ok(live_banner) = ubus::unlock_ssh_live_ubus(ip, active_sid).await {
+            log(&format!("[{}] [L2] تم فتح SSH عبر uci.apply بدون ريبوت ({})", ip, live_banner));
+            if SshConn::connect(ip, &effective_creds, 6, false, allow_none, Some(&ephem)).await.is_ok() {
+                let mut snmp_out = String::new();
+                let mut strat = "L2_ubus_uci_apply_noreboot".to_string();
+                if mode == "ssh_snmp" {
+                    if let Ok((_, ram_mode, ag_name)) = deploy_unified_agent_with_key(
+                        cfg, ip, &effective_creds, Some(&ephem), community, &gw_auto, None, &target,
+                    ).await {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        if snmp::poll_alqanas_agent(ip, community, 1200).await.is_some() {
+                            snmp_out = "alqanas_agent_v2".to_string();
+                            strat = format!("L2_uci+agent({}{})", ag_name, if ram_mode { "/ram" } else { "" });
+                        }
+                    }
+                }
+                return (
+                    Ok(json!({
+                        "ssh_banner": live_banner,
                         "snmp_raw": snmp_out,
                         "backup_file": bkp_file,
                         "family": family,
@@ -1589,93 +1684,181 @@ pub async fn provision_single_ap(
                         "was_ssh_open": false,
                         "opened_by_us": true,
                         "snmp_blocked": false,
-                        "strategy_used": format!("patch_{}", mode),
+                        "strategy_used": strat,
                     })),
+                    Some(ephem),
+                );
+            }
+        }
+
+        // L3: ubus file.exec /etc/init.d/dropbear enable + restart (Zero-Reboot)
+        if let Ok(banner_l3) = ubus::unlock_ssh_l3_file_exec(ip, active_sid).await {
+            if SshConn::connect(ip, &effective_creds, 6, true, allow_none, Some(&ephem)).await.is_ok() {
+                log(&format!("[{}] [L3] تم تشغيل SSH عبر file.exec بدون ريبوت ({})", ip, banner_l3));
+                let mut snmp_out = String::new();
+                let mut strat = "L3_ubus_file_exec_noreboot".to_string();
+                if mode == "ssh_snmp" {
+                    if let Ok((_, ram_mode, ag_name)) = deploy_unified_agent_with_key(
+                        cfg, ip, &effective_creds, Some(&ephem), community, &gw_auto, None, &target,
+                    ).await {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        if snmp::poll_alqanas_agent(ip, community, 1200).await.is_some() {
+                            snmp_out = "alqanas_agent_v2".to_string();
+                            strat = format!("L3_exec+agent({}{})", ag_name, if ram_mode { "/ram" } else { "" });
+                        }
+                    }
+                }
+                return (
+                    Ok(json!({
+                        "ssh_banner": banner_l3,
+                        "snmp_raw": snmp_out,
+                        "backup_file": bkp_file,
+                        "family": family,
+                        "auth_status": auth_label,
+                        "was_ssh_open": false,
+                        "opened_by_us": true,
+                        "snmp_blocked": false,
+                        "strategy_used": strat,
+                    })),
+                    Some(ephem),
+                );
+            }
+        }
+        log(&format!("[{}] تعذر الفتح بدون ريبوت (L1/L2/L3) — الانتقال إلى L4 Restore...", ip));
+    }
+
+    // Waterfall L4 / L5: Mandatory Backup-Safe Restore + Reboot (with 3-tier reboot + real OpenWrt ipk cache)
+    let mut static_db_bytes: Option<Vec<u8>> = None;
+    let mut extra_ipk_files: IpkEntryList = Vec::new();
+    let mut strat_id = "L4_restore_config_ephem_key".to_string();
+
+    if !has_dropbear_rom {
+        if let Some(free_kb) = ubus::get_overlay_free_kb_ubus(ip, active_sid).await {
+            if free_kb < 350 {
+                return (
+                    Err(format!("توقف أمان [L5]: مساحة /overlay المتاحة ({} KB) أقل من الحد الأدنى (350 KB) لحقن dropbear", free_kb)),
                     None,
                 );
+            }
+        }
+        if let Some(b) = find_static_dropbear_for_target(cfg, &target) {
+            log(&format!("[{}] [L5] استخدام ثنائي dropbear المحلي لمعمارية {} ({} بايت)", ip, target, b.len()));
+            static_db_bytes = Some(b);
+            strat_id = format!("L5_static_dropbear({})", target);
+        } else {
+            let (ver_opt, arch_opt, real_target) = ubus::resolve_openwrt_ver_arch_ubus(
+                ip, active_sid, &target, &fw_version, &kernel, &board_system,
+            ).await;
+            let Some(owrt_ver) = ver_opt else {
+                return (Err(format!("تعذر تحديد إصدار OpenWrt الحقيقي لحقن dropbear (target={}, kernel={})", target, kernel)), None);
+            };
+            let Some(arch) = arch_opt else {
+                return (Err(format!("تعذر تحديد معمارية المعالج لحقن dropbear (system={}, target={})", board_system, target)), None);
+            };
+            log(&format!("[{}] [L5] الكشف الحقيقي: OpenWrt {} / {} ({}) — جلب dropbear...", ip, owrt_ver, arch, real_target));
+            match fetch_and_extract_dropbear_ipk(cfg, &owrt_ver, &arch, &real_target).await {
+                Ok((entries, src_msg)) => {
+                    log(&format!("[{}] [L5] تجهيز حزمة dropbear بنجاح ({} ملفات — {})", ip, entries.len(), src_msg));
+                    extra_ipk_files = entries;
+                    strat_id = format!("L5_ipk({}/{})", owrt_ver, arch);
+                }
+                Err(e) => {
+                    return (Err(format!("فشل مسار L5 في تجهيز dropbear ({}/{}): {}", owrt_ver, arch, e)), None);
+                }
             }
         }
     }
 
-    // Tier 4B: Universal Merged Backup + Ephemeral Ed25519 Key (for X-WRT, unknown OpenWrt, or unknown root pass!)
-    let static_db_bytes = if !has_dropbear_rom {
-        match find_static_dropbear_for_target(cfg, &target) {
-            Some(b) => {
-                log(&format!("[{}] حقن ثنائي dropbear المجمّع لمعمارية {} ({} بايت)", ip, target, b.len()));
-                Some(b)
-            }
-            None => {
-                return (
-                    Err(format!("الجهاز لا يحتوي dropbear في /rom ولم يُعثر على ثنائي dropbear-arch للمعمارية {}", target)),
-                    None,
-                );
-            }
-        }
-    } else {
-        None
-    };
-
-    let ephem = match generate_ephemeral_ed25519() {
-        Ok(k) => k,
-        Err(e) => return (Err(e), None),
-    };
-    let merged_tgz = match build_universal_ssh_patch_tgz(
+    let merged_tgz = match build_universal_ssh_patch_tgz_ex(
         bkp_bytes_opt.as_deref(),
         Some(&ephem.pub_openssh),
         static_db_bytes.as_deref(),
+        &extra_ipk_files,
     ) {
         Ok(t) => t,
         Err(e) => return (Err(e), None),
     };
 
-    log(&format!("[{}] مسار الفتح الشامل الآمن: دمج مفتاح SSH المؤقت داخل نسخة الباك أب ({} بايت)...", ip, merged_tgz.len()));
+    log(&format!("[{}] رفع أرشيف الفتح الموحّد ({} بايت) وتطبيقه بأمان...", ip, merged_tgz.len()));
     if let Err(e) = ubus::upload_patch_bytes(ip, active_sid, merged_tgz).await {
         return (Err(e), None);
     }
+
     let res = ubus::ubus_call(
         ip, active_sid, "file", "exec",
         json!({"command": "/sbin/sysupgrade", "params": ["--restore-backup", "/tmp/backup.tar.gz"]}),
         35000,
     )
     .await;
-    let ok_rest = res
+    let ok_sys = res
         .as_ref()
         .map(|v| v.get(0).and_then(|x| x.as_i64()) == Some(0) && v.get(1).and_then(|x| x.get("code")).and_then(|x| x.as_i64()) == Some(0))
         .unwrap_or(false);
-    if !ok_rest {
-        return (Err(format!("فشل restore-backup للفتح الشامل: {:?}", res)), None);
+    if !ok_sys {
+        let res2 = ubus::ubus_call(ip, active_sid, "luci", "restoreBackup", json!({}), 30000).await;
+        let ok_luci = res2.as_ref().map(|v| v.get(0).and_then(|x| x.as_i64()) == Some(0)).unwrap_or(false);
+        if !ok_luci {
+            return (Err(format!("فشل restore-backup ({:?} / {:?})", res, res2)), None);
+        }
     }
 
-    log(&format!("[{}] إعادة التشغيل وانتظار عودة SSH بالمفتاح المؤقت...", ip));
-    let _ = ubus::ubus_call(ip, active_sid, "system", "reboot", json!({}), 8000).await;
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    match ubus::ubus_reboot_3tier(ip, active_sid).await {
+        Ok(meth) => log(&format!("[{}] إعادة التشغيل ({}) وانتظار عودة SSH بمفتاح الجلسة حتى {}ث...", ip, meth, reboot_wait + 45)),
+        Err(e) => return (Err(e), None),
+    }
+
+    tokio::time::sleep(Duration::from_secs(18)).await;
     let mut banner = String::new();
-    for _ in 0..18 {
+    let steps = ((reboot_wait + 45) / 5).max(16);
+    for _ in 0..steps {
         if stop_flag.map(|f| f.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
             return (Err("تم الإيقاف أثناء انتظار عودة الجهاز".into()), None);
         }
         let _ = snmp::wake_host(ip, 2, stop_flag).await;
-        banner = ubus::check_ssh_banner(ip, 3500, 1).await;
+        banner = ubus::check_ssh_banner(ip, 3000, 1).await;
         if !banner.is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
     if banner.is_empty() {
-        return (Err("لم يستجب منفذ SSH بعد تفعيل المفتاح المؤقت".into()), None);
+        return (Err("لم يستجب منفذ SSH بعد تفعيل المفتاح المؤقت والريبوت".into()), None);
+    }
+
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let verified_auth = match SshConn::connect(ip, &effective_creds, 8, true, true, Some(&ephem)).await {
+        Ok(c) => {
+            let lbl = c.auth_label.clone();
+            c.close().await;
+            lbl
+        }
+        Err(e) => format!("port_open_verify_warn({})", e),
+    };
+
+    let mut snmp_out = String::new();
+    if mode == "ssh_snmp" {
+        if let Ok((_, ram_mode, ag_name)) = deploy_unified_agent_with_key(
+            cfg, ip, &effective_creds, Some(&ephem), community, &gw_auto, None, &target,
+        ).await {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if snmp::poll_alqanas_agent(ip, community, 1200).await.is_some() {
+                snmp_out = "alqanas_agent_v2".to_string();
+                strat_id = format!("{}+agent({}{})", strat_id, ag_name, if ram_mode { "/ram" } else { "" });
+            }
+        }
     }
 
     (
         Ok(json!({
             "ssh_banner": banner,
-            "snmp_raw": "",
+            "snmp_raw": snmp_out,
             "backup_file": bkp_file,
             "family": family,
-            "auth_status": "ephemeral_ed25519_key",
+            "auth_status": verified_auth,
             "was_ssh_open": false,
             "opened_by_us": true,
-            "snmp_blocked": snmp_blocked,
-            "strategy_used": "universal_ephem_key_patch",
+            "snmp_blocked": false,
+            "strategy_used": strat_id,
         })),
         Some(ephem),
     )
@@ -2154,6 +2337,7 @@ pub async fn ssh_deep_audit(
     let rf_rec = score_rf_channels(&neighbors, &all_survey, &fkey);
 
     let snmp_live = snmp::check_snmp_alqanas(ip, community).await;
+    let agent_live = snmp::poll_alqanas_agent(ip, community, 700).await.is_some();
     let stats_local = secs.get("STATS").map(|s| s.trim().to_string()).unwrap_or_default();
 
     let uci_wifi = secs.get("UCI_WIFI").map(|s| s.as_str()).unwrap_or("");
@@ -2204,8 +2388,8 @@ pub async fn ssh_deep_audit(
     if !heavy.is_empty() {
         findings.push(json!({"level": "warn", "area": "الخدمات", "msg": format!("خدمات غير ضرورية تعمل في الخلفية: {}", heavy.join(", "))}));
     }
-    if !svcs.get("snmpd").map(|s| s.2).unwrap_or(false) {
-        findings.push(json!({"level": "warn", "area": "المراقبة", "msg": "خدمة SNMP غير شغالة على الجهاز"}));
+    if !agent_live && !svcs.get("snmpd").map(|s| s.2).unwrap_or(false) {
+        findings.push(json!({"level": "warn", "area": "المراقبة", "msg": "وكيل المراقبة (alqanas-agent / SNMP) غير نشط على الجهاز"}));
     }
     if uci_wifi.contains("noscan='1'") || hostapd.contains("noscan=1") {
         findings.push(json!({"level": "crit", "area": "إعدادات RF (noscan)", "msg": "خيار Force 40MHz mode (noscan=1) مفعّل! يسبب هبوط سرعة 2.4G بشكل حاد — يجب إلغاؤه فوراً"}));
@@ -2275,8 +2459,8 @@ pub async fn ssh_deep_audit(
         findings.push(json!({"level": "warn", "area": "الراديو 5G", "msg": format!("عدد إشارات 5GHz النشطة ({}) يتجاوز الحد المعتمد (إشارتان فقط)", ap_5g_cnt)}));
     }
 
-    if !snmp_live.contains('=') && (stats_local.contains("Noise:") || stats_local.contains("w2=0,0,0,0,0|w5=0,0,0,0,0")) {
-        findings.push(json!({"level": "warn", "area": "المراقبة", "msg": "سكربت alqanas_stats.sh قديم/معطّل ويحتاج ترقية"}));
+    if !agent_live && !snmp_live.contains('=') && (stats_local.contains("Noise:") || stats_local.contains("w2=0,0,0,0,0|w5=0,0,0,0,0")) {
+        findings.push(json!({"level": "warn", "area": "المراقبة", "msg": "سكربت alqanas_stats.sh قديم/معطّل ويحتاج ترقية للمراقب الموحّد"}));
     }
     if include_reboot_checks {
         if let Some(up) = uptime_sec {
@@ -2333,4 +2517,71 @@ pub async fn ssh_deep_audit(
             "UCI_DHCP_FW": sanitize_secrets(uci_dhcp),
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use tar::{Builder, Header};
+
+    #[test]
+    fn test_extract_ipk_and_merge_patch() {
+        // Build inner data.tar.gz mimicking OpenWrt dropbear.ipk payload
+        let inner_buf = {
+            let enc = GzEncoder::new(Vec::new(), Compression::default());
+            let mut b = Builder::new(enc);
+            let mut h1 = Header::new_ustar();
+            h1.set_mode(0o755);
+            let bin = b"#!/bin/sh\necho dropbear\n";
+            h1.set_size(bin.len() as u64);
+            h1.set_cksum();
+            b.append_data(&mut h1, "./usr/sbin/dropbear", &bin[..]).unwrap();
+
+            let mut h2 = Header::new_ustar();
+            h2.set_mode(0o600);
+            let orig_cfg = b"should_be_skipped";
+            h2.set_size(orig_cfg.len() as u64);
+            h2.set_cksum();
+            b.append_data(&mut h2, "./etc/config/dropbear", &orig_cfg[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap()
+        };
+
+        // Wrap inner data.tar.gz inside outer ipk tar.gz
+        let ipk_bytes = {
+            let enc = GzEncoder::new(Vec::new(), Compression::default());
+            let mut b = Builder::new(enc);
+            let mut h = Header::new_ustar();
+            h.set_mode(0o644);
+            h.set_size(inner_buf.len() as u64);
+            h.set_cksum();
+            b.append_data(&mut h, "./data.tar.gz", &inner_buf[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap()
+        };
+
+        let extracted = extract_ipk_data_entries(&ipk_bytes).expect("extract entries");
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(extracted[0].0, "usr/sbin/dropbear");
+        assert_eq!(extracted[0].1, 0o755);
+
+        let merged = build_universal_ssh_patch_tgz_ex(
+            None,
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest alqanas-ephem-key"),
+            None,
+            &extracted,
+        )
+        .expect("merge patch");
+        let dec = flate2::read::GzDecoder::new(std::io::Cursor::new(&merged));
+        let mut ar = tar::Archive::new(dec);
+        let names: Vec<String> = ar
+            .entries()
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.path().ok().map(|p| p.to_string_lossy().to_string()))
+            .collect();
+        assert!(names.iter().any(|n| n == "usr/sbin/dropbear"));
+        assert!(names.iter().any(|n| n == "etc/dropbear/authorized_keys"));
+        assert!(names.iter().any(|n| n == "etc/rc.local"));
+        assert!(names.iter().any(|n| n == "etc/config/dropbear"));
+    }
 }

@@ -1039,7 +1039,7 @@ impl Db {
         };
         if eff_max > 0 {
             let _ = conn.execute(
-                "DELETE FROM snmp_samples WHERE id NOT IN (SELECT id FROM snmp_samples ORDER BY id DESC LIMIT ?1)",
+                "DELETE FROM snmp_samples WHERE id <= (SELECT COALESCE(MAX(id), 0) - ?1 FROM snmp_samples)",
                 params![eff_max],
             );
         }
@@ -1731,6 +1731,48 @@ impl Db {
         .ok()
         .map(|v| v == 1)
         .unwrap_or(false)
+    }
+
+    pub fn latest_remed_backup(&self, device_ip: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT filename FROM device_backups WHERE device_ip=?1 AND is_initial_baseline=0 ORDER BY id DESC LIMIT 1",
+            params![device_ip],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    }
+
+    pub fn prune_remed_backups(&self, device_ip: &str, keep: usize, backup_dir: &std::path::Path) {
+        let victims: Vec<(i64, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut list = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, filename FROM device_backups WHERE device_ip=?1 AND is_initial_baseline=0 ORDER BY id DESC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![device_ip], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (idx, row) in rows.flatten().enumerate() {
+                        if idx >= keep {
+                            list.push(row);
+                        }
+                    }
+                }
+            }
+            for (id, _) in &list {
+                let _ = conn.execute(
+                    "DELETE FROM device_backups WHERE id=?1 AND is_initial_baseline=0",
+                    params![id],
+                );
+            }
+            list
+        };
+        for (_, fname) in victims {
+            if let Some(safe) = Path::new(&fname).file_name() {
+                let _ = std::fs::remove_file(backup_dir.join(safe));
+            }
+        }
     }
 
     pub fn upsert_captured_profile(

@@ -456,6 +456,7 @@ fi\n",
     )
 }
 
+#[allow(dead_code)]
 pub async fn deploy_agent_to_targets(
     target_ips: Vec<String>,
     creds: Vec<CredGroup>,
