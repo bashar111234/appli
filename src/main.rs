@@ -178,6 +178,19 @@ struct AppState {
     sec: security::SecurityEngine,
     login_sem: Arc<Semaphore>,
     diag_engine: Mutex<diagnostics::DiagnosticEngine>,
+    diag_deploy: Mutex<DiagDeployJob>,
+}
+
+#[derive(Default, Clone, Serialize)]
+struct DiagDeployJob {
+    running: bool,
+    total: usize,
+    done: usize,
+    deployed: usize,
+    failed: usize,
+    started_at: String,
+    finished_at: String,
+    results: Vec<Value>,
 }
 
 impl AppState {
@@ -4931,6 +4944,7 @@ async fn main() {
         sec: security::SecurityEngine::init(&cfg),
         login_sem: Arc::new(Semaphore::new(2)),
         diag_engine: Mutex::new(diagnostics::DiagnosticEngine::new(chrono::Utc::now().timestamp())),
+        diag_deploy: Mutex::new(DiagDeployJob::default()),
     });
 
     if std::env::var("ALQANAS_DISABLE_POLL").unwrap_or_default() != "1" {
@@ -4955,6 +4969,7 @@ async fn main() {
         .route("/api/diag/whitelist/remove", post(api_diag_whitelist_remove))
         .route("/api/diag/ack_config", post(api_diag_ack_config))
         .route("/api/diag/deploy_agent", post(api_diag_deploy_agent))
+        .route("/api/diag/deploy_status", get(api_diag_deploy_status))
         .route("/api/diag/history/clear", post(api_diag_history_clear))
         .route("/static/alqanas-theme.css", get(serve_css))
         .route("/static/alqanas-theme.js", get(serve_js))
@@ -5729,6 +5744,79 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
     }
 }
 
+async fn run_single_diag_agent_deploy(
+    state: Arc<AppState>,
+    tree: Arc<diagnostics::topology::TopologyTree>,
+    creds: Arc<Vec<db::CredGroup>>,
+    comm: Arc<String>,
+    ip: String,
+    target_hint: String,
+    gw_opt: Option<String>,
+) -> Value {
+    let gw = diagnostics::collector::infer_gateway_for_ip(&ip, gw_opt.as_deref());
+    let peer = tree.resolve_peer_ip(&ip);
+    let work = async {
+        match provision::deploy_unified_agent_smart(&state.cfg, &ip, &creds, &comm, &gw, peer.as_deref(), &target_hint).await {
+            Ok((_lbl, ram_mode, ag_name)) => json!({
+                "ip": ip,
+                "ok": true,
+                "mode": if ram_mode { "ram" } else { "flash" },
+                "agent": ag_name,
+                "gw_ip": gw,
+                "peer_ip": peer,
+            }),
+            Err(ref e) if e == "no_matching_agent_binary" => {
+                let sh_res = diagnostics::collector::deploy_agent_to_targets(vec![ip.clone()], (*creds).clone(), &tree, Some(gw.clone())).await;
+                sh_res.into_iter().next().unwrap_or_else(|| json!({"ip": ip, "ok": false, "error": "deploy_failed"}))
+            }
+            Err(e) => json!({
+                "ip": ip,
+                "ok": false,
+                "gw_ip": gw,
+                "peer_ip": peer,
+                "error": e
+            }),
+        }
+    };
+    let v = match tokio::time::timeout(Duration::from_secs(45), work).await {
+        Ok(res) => res,
+        Err(_) => json!({
+            "ip": ip,
+            "ok": false,
+            "gw_ip": gw,
+            "peer_ip": peer,
+            "error": "انتهت مهلة التثبيت (45ث)"
+        }),
+    };
+    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        let ram = v.get("mode").and_then(|x| x.as_str()) == Some("ram");
+        let _ = state.db.with_conn(|c| diagnostics::storage::set_ap_ram_agent_mode(c, &ip, ram));
+        if let Some(ap) = state.diag_engine.lock().unwrap().aps.get_mut(&ip) {
+            ap.ram_agent_mode = ram;
+        }
+    }
+    v
+}
+
+async fn api_diag_deploy_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) {
+        return e;
+    }
+    let snap = state.diag_deploy.lock().unwrap().clone();
+    Json(json!({
+        "ok": true,
+        "running": snap.running,
+        "total": snap.total,
+        "done": snap.done,
+        "deployed": snap.deployed,
+        "failed": snap.failed,
+        "started_at": snap.started_at,
+        "finished_at": snap.finished_at,
+        "results": snap.results
+    })).into_response()
+}
+
 async fn api_diag_deploy_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5753,6 +5841,21 @@ async fn api_diag_deploy_agent(
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+
+    if deploy_all && single_ip.is_none() {
+        let already = state.diag_deploy.lock().unwrap().clone();
+        if already.running {
+            return Json(json!({
+                "ok": true,
+                "started": true,
+                "running": true,
+                "total": already.total,
+                "done": already.done,
+                "deployed": already.deployed,
+                "failed": already.failed,
+            })).into_response();
+        }
+    }
 
     let (topo_in, targets) = state.db.with_conn(|c| {
         let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
@@ -5788,73 +5891,84 @@ async fn api_diag_deploy_agent(
 
     let tree = Arc::new(diagnostics::topology::TopologyTree::build(topo_in));
     let creds = Arc::new(state.db.get_ap_credentials(true));
-    let cfg = Arc::new(state.cfg.clone());
     let comm = Arc::new(state.monitor_key());
-    let sem = Arc::new(Semaphore::new(4));
-    let mut jobs = Vec::with_capacity(targets.len());
 
-    for (ip, target_hint) in targets {
-        let permit = sem.clone().acquire_owned().await.unwrap();
-        let tree_c = tree.clone();
-        let creds_c = creds.clone();
-        let cfg_c = cfg.clone();
-        let comm_c = comm.clone();
-        let gw_opt = explicit_gw.clone();
-        jobs.push(tokio::spawn(async move {
-            let _p = permit;
-            let gw = diagnostics::collector::infer_gateway_for_ip(&ip, gw_opt.as_deref());
-            let peer = tree_c.resolve_peer_ip(&ip);
-            match provision::deploy_unified_agent_smart(&cfg_c, &ip, &creds_c, &comm_c, &gw, peer.as_deref(), &target_hint).await {
-                Ok((_lbl, ram_mode, ag_name)) => json!({
-                    "ip": ip,
-                    "ok": true,
-                    "mode": if ram_mode { "ram" } else { "flash" },
-                    "agent": ag_name,
-                    "gw_ip": gw,
-                    "peer_ip": peer,
-                }),
-                Err(ref e) if e == "no_matching_agent_binary" => {
-                    let sh_res = diagnostics::collector::deploy_agent_to_targets(vec![ip.clone()], (*creds_c).clone(), &tree_c, Some(gw.clone())).await;
-                    sh_res.into_iter().next().unwrap_or_else(|| json!({"ip": ip, "ok": false, "error": "deploy_failed"}))
-                }
-                Err(e) => json!({
-                    "ip": ip,
-                    "ok": false,
-                    "gw_ip": gw,
-                    "peer_ip": peer,
-                    "error": e
-                }),
-            }
-        }));
-    }
-
-    let mut results = Vec::new();
-    for j in jobs {
-        if let Ok(v) = j.await {
-            if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                if let Some(ip) = v.get("ip").and_then(|x| x.as_str()) {
-                    let ram = v.get("mode").and_then(|x| x.as_str()) == Some("ram");
-                    let _ = state.db.with_conn(|c| diagnostics::storage::set_ap_ram_agent_mode(c, ip, ram));
-                    if let Some(ap) = state.diag_engine.lock().unwrap().aps.get_mut(ip) {
-                        ap.ram_agent_mode = ram;
-                    }
-                }
-            }
-            results.push(v);
+    // Single IP fast path remains synchronous (< 45s)
+    if single_ip.is_some() {
+        let (ip, tgt) = targets.into_iter().next().unwrap();
+        let v = run_single_diag_agent_deploy(state.clone(), tree, creds, comm, ip, tgt, explicit_gw).await;
+        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+        if ok {
+            state.poll_notify.notify_one();
         }
+        return Json(json!({
+            "ok": true,
+            "deployed": if ok { 1 } else { 0 },
+            "failed": if ok { 0 } else { 1 },
+            "total": 1,
+            "results": [v]
+        })).into_response();
     }
-    let deployed = results.iter().filter(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count();
-    let failed = results.len().saturating_sub(deployed);
-    if deployed > 0 {
-        state.poll_notify.notify_one();
+
+    let total = targets.len();
+    {
+        let mut dj = state.diag_deploy.lock().unwrap();
+        *dj = DiagDeployJob {
+            running: true,
+            total,
+            done: 0,
+            deployed: 0,
+            failed: 0,
+            started_at: state.now_str(),
+            finished_at: String::new(),
+            results: Vec::with_capacity(total),
+        };
     }
+
+    let st_bg = state.clone();
+    tokio::spawn(async move {
+        let sem = Arc::new(Semaphore::new(8));
+        let mut handles = Vec::with_capacity(targets.len());
+        for (ip, target_hint) in targets {
+            let permit = sem.clone().acquire_owned().await.unwrap();
+            let st_w = st_bg.clone();
+            let tree_c = tree.clone();
+            let creds_c = creds.clone();
+            let comm_c = comm.clone();
+            let gw_opt = explicit_gw.clone();
+            handles.push(tokio::spawn(async move {
+                let _p = permit;
+                let v = run_single_diag_agent_deploy(st_w.clone(), tree_c, creds_c, comm_c, ip, target_hint, gw_opt).await;
+                let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                let mut dj = st_w.diag_deploy.lock().unwrap();
+                dj.done += 1;
+                if ok { dj.deployed += 1; } else { dj.failed += 1; }
+                dj.results.push(v);
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+        let deployed_cnt;
+        {
+            let mut dj = st_bg.diag_deploy.lock().unwrap();
+            dj.running = false;
+            dj.finished_at = st_bg.now_str();
+            deployed_cnt = dj.deployed;
+        }
+        if deployed_cnt > 0 {
+            st_bg.poll_notify.notify_one();
+        }
+    });
 
     Json(json!({
         "ok": true,
-        "deployed": deployed,
-        "failed": failed,
-        "total": results.len(),
-        "results": results
+        "started": true,
+        "running": true,
+        "total": total,
+        "done": 0,
+        "deployed": 0,
+        "failed": 0
     })).into_response()
 }
 

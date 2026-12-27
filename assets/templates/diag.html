@@ -781,13 +781,57 @@ async function delWhitelist(mac) {
   await refreshAll();
 }
 
+let deployPollTimer = null;
+
+function renderDeployStatusBox(st) {
+  const box = document.getElementById('agentDeployStatus');
+  const btn = document.getElementById('btnDeployAgent');
+  if (!box || !st) return;
+  if (!st.running && !st.total) return;
+  box.style.display = 'block';
+  if (st.running) {
+    if (btn) btn.disabled = true;
+    box.innerHTML = `⏳ جاري تثبيت وكلاء المراقبة... (<b>${st.done || 0}</b> من <b>${st.total || 0}</b>) — نجح: <b>${st.deployed || 0}</b>${st.failed ? ` | فشل: <b>${st.failed}</b>` : ''}`;
+    return;
+  }
+  if (btn) btn.disabled = false;
+  const failedList = (st.results || []).filter(x => !x.ok);
+  const failHtml = failedList.length
+    ? '<div style="margin-top:6px; font-size:12px; opacity:.9;">' +
+      failedList.slice(0, 15).map(x => `• <span style="direction:ltr;display:inline-block;">${escapeHtml(x.ip)}</span>: ${escapeHtml(x.error || 'فشل التثبيت')}`).join('<br>') +
+      (failedList.length > 15 ? `<br>... و ${failedList.length - 15} أجهزة أخرى` : '') +
+      '</div>'
+    : '';
+  box.innerHTML = `تم تحديث <b>${st.deployed || 0}</b> من أصل <b>${st.total || 0}</b> أكسس ✓${st.failed ? ' (فشل: ' + st.failed + ')' : ''}${failHtml}`;
+}
+
+async function pollDeployStatusLoop() {
+  try {
+    const r = await fetch('/api/diag/deploy_status');
+    const st = await r.json();
+    if (!st.ok) return;
+    renderDeployStatusBox(st);
+    if (st.running) {
+      if (deployPollTimer) clearTimeout(deployPollTimer);
+      deployPollTimer = setTimeout(pollDeployStatusLoop, 1500);
+    } else {
+      deployPollTimer = null;
+      await refreshAll();
+      if ((st.deployed || 0) > 0) setTimeout(refreshAll, 5000);
+    }
+  } catch (e) {
+    if (deployPollTimer) clearTimeout(deployPollTimer);
+    deployPollTimer = setTimeout(pollDeployStatusLoop, 2500);
+  }
+}
+
 async function deployAgentAll() {
   const btn = document.getElementById('btnDeployAgent');
   const box = document.getElementById('agentDeployStatus');
   if (btn) btn.disabled = true;
   if (box) {
     box.style.display = 'block';
-    box.textContent = 'جاري تحديث وكيل المراقبة المدمج على جميع الأكسسات المتصلة...';
+    box.textContent = 'جاري بدء تثبيت وكلاء المراقبة على الأكسسات المتصلة...';
   }
   try {
     const r = await fetch('/api/diag/deploy_agent', {
@@ -796,25 +840,20 @@ async function deployAgentAll() {
       body: JSON.stringify({ all: true })
     });
     const d = await r.json();
-    if (box) {
-      if (d.ok) {
-        const failedList = (d.results || []).filter(x => !x.ok);
-        const failHtml = failedList.length
-          ? '<div style="margin-top:6px; font-size:12px; opacity:.9;">' +
-            failedList.slice(0, 12).map(x => `• <span style="direction:ltr;display:inline-block;">${escapeHtml(x.ip)}</span>: ${escapeHtml(x.error || 'فشل التثبيت')}`).join('<br>') +
-            (failedList.length > 12 ? `<br>... و ${failedList.length - 12} أجهزة أخرى` : '') +
-            '</div>'
-          : '';
-        box.innerHTML = `تم تحديث <b>${d.deployed}</b> من أصل <b>${d.total}</b> أكسس ✓${d.failed ? ' (فشل: ' + d.failed + ')' : ''}${failHtml}`;
-      } else {
-        box.textContent = d.error || 'تعذّر التحديث — تأكد من وجود أكسسات متصلة بـ SSH.';
-      }
+    if (!d.ok) {
+      if (box) box.textContent = d.error || 'تعذّر التحديث — تأكد من وجود أكسسات متصلة بـ SSH.';
+      if (btn) btn.disabled = false;
+      return;
     }
-    await refreshAll();
-    if (d.ok && d.deployed > 0) setTimeout(refreshAll, 6000);
+    if (d.started || d.running) {
+      await pollDeployStatusLoop();
+    } else {
+      renderDeployStatusBox(d);
+      if (btn) btn.disabled = false;
+      await refreshAll();
+    }
   } catch (e) {
     if (box) box.textContent = 'حدث خطأ أثناء الاتصال بالخادم.';
-  } finally {
     if (btn) btn.disabled = false;
   }
 }
@@ -825,6 +864,7 @@ async function ackCfg(ip) {
 }
 
 refreshAll();
+fetch('/api/diag/deploy_status').then(r => r.json()).then(st => { if (st && st.ok && st.running) pollDeployStatusLoop(); }).catch(() => {});
 </script>
 </body>
 </html>
