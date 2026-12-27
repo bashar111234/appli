@@ -766,6 +766,7 @@
 
 <script>
 const IS_ROOT = {{ 'true' if is_root else 'false' }};
+const PROXY_ALLOWED = {{ 'true' if proxy_allowed else 'false' }};
 const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
 (function(){
   const _origFetch = window.fetch.bind(window);
@@ -1349,6 +1350,7 @@ function renderMikroTikCoreStrip() {
       </div>
       <div class="pppoe-dots">${dotsHtml}</div>
       <div class="mt-sub mono">CPU: ${lb.cpu_pct ?? '—'}% · RAM: ${lb.ram_used_pct ?? '—'}% · ⏱ ${escapeHtml(lb.uptime_str || '—')} ${(tsum.total_wan_drops||0) ? `· <span style="color:#f87171;">انقطاعات اليوم: ${tsum.total_wan_drops}</span>` : ''}</div>
+      ${(PROXY_ALLOWED && (lb.ip || (Array.isArray(mt.lbs) && mt.lbs.length))) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${((Array.isArray(mt.lbs) && mt.lbs.length) ? mt.lbs : [{ip: lb.ip, name: 'الدمج'}]).filter(x => x && x.ip).map((x,i) => `<button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(x.ip)}', false)">🌐 WebFig${(Array.isArray(mt.lbs) && mt.lbs.length > 1) ? ' ' + (i+1) : ''}</button>`).join('')}</div>` : ''}
     </div>
 
     <div class="mt-card mc-dist" onclick="openKpiModal('mt_dist')" title="اضغط لعرض المتصلين بكرت وبدون كرت والفيلانات و 172.16">
@@ -1362,6 +1364,7 @@ function renderMikroTikCoreStrip() {
       </div>
       <div class="mt-sub">سحب الفيلانات: <strong class="mono" style="color:#38bdf8;">↓${dist.vlan_dl_mbps ?? 0} / ↑${dist.vlan_ul_mbps ?? 0} Mbps</strong> · بدون VLAN (172.16): <strong>${p172.active || 0}</strong></div>
       <div class="mt-sub mono">CPU: ${dist.cpu_pct ?? '—'}% · RAM: ${dist.ram_used_pct ?? '—'}% · ⏱ ${escapeHtml(dist.uptime_str || '—')}</div>
+      ${(PROXY_ALLOWED && dist.ip) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"><button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', false)">🌐 WebFig</button><button type="button" class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', true)">👥 User Manager</button></div>` : ''}
     </div>
 
     <div class="mt-card mc-adm" onclick="openKpiModal('mt_admin')" title="اضغط لعرض استهلاك أجهزة الإدارة الـ 6 (بدون حساب)">
@@ -1502,6 +1505,7 @@ function renderMikroTikHardwareCards() {
           <div>
             <div class="pppoe-dots" style="margin-top:2px;">${lbDots}</div>
             ${(idx === 0 && (tsum.total_wan_drops || 0) > 0) ? `<div style="font-size:10.5px; color:#fca5a5; margin-top:3px;">⚠️ انقطاعات اليوم: <strong>${tsum.total_wan_drops}</strong></div>` : ''}
+            ${(PROXY_ALLOWED && lbItem.ip) ? `<div style="margin-top:7px;"><button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(lbItem.ip)}', false)">🌐 فتح WebFig</button></div>` : ''}
           </div>
         </div>
       </div>
@@ -1544,6 +1548,7 @@ function renderMikroTikHardwareCards() {
             <span style="color:#38bdf8;">172.16: <strong>${p172.active || 0}</strong></span>
             <span style="color:#f59e0b;">إدارة: <strong>${dist.admin_online ?? 0}/${dist.admin_total ?? 0}</strong></span>
           </div>
+          ${(PROXY_ALLOWED && dist.ip) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;"><button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', false)">🌐 فتح WebFig</button><button type="button" class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', true)">👥 فتح User Manager</button></div>` : ''}
         </div>
       </div>
     </div>
@@ -1605,7 +1610,11 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
     </div>`).join('') || '<div style="color:#4ade80; padding:10px; text-align:center;">لا توجد انقطاعات مسجلة اليوم — كل الخطوط مستقرة ✓</div>';
 
     const lanOut = lb.lan_out ? `${lb.lan_out.name}: ↓${lb.lan_out.dl_mbps} / ↑${lb.lan_out.ul_mbps} Mbps` : '—';
+    const lbOpenBar = (PROXY_ALLOWED && ((Array.isArray(mt.lbs) && mt.lbs.length) || lb.ip))
+      ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">${((Array.isArray(mt.lbs) && mt.lbs.length) ? mt.lbs : [{ip: lb.ip, name: 'راوتر الدمج'}]).filter(x => x && x.ip).map((x,i) => `<button type="button" class="btn btn-teal btn-sm" onclick="openMtWebProxy('${escapeHtml(x.ip)}', false)">🌐 فتح WebFig (${escapeHtml(x.name || ('دمج ' + (i+1)))} — ${escapeHtml(x.ip)})</button>`).join('')}</div>`
+      : '';
     bodyEl.innerHTML = `
+      ${lbOpenBar}
       <div class="kpi-stat-strip">
         <div class="kpi-stat-mini"><div class="sk">حالة الخطوط (R)</div><div class="sv" style="color:${(lb.wan_up < lb.wan_total)?'#f87171':'#4ade80'};">${lb.wan_up || 0} / ${lb.wan_total || 0}</div></div>
         <div class="kpi-stat-mini"><div class="sk">إجمالي سحب خطوط الإنترنت الحي</div><div class="sv mono" style="color:#38bdf8;">↓ ${lb.dl_mbps ?? 0} / ↑ ${lb.ul_mbps ?? 0} M</div></div>
@@ -1642,8 +1651,12 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
 
     const p172 = dist.pool172 || {};
     const pUsers = (p172.users || []).slice(0, 30).map(u => `<span class="badge b-info mono" style="margin:2px;">${escapeHtml(u.user)} (${escapeHtml(u.ip)})</span>`).join('') || '<span style="color:#64748b;">لا يوجد متصلون حالياً على 172.16.x.x</span>';
+    const distOpenBar = (PROXY_ALLOWED && dist.ip)
+      ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"><button type="button" class="btn btn-teal btn-sm" onclick="openMtWebProxy('${escapeHtml(dist.ip)}', false)">🌐 فتح WebFig التوزيع (${escapeHtml(dist.ip)})</button><button type="button" class="btn btn-primary btn-sm" onclick="openMtWebProxy('${escapeHtml(dist.ip)}', true)">👥 فتح User Manager</button></div>`
+      : '';
 
     bodyEl.innerHTML = `
+      ${distOpenBar}
       <div class="kpi-stat-strip">
         <div class="kpi-stat-mini"><div class="sk">المتصلون بكرت فعّال</div><div class="sv" style="color:#4ade80;">${dist.active_users ?? 0}</div></div>
         <div class="kpi-stat-mini"><div class="sk">متصلون بدون كرت (Hosts)</div><div class="sv" style="color:#fbbf24;">${dist.unauth_hosts ?? 0}</div></div>
@@ -2011,6 +2024,7 @@ async function openApDetail(ip) {
         <button class="btn btn-sm" style="padding:2px 8px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" data-ip="${escapeHtml(ip)}" data-custom="${escapeHtml(j.custom_name || '')}" data-host="${escapeHtml(j.hostname || '')}" onclick="renameNocDevice(this.dataset.ip, this.dataset.custom, this.dataset.host)">✏️ تسمية</button>
         <span style="color:#64748b;">— ${escapeHtml(j.model_group || '')} / ${escapeHtml(j.fw_subgroup || '')}</span>
         <a class="btn btn-teal btn-sm" href="/noc/report/pdf?period=daily&ip=${encodeURIComponent(ip)}">⬇ تقرير PDF (24س)</a>
+        ${PROXY_ALLOWED ? `<button class="btn btn-primary btn-sm" type="button" onclick="openApWebProxy('${escapeHtml(ip)}')">🌐 فتح واجهة الأكسس</button>` : ''}
         <button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="toggleNocFixPanel('${escapeHtml(ip)}')">🔧 فحص وإصلاح</button>
       </div>
       <div id="nocFixPanel" style="display:none; background:#0b1426; border:1px solid #f59e0b; border-radius:10px; padding:12px; margin-bottom:12px;">
@@ -2073,6 +2087,53 @@ async function openApDetail(ip) {
   }
 }
 function closeApDetailModal() { document.getElementById('apDetailModal').style.display = 'none'; }
+
+function openApWebProxy(ip) {
+  if (!PROXY_ALLOWED) {
+    alert('تم تعطيل فتح واجهات الأجهزة عن حساب الإدارة من قِبل الدعم الفني.');
+    return;
+  }
+  window.open('/p/' + encodeURIComponent(ip) + '/', '_blank', 'noopener');
+}
+
+async function openMtWebProxy(ip, wantUserman) {
+  if (!PROXY_ALLOWED) {
+    alert('تم تعطيل فتح واجهات المايكروتيك عن حساب الإدارة من قِبل الدعم الفني.');
+    return;
+  }
+  const win = window.open('about:blank', '_blank');
+  if (win) {
+    try {
+      win.document.open();
+      win.document.write('<!doctype html><html lang="ar" dir="rtl"><body style="background:#0b1120;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><h3>جاري التحقق من منفذ الويب للمايكروتيك ' + String(ip) + '...</h3></div></body></html>');
+      win.document.close();
+    } catch (_) {}
+  }
+  try {
+    const r = await fetch('/api/proxy/target_info/' + encodeURIComponent(ip));
+    const j = await r.json();
+    if (!j.ok) {
+      if (win) win.close();
+      alert(j.error || 'تعذر فتح واجهة المايكروتيك');
+      return;
+    }
+    if (j.www_enabled === false && j.error_hint) {
+      if (!confirm(j.error_hint + '\n\nهل تريد محاولة الفتح على أي حال؟')) {
+        if (win) win.close();
+        return;
+      }
+    }
+    const targetUrl = wantUserman ? (j.userman_url || ('/p/' + encodeURIComponent(ip) + '/userman')) : (j.webfig_url || ('/p/' + encodeURIComponent(ip) + '/'));
+    if (win) {
+      win.location.href = targetUrl;
+    } else {
+      window.open(targetUrl, '_blank', 'noopener');
+    }
+  } catch (e) {
+    if (win) win.close();
+    alert('خطأ في الاتصال بالنظام: ' + e.message);
+  }
+}
 
 /* ==================== NOC SINGLE-AP SMART FIX ==================== */
 let _nocFixState = { ip: '', plan: null, lastBackup: '' };

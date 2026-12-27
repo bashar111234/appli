@@ -4,6 +4,7 @@ use crate::diagnostics::models::{MtPortBranch, MtSnapshot, MtTopologyProfile, Mt
 use crate::snmp;
 use md5::{Digest as _, Md5};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -2826,4 +2827,67 @@ pub async fn fetch_diag_mt_snapshot(
     }
 
     snap
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MtWebInfo {
+    pub www_enabled: bool,
+    pub www_port: u16,
+    pub www_ssl_enabled: bool,
+    pub www_ssl_port: u16,
+    pub version: String,
+    pub is_v7: bool,
+}
+
+/// Fetches MikroTik HTTP/HTTPS web service status and RouterOS major version for safe proxy links.
+pub async fn fetch_mt_web_info(
+    mt_ip: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+) -> Result<MtWebInfo, String> {
+    let mut api = RouterOsClient::connect(mt_ip, port, user, pass).await?;
+    let mut www_enabled = false;
+    let mut www_port: u16 = 80;
+    let mut www_ssl_enabled = false;
+    let mut www_ssl_port: u16 = 443;
+    if let Ok(rows) = api.query("/ip/service/print", &["name", "port", "disabled"]).await {
+        for r in rows {
+            let name = r.get("name").map(|s| s.trim()).unwrap_or("");
+            let disabled = r
+                .get("disabled")
+                .map(|s| s.trim() == "true" || s.trim() == "yes")
+                .unwrap_or(false);
+            let p = r.get("port").and_then(|s| s.trim().parse::<u16>().ok());
+            if name == "www" {
+                www_enabled = !disabled;
+                if let Some(pv) = p {
+                    www_port = pv;
+                }
+            } else if name == "www-ssl" {
+                www_ssl_enabled = !disabled;
+                if let Some(pv) = p {
+                    www_ssl_port = pv;
+                }
+            }
+        }
+    }
+    let mut version = String::new();
+    let mut is_v7 = false;
+    if let Ok(rows) = api.query("/system/resource/print", &["version"]).await {
+        if let Some(first) = rows.first() {
+            if let Some(v) = first.get("version") {
+                version = v.trim().to_string();
+                is_v7 = version.starts_with("7.") || version == "7";
+            }
+        }
+    }
+    Ok(MtWebInfo {
+        www_enabled,
+        www_port,
+        www_ssl_enabled,
+        www_ssl_port,
+        version,
+        is_v7,
+    })
 }

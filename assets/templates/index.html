@@ -289,10 +289,17 @@ tbody tr:hover td{background:var(--row-hover)}
       </div>
     </div>
 
-    <div class="ops-bar">
-      <button class="btn btn-emerald" type="button" id="btnAutoFlow" onclick="runAutoPipeline()">⚡ فحص وتفعيل المراقبة تلقائياً (خطوة واحدة)</button>
-      <button class="btn btn-primary" type="button" id="btnScan" onclick="startScan()">1. استكشاف عادي للشبكة</button>
+    <div class="aq-hero-action">
+      <div>
+        <div class="aq-ha-title">التجهيز الذكي الشامل (موصى به لأصحاب الشبكات)</div>
+        <div class="aq-ha-sub">بضغطة واحدة: يكتشف جميع الأكسسات، يفحص صحتها، يفعّل المراقبة الحية، ويربط منافذ المايكروتيك تلقائياً.</div>
+      </div>
+      <button class="btn btn-emerald" type="button" id="btnAutoFlow" onclick="runAutoPipeline()" style="min-height:44px;padding:10px 18px;font-size:.9rem">⚡ فحص وتفعيل المراقبة تلقائياً (خطوة واحدة)</button>
+    </div>
 
+    <div class="aq-adv-strip">
+      <span class="aq-adv-lbl">أو خطوة بخطوة:</span>
+      <button class="btn btn-primary" type="button" id="btnScan" onclick="startScan()">1. استكشاف الشبكة</button>
       <button class="btn btn-teal" type="button" id="btnAudit" onclick="startAudit()">2. فحص شامل للأجهزة</button>
       <label class="chk-inline">
         <input type="checkbox" id="chkDoScan">
@@ -530,6 +537,19 @@ tbody tr:hover td{background:var(--row-hover)}
 
     <!-- Root Tab 4: SSH Service Control, OTA & Live RAM -->
     <div class="rpanel" id="rtab-4">
+      <div class="sub-box" style="margin-bottom:12px;border-right:4px solid var(--ok-solid)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <div style="font-weight:700;color:var(--text)">صلاحية فتح واجهات الأجهزة والمايكروتيك لمدير الشبكة (admin)</div>
+            <div id="rootProxyStatusTxt" style="font-size:.82rem;color:var(--muted);margin-top:3px">جاري التحقق من السياسة الحالية...</div>
+          </div>
+          <span id="rootProxyBadge" class="badge b-muted">غير محمل</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-emerald btn-sm" type="button" onclick="toggleRootProxyPolicy(true)">✅ إظهار وتفعيل الفتح لمدير الشبكة</button>
+          <button class="btn btn-danger btn-sm" type="button" onclick="toggleRootProxyPolicy(false)">🙈 إخفاء ومنع الفتح عن admin</button>
+        </div>
+      </div>
       <div class="sub-box" style="margin-bottom:12px;border-right:4px solid var(--info-solid)">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
           <div>
@@ -750,6 +770,8 @@ tbody tr:hover td{background:var(--row-hover)}
 
 <script>
 const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+const IS_ROOT = {{ 'true' if is_root else 'false' }};
+const PROXY_ALLOWED = {{ 'true' if proxy_allowed else 'false' }};
 let DEVICES = [];
 let REPORTS = [];
 let LAST_PLAN_DATA = null;
@@ -849,7 +871,10 @@ function renderDevices(){
       <td>${hBadge}</td>
       <td>${monBadge}</td>
       <td style="font-size:.8rem">${noteHtml}</td>
-      <td><button class="btn btn-sm js-dev-detail" type="button" data-ip="${esc(d.ip)}">تفاصيل</button></td>
+      <td style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn btn-sm js-dev-detail" type="button" data-ip="${esc(d.ip)}">تفاصيل</button>
+        ${PROXY_ALLOWED ? `<a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(d.ip)}/" target="_blank" rel="noopener" title="فتح واجهة الجهاز عبر النفق">🌐</a>` : ''}
+      </td>
     </tr>`;
   }).join('');
 }
@@ -1121,6 +1146,7 @@ async function openDevDetail(ip){
       <div><strong>الاسم:</strong> ${esc(d.custom_name || d.hostname || '—')} | <strong>IP:</strong> <span class="mono">${esc(d.ip)}</span></div>
       <div><strong>الموديل:</strong> ${esc(d.model_group || d.model || '—')} | <strong>MAC:</strong> <span class="mono">${esc(d.mac || '—')}</span></div>
       <div><strong>الحالة:</strong> ${esc(d.health || d.status || '—')} | <strong>الملاحظات:</strong> ${esc(d.last_note || '—')}</div>
+      ${PROXY_ALLOWED ? `<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(ip)}/" target="_blank" rel="noopener">🌐 فتح واجهة الجهاز (Web UI)</a></div>` : ''}
     </div>
     ${findingsHtml}
   `;
@@ -1790,6 +1816,32 @@ async function saveVendorControl(sendTest){
     loadVendorControl();
   }
 }
+async function loadRootProxyPolicy(){
+  const bdg = document.getElementById('rootProxyBadge');
+  const txt = document.getElementById('rootProxyStatusTxt');
+  if(!bdg || !txt) return;
+  try {
+    const r = await apiFetch('/api/root/proxy_policy');
+    const j = await r.json();
+    if(!j.ok){ txt.textContent = j.error || 'تعذر الفحص'; return; }
+    if(j.allow_admin){
+      bdg.className = 'badge b-ok'; bdg.textContent = 'متاح لـ admin و root ✓';
+      txt.textContent = 'يمكن لمدير الشبكة (admin) فتح واجهات الأكسسات والمايكروتيك وUser Manager عبر النفق.';
+    } else {
+      bdg.className = 'badge b-warn'; bdg.textContent = 'مخفي عن admin (root فقط) 🙈';
+      txt.textContent = 'تم إخفاء أزرار فتح الواجهات ومنعها عن حساب admin — تظل متاحة لحساب الدعم الفني (root).';
+    }
+  } catch(e){ txt.textContent = 'تعذر التحميل'; }
+}
+async function toggleRootProxyPolicy(allow){
+  const r = await apiFetch('/api/root/proxy_policy', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({allow_admin: !!allow})
+  });
+  const j = await r.json();
+  toast(j.ok ? (j.message || 'تم التحديث ✓') : (j.error || 'تعذر التحديث'));
+  loadRootProxyPolicy();
+}
+if(document.getElementById('rootProxyBadge')){ setTimeout(loadRootProxyPolicy, 450); }
 if(document.getElementById('vendorCtrlBox')){ setTimeout(loadVendorControl, 600); }
 
 

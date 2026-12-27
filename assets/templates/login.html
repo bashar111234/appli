@@ -116,9 +116,12 @@
         <input type="text" name="username" id="inpUser" value="{{ last_username or 'admin' }}" required autocomplete="username">
 
         <label for="inpPass">كلمة المرور</label>
-        <input type="password" name="password" id="inpPass" placeholder="أدخل كلمة المرور" required autocomplete="current-password" autofocus>
+        <div class="aq-pass-wrap">
+          <input type="password" name="password" id="inpPass" placeholder="أدخل كلمة المرور" required autocomplete="current-password" autofocus>
+          <button type="button" class="aq-pass-eye" title="إظهار / إخفاء كلمة المرور" onclick="const i=document.getElementById('inpPass');const sh=i.type==='password';i.type=sh?'text':'password';this.textContent=sh?'🙈':'👁️';">👁️</button>
+        </div>
 
-        <button type="submit" class="btn btn-emerald submit-btn">تسجيل الدخول</button>
+        <button type="submit" class="btn btn-emerald submit-btn" style="min-height:44px;margin-top:6px">تسجيل الدخول</button>
       </form>
     </div>
 

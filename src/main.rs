@@ -6,6 +6,7 @@ mod db;
 mod mikrotik;
 mod packs;
 mod provision;
+mod proxy;
 mod remediate;
 mod reports;
 mod sanitize;
@@ -24,7 +25,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{delete, get, post},
+    routing::{any, delete, get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -262,6 +263,30 @@ impl AppState {
             j.clean_logs.push(line);
         }
     }
+    fn is_proxy_allowed_for_admin(&self) -> bool {
+        self.db.get_setting("proxy_allow_admin", "1") != "0"
+    }
+    fn is_proxy_allowed(&self, sess: &Option<SessionData>) -> bool {
+        is_logged_in(sess) && (is_root(sess) || self.is_proxy_allowed_for_admin())
+    }
+    fn find_fleet_proxy_role(&self, ip: &str) -> Option<&'static str> {
+        let mt_raw = self.db.get_setting("mikrotik_settings", "{}");
+        if let Ok(mt_cfg) = serde_json::from_str::<Value>(&mt_raw) {
+            if mt_cfg.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim() == ip {
+                return Some("dist");
+            }
+            if mt_cfg.get("lb_ip").and_then(|v| v.as_str()).unwrap_or("").trim() == ip {
+                return Some("lb");
+            }
+        }
+        if self.db.get_lb_routers(false).iter().any(|r| r.ip.trim() == ip) {
+            return Some("lb");
+        }
+        if self.db.list_devices().iter().any(|d| d.ip.trim() == ip && d.status != "empty") {
+            return Some("ap");
+        }
+        None
+    }
 }
 
 fn parse_cookie_header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -454,6 +479,12 @@ async fn security_headers_mw(req: Request<Body>, next: Next) -> Response {
         || path.starts_with("/reports/")
         || path.starts_with("/noc/report/")
         || path.starts_with("/export/")
+        || path.starts_with("/p/")
+        || path.starts_with("/luci-static/")
+        || path.starts_with("/cgi-bin/")
+        || path.starts_with("/webfig/")
+        || path.starts_with("/userman")
+        || path.starts_with("/um5")
     {
         "SAMEORIGIN"
     } else {
@@ -1519,6 +1550,8 @@ async fn page_index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         default_delay => 0.5,
         target_country => state.db.get_setting("target_country", config::DEFAULT_COUNTRY),
         patches => state.cfg.list_available_patches(),
+        proxy_allowed => (root || state.is_proxy_allowed_for_admin()),
+        proxy_allow_admin => state.is_proxy_allowed_for_admin(),
         app_version => APP_VERSION,
         report_footer => FIXED_REPORT_FOOTER,
     }).unwrap_or_default();
@@ -1544,6 +1577,8 @@ async fn page_noc(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         setup_completed => state.is_setup_done(),
         admin_has_password => state.admin_has_pw(),
         default_interval => iv,
+        proxy_allowed => (root || state.is_proxy_allowed_for_admin()),
+        proxy_allow_admin => state.is_proxy_allowed_for_admin(),
         app_version => APP_VERSION,
         report_footer => FIXED_REPORT_FOOTER,
     }).unwrap_or_default();
@@ -5060,6 +5095,23 @@ async fn main() {
         .route("/api/snmp/setup_info", get(api_snmp_setup_info))
         .route("/api/network/reset", post(api_network_reset))
         .route("/api/root/vendor_control", get(api_root_vendor_control_get).post(api_root_vendor_control_post))
+        .route("/api/root/proxy_policy", get(api_root_proxy_policy_get).post(api_root_proxy_policy_post))
+        .route("/api/proxy/target_info/:ip", get(api_proxy_target_info))
+        .route("/p/:target", any(proxy_device_entry))
+        .route("/p/:target/", any(proxy_device_root))
+        .route("/p/:target/*rest", any(proxy_device_rest))
+        .route("/luci-static/*rest", any(proxy_referer_fallback))
+        .route("/cgi-bin/*rest", any(proxy_referer_fallback))
+        .route("/ubus", any(proxy_referer_fallback))
+        .route("/webfig/*rest", any(proxy_referer_fallback))
+        .route("/userman", any(proxy_referer_fallback))
+        .route("/userman/*rest", any(proxy_referer_fallback))
+        .route("/um5", any(proxy_referer_fallback))
+        .route("/um5/*rest", any(proxy_referer_fallback))
+        .route("/jsproxy", any(proxy_referer_fallback))
+        .route("/jsproxy/*rest", any(proxy_referer_fallback))
+        .route("/userRpm/*rest", any(proxy_referer_fallback))
+        .route("/goform/*rest", any(proxy_referer_fallback))
         .layer(middleware::from_fn_with_state(state.clone(), security_lock_mw))
         .layer(middleware::from_fn_with_state(state.clone(), vendor_guard_mw))
         .layer(middleware::from_fn(security_headers_mw))
@@ -5987,4 +6039,370 @@ async fn api_diag_history_clear(
         c.execute("DELETE FROM diag_verdicts", []).unwrap_or(0)
     });
     Json(json!({ "ok": true, "deleted": deleted })).into_response()
+}
+
+// =============================================================================
+// Wave 5: Authenticated Reverse Web Proxy + Root Admin Access Control
+// =============================================================================
+
+async fn api_root_proxy_policy_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_root_api(&sess) { return e; }
+    Json(json!({
+        "ok": true,
+        "allow_admin": state.is_proxy_allowed_for_admin()
+    })).into_response()
+}
+
+async fn api_root_proxy_policy_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_root_api(&sess) { return e; }
+    let allow = body
+        .get("allow_admin")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    state.db.set_setting("proxy_allow_admin", if allow { "1" } else { "0" });
+    state.db.append_vendor_log(if allow { "proxy_admin_enabled" } else { "proxy_admin_disabled" });
+    Json(json!({
+        "ok": true,
+        "allow_admin": allow,
+        "message": if allow {
+            "تم السماح لمدير الشبكة (admin) بفتح واجهات الأجهزة والمايكروتيك ✓"
+        } else {
+            "تم إخفاء ومنع فتح واجهات الأجهزة والمايكروتيك عن مدير الشبكة (admin) ✓"
+        }
+    })).into_response()
+}
+
+fn mt_creds_for_proxy_ip(state: &AppState, ip: &str, role: &str) -> (u16, String, String) {
+    let mt_raw = state.db.get_setting("mikrotik_settings", "{}");
+    let mt_cfg: Value = serde_json::from_str(&mt_raw).unwrap_or_else(|_| json!({}));
+    let dist_port = mt_cfg.get("api_port").and_then(|v| v.as_u64()).unwrap_or(8728) as u16;
+    let dist_user = mt_cfg.get("api_user").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dist_pass = {
+        let enc = mt_cfg.get("api_pass_enc").and_then(|v| v.as_str()).unwrap_or("");
+        if !enc.is_empty() {
+            config::decrypt_secret(&state.cfg.cred_enc_key, enc)
+        } else {
+            mt_cfg.get("api_pass").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        }
+    };
+    if role == "dist" {
+        return (dist_port, dist_user, dist_pass);
+    }
+    for lb in state.db.get_lb_routers(false) {
+        if lb.ip.trim() == ip {
+            let u = if lb.api_user.is_empty() { dist_user } else { lb.api_user };
+            let pw = if lb.api_pass.is_empty() { dist_pass } else { lb.api_pass };
+            return (lb.api_port, u, pw);
+        }
+    }
+    (dist_port, dist_user, dist_pass)
+}
+
+async fn api_proxy_target_info(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(raw_ip): Path<String>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    if !state.is_proxy_allowed(&sess) {
+        return json_err(StatusCode::FORBIDDEN, "تم إيقاف فتح واجهات الأجهزة عن حساب الإدارة من قِبل الدعم الفني");
+    }
+    let Some(tgt) = proxy::parse_proxy_target(&raw_ip) else {
+        return json_err(StatusCode::BAD_REQUEST, "عنوان IP غير صالح");
+    };
+    let Some(role) = state.find_fleet_proxy_role(&tgt.ip) else {
+        return json_err(StatusCode::FORBIDDEN, "العنوان المطلوب ليس ضمن أجهزة الشبكة المسجّلة");
+    };
+
+    if role == "ap" {
+        return Json(json!({
+            "ok": true,
+            "ip": tgt.ip,
+            "role": role,
+            "www_enabled": true,
+            "www_port": 80,
+            "open_url": format!("/p/{}/", tgt.ip),
+        })).into_response();
+    }
+
+    let (api_port, api_user, api_pass) = mt_creds_for_proxy_ip(&state, &tgt.ip, role);
+    if api_user.is_empty() {
+        return Json(json!({
+            "ok": true,
+            "ip": tgt.ip,
+            "role": role,
+            "www_enabled": true,
+            "www_port": 80,
+            "is_v7": false,
+            "webfig_url": format!("/p/{}/", tgt.ip),
+            "userman_url": format!("/p/{}/userman", tgt.ip),
+        })).into_response();
+    }
+
+    match mikrotik::fetch_mt_web_info(&tgt.ip, api_port, &api_user, &api_pass).await {
+        Ok(info) => {
+            let prefix = if info.www_port == 80 {
+                tgt.ip.clone()
+            } else {
+                format!("{}--{}", tgt.ip, info.www_port)
+            };
+            let userman_url = if info.is_v7 {
+                format!("/p/{}/um5/", prefix)
+            } else {
+                format!("/p/{}/userman", prefix)
+            };
+            Json(json!({
+                "ok": true,
+                "ip": tgt.ip,
+                "role": role,
+                "www_enabled": info.www_enabled,
+                "www_port": info.www_port,
+                "www_ssl_enabled": info.www_ssl_enabled,
+                "version": info.version,
+                "is_v7": info.is_v7,
+                "webfig_url": format!("/p/{}/", prefix),
+                "userman_url": userman_url,
+                "error_hint": if info.www_enabled {
+                    Value::Null
+                } else {
+                    json!("خدمة الويب (www) معطّلة في IP > Services بالمايكروتيك — فعّلها حتى يفتح WebFig / User Manager عبر النفق.")
+                }
+            })).into_response()
+        }
+        Err(_) => Json(json!({
+            "ok": true,
+            "ip": tgt.ip,
+            "role": role,
+            "www_enabled": true,
+            "www_port": 80,
+            "is_v7": false,
+            "webfig_url": format!("/p/{}/", tgt.ip),
+            "userman_url": format!("/p/{}/userman", tgt.ip),
+        })).into_response(),
+    }
+}
+
+fn proxy_forbidden_html(title: &str, msg: &str) -> Response {
+    let html = format!(
+        "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>{}</title></head><body style='background:#0b1120;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;text-align:center'><div style='max-width:440px;background:#111827;border:1px solid #334155;border-radius:16px;padding:26px'><h2 style='margin:0 0 10px;color:#38bdf8'>{}</h2><p style='color:#94a3b8;line-height:1.7;margin:0 0 16px'>{}</p><a href='/noc' style='display:inline-block;padding:9px 18px;border-radius:10px;background:#1d4ed8;color:#fff;text-decoration:none;font-weight:700'>العودة للمراقبة</a></div></body></html>",
+        title, title, msg
+    );
+    (StatusCode::FORBIDDEN, Html(html)).into_response()
+}
+
+async fn proxy_device_entry(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(target): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) {
+        return Redirect::to("/login").into_response();
+    }
+    if req.method() == axum::http::Method::GET {
+        if let Some(tgt) = proxy::parse_proxy_target(&target) {
+            if state.find_fleet_proxy_role(&tgt.ip).is_some() && state.is_proxy_allowed(&sess) {
+                let q = req.uri().query().map(|s| format!("?{}", s)).unwrap_or_default();
+                return Redirect::to(&format!("/p/{}/{}", tgt.raw, q)).into_response();
+            }
+        }
+    }
+    proxy_device_inner(state, target, String::new(), req).await
+}
+
+async fn proxy_device_root(
+    State(state): State<Arc<AppState>>,
+    Path(target): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    proxy_device_inner(state, target, String::new(), req).await
+}
+
+async fn proxy_device_rest(
+    State(state): State<Arc<AppState>>,
+    Path((target, rest)): Path<(String, String)>,
+    req: Request<Body>,
+) -> Response {
+    proxy_device_inner(state, target, rest, req).await
+}
+
+async fn proxy_referer_fallback(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+) -> Response {
+    let referer = req
+        .headers()
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let Some(tgt) = proxy::extract_target_from_referer(&referer) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let rest = req.uri().path().trim_start_matches('/').to_string();
+    proxy_device_inner(state, tgt.raw, rest, req).await
+}
+
+async fn proxy_device_inner(
+    state: Arc<AppState>,
+    raw_target: String,
+    rest: String,
+    req: Request<Body>,
+) -> Response {
+    let headers = req.headers().clone();
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) {
+        if req.method() == axum::http::Method::GET {
+            return Redirect::to("/login").into_response();
+        }
+        return json_err(StatusCode::UNAUTHORIZED, "يرجى تسجيل الدخول أولاً");
+    }
+    if !state.is_proxy_allowed(&sess) {
+        return proxy_forbidden_html(
+            "الوصول مقيد من الدعم الفني",
+            "تم إخفاء وإيقاف فتح واجهات الأجهزة والمايكروتيك عن حساب الإدارة مؤقتاً من قِبل الدعم الفني.",
+        );
+    }
+    let Some(tgt) = proxy::parse_proxy_target(&raw_target) else {
+        return proxy_forbidden_html("عنوان غير صالح", "صيغة عنوان الجهاز غير صالحة أو محظورة أمنياً.");
+    };
+    let Some(_role) = state.find_fleet_proxy_role(&tgt.ip) else {
+        return proxy_forbidden_html(
+            "جهاز غير مسجّل",
+            "لا يُسمح بفتح هذا العنوان لأنه ليس ضمن قائمة أجهزة الشبكة المعتمدة.",
+        );
+    };
+
+    let method = req.method().as_str().to_string();
+    let query = req
+        .uri()
+        .query()
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("?{}", q))
+        .unwrap_or_default();
+    let port = tgt.port.unwrap_or(80);
+    let port_part = if port == 80 { String::new() } else { format!(":{}", port) };
+    let clean_rest = rest.trim_start_matches('/');
+    let upstream_url = format!("http://{}{}/{}{}", tgt.ip, port_part, clean_rest, query);
+
+    let mut fwd_headers: Vec<(String, String)> = Vec::new();
+    for (name, val) in headers.iter() {
+        let Ok(vstr) = val.to_str() else { continue };
+        let low = name.as_str().to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "host" | "connection" | "content-length" | "accept-encoding" | "transfer-encoding" | "upgrade"
+        ) {
+            continue;
+        }
+        if low.starts_with("cf-") || low.starts_with("x-forwarded-") {
+            continue;
+        }
+        if low == "cookie" {
+            let filtered = proxy::filter_upstream_cookies(vstr);
+            if !filtered.is_empty() {
+                fwd_headers.push(("Cookie".to_string(), filtered));
+            }
+            continue;
+        }
+        if low == "referer" {
+            let prefix = format!("/p/{}", tgt.raw);
+            let mapped = if let Some(idx) = vstr.find(&prefix) {
+                let tail = &vstr[idx + prefix.len()..];
+                let path_tail = if tail.is_empty() { "/" } else { tail };
+                format!("http://{}{}{}", tgt.ip, port_part, path_tail)
+            } else {
+                format!("http://{}{}/", tgt.ip, port_part)
+            };
+            fwd_headers.push(("Referer".to_string(), mapped));
+            continue;
+        }
+        if low == "origin" {
+            fwd_headers.push(("Origin".to_string(), format!("http://{}{}", tgt.ip, port_part)));
+            continue;
+        }
+        fwd_headers.push((name.as_str().to_string(), vstr.to_string()));
+    }
+
+    let req_bytes = match axum::body::to_bytes(req.into_body(), 2 * 1024 * 1024).await {
+        Ok(b) => b.to_vec(),
+        Err(_) => return json_err(StatusCode::PAYLOAD_TOO_LARGE, "حجم الطلب كبير جداً"),
+    };
+
+    let url_clone = upstream_url.clone();
+    let up_res = tokio::task::spawn_blocking(move || {
+        proxy::execute_upstream_http(&method, &url_clone, fwd_headers, req_bytes)
+    })
+    .await;
+
+    let up = match up_res {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return proxy_forbidden_html("تعذر الوصول لواجهة الجهاز", &e),
+        Err(e) => return proxy_forbidden_html("خطأ داخلي في النفق", &format!("{}", e)),
+    };
+
+    let ctype = up
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let out_body: Vec<u8> = if ctype.contains("text/html") {
+        let s = String::from_utf8_lossy(&up.body);
+        proxy::rewrite_html(&s, &tgt).into_bytes()
+    } else if ctype.contains("text/css") {
+        let s = String::from_utf8_lossy(&up.body);
+        proxy::rewrite_css(&s, &tgt).into_bytes()
+    } else if ctype.contains("javascript") {
+        let s = String::from_utf8_lossy(&up.body);
+        proxy::rewrite_js_paths(&s, &tgt).into_bytes()
+    } else {
+        up.body
+    };
+
+    let status = StatusCode::from_u16(up.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut builder = Response::builder().status(status);
+    for (k, v) in up.headers {
+        let low = k.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "content-length" | "transfer-encoding" | "connection" | "content-encoding" | "x-frame-options" | "content-security-policy"
+        ) {
+            continue;
+        }
+        if low == "location" {
+            let rw = proxy::rewrite_location(&v, &tgt);
+            if let Ok(hv) = HeaderValue::from_str(&rw) {
+                builder = builder.header(header::LOCATION, hv);
+            }
+            continue;
+        }
+        if low == "set-cookie" {
+            let rw = proxy::rewrite_set_cookie(&v, &tgt);
+            if let Ok(hv) = HeaderValue::from_str(&rw) {
+                builder = builder.header(header::SET_COOKIE, hv);
+            }
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            builder = builder.header(hn, hv);
+        }
+    }
+
+    builder
+        .body(Body::from(out_body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

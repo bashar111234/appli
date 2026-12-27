@@ -886,3 +886,36 @@ body { padding-bottom: 64px !important; }
 }
 
 @media (min-width: 861px){ .mob-menu-btn{display:none !important;} }
+
+/* === ALQANAS Unified Polish (index / setup / login / noc) === */
+html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+h1, h2, h3, .brand-title, .klbl { text-wrap: balance; }
+p, .desc, .sub { text-wrap: pretty; }
+.btn:active:not(:disabled) { transform: scale(0.96); }
+input[type="text"], input[type="number"], input[type="password"], input[type="date"], select {
+  min-height: 40px;
+}
+.aq-hero-action {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  background: var(--ok-bg); border: 1px solid var(--ok-border); border-right: 4px solid var(--ok-solid);
+  border-radius: 13px; padding: 13px 16px; margin-top: 14px;
+}
+.aq-hero-action .aq-ha-title { font-weight: 800; font-size: .96rem; color: var(--ok-fg); }
+.aq-hero-action .aq-ha-sub { font-size: .81rem; color: var(--text-2); margin-top: 3px; line-height: 1.5; }
+.aq-adv-strip {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--surface-inset); border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 13px; margin-top: 10px;
+}
+.aq-adv-lbl {
+  font-size: .77rem; font-weight: 800; color: var(--muted); margin-left: 4px; white-space: nowrap;
+}
+.aq-pass-wrap { position: relative; display: flex; align-items: center; }
+.aq-pass-wrap input { padding-left: 42px !important; }
+.aq-pass-eye {
+  position: absolute; left: 6px; top: 50%; transform: translateY(-50%);
+  background: transparent; border: 0; color: var(--muted); cursor: pointer;
+  min-width: 32px; min-height: 32px; border-radius: 8px; font-size: 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.aq-pass-eye:hover { background: var(--surface-inset); color: var(--text); }
