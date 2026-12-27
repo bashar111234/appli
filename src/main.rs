@@ -5373,26 +5373,30 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
         let t = diagnostics::storage::load_topology_input(c).unwrap_or_default();
         let bs = diagnostics::storage::load_ap_baselines(c);
         let mut rows_out = Vec::new();
-        if let Ok(mut st) = c.prepare(
-            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0), COALESCE(d.target,''), COALESCE(d.mac,''), COALESCE(s.last_sample_json,'{}') \
-             FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE d.status != 'empty'"
+        match c.prepare(
+            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0), COALESCE(d.target,''), COALESCE(s.last_sample_json,'{}') \
+             FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE COALESCE(d.status,'') != 'empty'"
         ) {
-            if let Ok(rows) = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    rows_out.push(row);
+            Ok(mut st) => {
+                if let Ok(rows) = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        let j: Value = serde_json::from_str(&row.6).unwrap_or(Value::Null);
+                        let mac = j.get("mac").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        rows_out.push((row.0, row.1, row.2, row.3, row.4, row.5, mac, row.6));
+                    }
                 }
             }
+            Err(e) => eprintln!("[run_diagnostics_cycle_hook] SQL error: {}", e),
         }
         (t, rows_out, bs)
     });
