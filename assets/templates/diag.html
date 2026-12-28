@@ -209,10 +209,17 @@
 
     <div class="dpanel">
       <div class="dpanel-head">
-        <h3 style="margin:0; font-size:15px;">سجل الأحداث الأخيرة</h3>
-        <button class="sbtn del no-print" onclick="clearDiagHistory()">🗑 مسح السجل القديم</button>
+        <h3 style="margin:0; font-size:15px;">آخر حالة مسجلة لكل عطل</h3>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="sbtn alt no-print" id="btnDiagHistAll" onclick="toggleDiagHistAll()" style="display:none;">📂 عرض السجل السابق</button>
+          <button class="sbtn del no-print" onclick="clearDiagHistory()">🗑 مسح السجل القديم</button>
+        </div>
       </div>
       <div id="historyList"><div style="opacity:.75; font-size:13px;">لا يوجد سجل محفوظ بعد.</div></div>
+      <div id="historyAllWrap" style="display:none; margin-top:10px; border-top:1px dashed #334155; padding-top:10px;">
+        <div style="font-size:12px; color:#94a3b8; margin-bottom:6px;">الأرشيف التاريخي الكامل للأحداث:</div>
+        <div id="historyAllList"></div>
+      </div>
     </div>
   </div>
 
@@ -302,7 +309,7 @@ const FAULT_AR = {
   PWR_BROWNOUT_SILENT: { title: 'هبوط جهد كهربائي صامت', action: 'هبطت سرعة منفذ الإيثرنت مع أخطاء بث متكررة — افحص شاحن الأكسس ومصدر التغذية.' },
   LINK_CRIMP_DEGRADED: { title: 'ضعف كابل الشبكة أو تأكسد الـ RJ45', action: 'فقدان حزم وأخطاء استقبال على الكيبل — أعد تكنيش الفيش (RJ45) أو استبدل سلك الداتا.' },
   AP_OFFLINE_CLEAN: { title: 'انقطاع أكسس منفرد عن الشبكة', action: 'الجهاز طافٍ حالياً ولم تسبقه أعطال كهرباء — تأكد من وصول الكهرباء أو عدم فصله من المشترك.' },
-  AP_OFFLINE_PWR_FAIL: { title: 'انطفاء الأكسس بعد ضعف كهرباء متكرر', action: 'انطفأ الأكسس بعد عدة رسترات — استبدل الشاحن أو افحص توصيلة الكهرباء بالصندوق.' },
+  AP_OFFLINE_PWR_FAIL: { title: 'انطفاء الأكسس بعد مؤشرات عطل/كهرباء مسبقة', action: 'انطفأ الأكسس بعد رصد مؤشرات مسبقة — افحص الشاحن/الكهرباء أو وصلة التغذية.' },
   MT_REBOOT_ONLY: { title: 'إعادة تشغيل المايكروتيك وحده', action: 'رُستر راوتر التوزيع بينما بقيت الأكسسات شغالة بشكل طبيعي.' },
   CHAIN_OUTAGE_PENDING: { title: 'انقطاع سلسلة صناديق متصلة', action: 'انقطعت هذه السلسلة بدءاً من هذا الصندوق — افحص السويتش وكهرباء الصندوق والوصلة القادمة له.' },
   SW_POWER_OR_DEAD: { title: 'انطفاء أو عطل سويتش الصندوق', action: 'الأكسسات لم تفقد الكهرباء لكن الكيبل انقطع جماعياً — افحص محوّل السويتش أو استبدل السويتش.' },
@@ -498,22 +505,44 @@ function renderSummary(data) {
   }
 
   const hl = document.getElementById('historyList');
+  const hlAll = document.getElementById('historyAllList');
+  const btnAll = document.getElementById('btnDiagHistAll');
+  const rawAll = d.history_all || hist;
+  const renderHistRow = (h) => {
+    const sev = safeSeverity(h.severity);
+    const fi = faultInfo(h.fault_code, h.action || '');
+    const evtLabel = EVT_AR[h.event] || h.event;
+    const ts = (h.ts_utc || '').slice(0, 19).replace('T', ' ');
+    return `<div class="vcard ${sev}" style="padding:8px 11px;">
+      <div class="vhead" style="font-size:12px;">
+        <span>[${escapeHtml(evtLabel)}] ${escapeHtml(fi.title)} — <span style="direction:ltr; display:inline-block;">${escapeHtml(h.target_id)}</span></span>
+        <span style="opacity:.75; direction:ltr;">${escapeHtml(ts)} UTC</span>
+      </div>
+    </div>`;
+  };
   if (!hist.length) {
     hl.innerHTML = '<div style="opacity:.75; font-size:13px;">لا توجد أحداث مسجّلة في السجل بعد.</div>';
+    if (btnAll) btnAll.style.display = 'none';
   } else {
-    hl.innerHTML = hist.slice(0, 40).map(h => {
-      const sev = safeSeverity(h.severity);
-      const fi = faultInfo(h.fault_code, '');
-      const evtLabel = EVT_AR[h.event] || h.event;
-      const ts = (h.ts_utc || '').slice(0, 19).replace('T', ' ');
-      return `<div class="vcard ${sev}" style="padding:8px 11px;">
-        <div class="vhead" style="font-size:12px;">
-          <span>[${escapeHtml(evtLabel)}] ${escapeHtml(fi.title)} — <span style="direction:ltr; display:inline-block;">${escapeHtml(h.target_id)}</span></span>
-          <span style="opacity:.75; direction:ltr;">${escapeHtml(ts)} UTC</span>
-        </div>
-      </div>`;
-    }).join('');
+    hl.innerHTML = hist.slice(0, 12).map(renderHistRow).join('');
+    if (hlAll && btnAll) {
+      if (rawAll.length > 1) {
+        btnAll.style.display = 'inline-flex';
+        hlAll.innerHTML = rawAll.slice(0, 50).map(renderHistRow).join('');
+      } else {
+        btnAll.style.display = 'none';
+      }
+    }
   }
+}
+
+function toggleDiagHistAll() {
+  const w = document.getElementById('historyAllWrap');
+  const b = document.getElementById('btnDiagHistAll');
+  if (!w || !b) return;
+  const open = w.style.display === 'none';
+  w.style.display = open ? 'block' : 'none';
+  b.innerText = open ? '🔼 إخفاء السجل السابق' : '📂 عرض السجل السابق';
 }
 
 function getSelectedPort() {

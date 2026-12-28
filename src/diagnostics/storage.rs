@@ -12,6 +12,7 @@ pub struct ApBaselineRow {
     pub avg_client_count: f64,
     pub client_count_samples: u64,
     pub power_reboots_24h: Vec<(i64, bool, bool, bool)>,
+    pub pre_outage_issues: Vec<(i64, String)>,
 }
 
 pub fn init_diag_tables(conn: &Connection) -> Result<(), String> {
@@ -65,7 +66,8 @@ pub fn init_diag_tables(conn: &Connection) -> Result<(), String> {
             ram_agent_mode INTEGER NOT NULL DEFAULT 0,
             avg_client_count REAL NOT NULL DEFAULT 0,
             client_count_samples INTEGER NOT NULL DEFAULT 0,
-            power_reboots_json TEXT NOT NULL DEFAULT '[]'
+            power_reboots_json TEXT NOT NULL DEFAULT '[]',
+            pre_outage_json TEXT NOT NULL DEFAULT '[]'
         );
         "#,
     )
@@ -317,13 +319,15 @@ pub fn list_recent_verdicts(conn: &Connection, limit: i64) -> Result<Vec<serde_j
 pub fn load_ap_baselines(conn: &Connection) -> HashMap<String, ApBaselineRow> {
     let mut map = HashMap::new();
     let Ok(mut st) = conn.prepare(
-        "SELECT ap_ip, baseline_eth_speed, baseline_cfg_hash, baseline_ssh_host_key, ram_agent_mode, avg_client_count, client_count_samples, power_reboots_json FROM diag_ap_baselines",
+        "SELECT ap_ip, baseline_eth_speed, baseline_cfg_hash, baseline_ssh_host_key, ram_agent_mode, avg_client_count, client_count_samples, power_reboots_json, COALESCE(pre_outage_json, '[]') FROM diag_ap_baselines",
     ) else {
         return map;
     };
     let Ok(rows) = st.query_map([], |r| {
         let pjson: String = r.get(7)?;
         let preb: Vec<(i64, bool, bool, bool)> = serde_json::from_str(&pjson).unwrap_or_default();
+        let pre_json: String = r.get(8)?;
+        let pre_issues: Vec<(i64, String)> = serde_json::from_str(&pre_json).unwrap_or_default();
         Ok((
             r.get::<_, String>(0)?,
             ApBaselineRow {
@@ -334,6 +338,7 @@ pub fn load_ap_baselines(conn: &Connection) -> HashMap<String, ApBaselineRow> {
                 avg_client_count: r.get(5)?,
                 client_count_samples: r.get::<_, i64>(6)?.max(0) as u64,
                 power_reboots_24h: preb,
+                pre_outage_issues: pre_issues,
             },
         ))
     }) else {
@@ -347,11 +352,12 @@ pub fn load_ap_baselines(conn: &Connection) -> HashMap<String, ApBaselineRow> {
 
 pub fn upsert_ap_baseline(conn: &Connection, ap: &ApDiagState) -> Result<(), String> {
     let pjson = serde_json::to_string(&ap.power_reboots_24h).unwrap_or_else(|_| "[]".to_string());
+    let pre_json = serde_json::to_string(&ap.pre_outage_issues).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
         r#"
         INSERT INTO diag_ap_baselines
-        (ap_ip, baseline_eth_speed, baseline_cfg_hash, baseline_ssh_host_key, ram_agent_mode, avg_client_count, client_count_samples, power_reboots_json)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        (ap_ip, baseline_eth_speed, baseline_cfg_hash, baseline_ssh_host_key, ram_agent_mode, avg_client_count, client_count_samples, power_reboots_json, pre_outage_json)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         ON CONFLICT(ap_ip) DO UPDATE SET
             baseline_eth_speed=COALESCE(excluded.baseline_eth_speed, diag_ap_baselines.baseline_eth_speed),
             baseline_cfg_hash=excluded.baseline_cfg_hash,
@@ -359,7 +365,8 @@ pub fn upsert_ap_baseline(conn: &Connection, ap: &ApDiagState) -> Result<(), Str
             ram_agent_mode=excluded.ram_agent_mode,
             avg_client_count=excluded.avg_client_count,
             client_count_samples=excluded.client_count_samples,
-            power_reboots_json=excluded.power_reboots_json
+            power_reboots_json=excluded.power_reboots_json,
+            pre_outage_json=excluded.pre_outage_json
         "#,
         params![
             ap.ip,
@@ -370,6 +377,7 @@ pub fn upsert_ap_baseline(conn: &Connection, ap: &ApDiagState) -> Result<(), Str
             ap.avg_client_count,
             ap.client_count_samples as i64,
             pjson,
+            pre_json,
         ],
     )
     .map_err(|e| e.to_string())?;

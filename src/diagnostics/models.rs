@@ -95,6 +95,8 @@ pub struct ApDiagState {
     pub rf_hw_hits: HashMap<String, u32>,
     pub blackbox_replay: Vec<BlackboxSample>,
     pub power_reboots_24h: Vec<(i64, bool, bool, bool)>, // (ts, high_load, dropped_10m, wifi_stress)
+    pub pre_outage_issues: Vec<(i64, String)>,           // (ts, persistent fault clue saved before power cut)
+    pub parent_ap_ip: Option<String>,                    // Optional parent sender AP if wireless repeater
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

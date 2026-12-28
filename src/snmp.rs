@@ -362,11 +362,12 @@ pub async fn snmp_walk(ip: &str, community: &str, base_oid: &str, max_items: usi
     out
 }
 
-pub async fn ping_quick(ip: &str) -> (bool, Option<f64>) {
+async fn ping_once_timeout(ip: &str, w_sec: &str) -> (bool, Option<f64>) {
     let start = Instant::now();
+    let max_wait = if w_sec == "1" { 2 } else { 3 };
     let out = tokio::time::timeout(
-        Duration::from_secs(2),
-        Command::new("ping").args(["-c", "1", "-W", "1", ip]).output(),
+        Duration::from_secs(max_wait),
+        Command::new("ping").args(["-c", "1", "-W", w_sec, ip]).output(),
     )
     .await;
     if let Ok(Ok(res)) = out {
@@ -387,6 +388,16 @@ pub async fn ping_quick(ip: &str) -> (bool, Option<f64>) {
         }
     }
     (false, None)
+}
+
+pub async fn ping_quick(ip: &str) -> (bool, Option<f64>) {
+    let (ok, ms) = ping_once_timeout(ip, "1").await;
+    if ok {
+        return (true, ms);
+    }
+    // Single retry with 2s timeout avoids false drops on wireless PtP bridges (e.g. PowerBeam)
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    ping_once_timeout(ip, "2").await
 }
 
 pub async fn wake_host(
@@ -587,6 +598,9 @@ pub async fn poll_single_ap(
     let mut eth_iface = String::new();
     let mut eth_speed: Option<i64> = None;
     let mut eth_errors: Option<i64> = None;
+    let mut w_iface = String::new();
+    let mut w_rx_b: Option<i64> = None;
+    let mut w_tx_b: Option<i64> = None;
     let mut raw_stats = String::new();
     let mut w2 = (None, None, None, None, None);
     let mut w5 = (None, None, None, None, None);
@@ -622,6 +636,19 @@ pub async fn poll_single_ap(
         eth_errors = ag.get("eth_err").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
         rx_b = ag.get("rx_b").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
         tx_b = ag.get("tx_b").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+        if let Some(wif) = ag.get("w_if").and_then(|v| v.as_str()) {
+            if !wif.is_empty() {
+                w_iface = wif.to_string();
+            }
+        }
+        w_rx_b = ag.get("w_rx_b").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+        w_tx_b = ag.get("w_tx_b").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+        // Auto-fallback for wireless repeater APs with no Ethernet uplink traffic
+        let eth_car = ag.get("eth_car").and_then(|v| v.as_i64()).unwrap_or(1);
+        if (eth_car == 0 || rx_b.unwrap_or(0) == 0) && w_rx_b.unwrap_or(0) > 0 {
+            rx_b = w_rx_b;
+            tx_b = w_tx_b;
+        }
         let parse_band_arr = |k: &str| -> (Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
             if let Some(arr) = ag.get(k).and_then(|v| v.as_array()) {
                 let gi = |idx: usize| -> Option<i64> { arr.get(idx).and_then(|v| v.as_i64()) };
@@ -908,6 +935,9 @@ pub async fn poll_single_ap(
         "eth_info": eth_info,
         "rx_bytes_total": rx_b,
         "tx_bytes_total": tx_b,
+        "w_iface": w_iface,
+        "w_rx_bytes_total": w_rx_b,
+        "w_tx_bytes_total": w_tx_b,
         "w2_ch": w2.0, "w2_tx": w2.1, "w2_noise": w2.2, "w2_busy": w2.3.filter(|&v| (0..=100).contains(&v)), "w2_clients": w2.4,
         "w5_ch": w5.0, "w5_tx": w5.1, "w5_noise": w5.2, "w5_busy": w5.3.filter(|&v| (0..=100).contains(&v)), "w5_clients": w5.4,
         "diag_agent": serde_json::Value::Object(diag_agent),

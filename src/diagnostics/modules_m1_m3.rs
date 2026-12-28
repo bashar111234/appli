@@ -40,43 +40,58 @@ pub fn evaluate_m1_power(
         }
     }
 
+    let offline_ips: HashSet<String> = aps
+        .iter()
+        .filter(|(_, a)| !a.alive)
+        .map(|(ip, _)| ip.clone())
+        .collect();
+
     for ap in aps.values_mut() {
         let in_maint = topo.is_in_maintenance(&ap.ip, now_epoch);
 
-        // Offline classification (after 60s offline)
+        // Offline classification: ONLY emit diagnostic fault if saved pre-outage clues exist!
+        // Clean power-offs stay visible as offline in /noc + Telegram alerts without cluttering /diag faults.
         if !ap.alive {
+            if let Some(ref par) = ap.parent_ap_ip {
+                if offline_ips.contains(par) {
+                    continue;
+                }
+            }
             if let Some(off_ts) = ap.offline_since_sec {
                 let off_sec = now_epoch - off_ts;
-                if off_sec >= 60 && !in_maint {
+                if off_sec >= 120 && !in_maint {
                     ap.power_reboots_24h.retain(|(ts, _, _, _)| now_epoch - *ts <= 86400);
+                    ap.pre_outage_issues.retain(|(ts, _)| now_epoch - *ts <= 2700);
                     let pe_cnt = ap.power_reboots_24h.len();
-                    let br = topo.branch_of(&ap.ip, ap.bridge_port.as_deref());
-                    let bid = topo.ap_to_box.get(&ap.ip).cloned();
-                    if pe_cnt >= 1 {
+                    let mut clues: Vec<String> = Vec::new();
+                    for (_, rsn) in &ap.pre_outage_issues {
+                        if !clues.contains(rsn) {
+                            clues.push(rsn.clone());
+                        }
+                    }
+                    if pe_cnt >= 1 && !clues.iter().any(|c| c.contains("شاحن") || c.contains("رستر")) {
+                        clues.push(format!("تكرر الانقطاع/الرسترة ({} مرات/24س)", pe_cnt));
+                    }
+                    if !clues.is_empty() {
+                        let br = topo.branch_of(&ap.ip, ap.bridge_port.as_deref());
+                        let bid = topo.ap_to_box.get(&ap.ip).cloned();
+                        let clue_txt = clues.join(" + ");
                         verdicts.push(Verdict {
                             fault_code: "AP_OFFLINE_PWR_FAIL".into(),
                             module_id: "M1_POWER".into(),
                             severity: "CRITICAL".into(),
                             scope: "AP".into(),
                             target_id: ap.ip.clone(),
-                            confidence: 85,
-                            evidence: json!({"power_events_24h": pe_cnt, "offline_sec": off_sec}),
-                            action: "انطفأ الأكسس بعد مؤشرات ضعف كهرباء متكررة — افحص الشاحن ووصلة التغذية في الصندوق فوراً.".into(),
-                            branch: Some(br),
-                            box_id: bid,
-                            dashboard_only: false,
-                            suppressed_by: None,
-                        });
-                    } else {
-                        verdicts.push(Verdict {
-                            fault_code: "AP_OFFLINE_CLEAN".into(),
-                            module_id: "M1_POWER".into(),
-                            severity: "WARNING".into(),
-                            scope: "AP".into(),
-                            target_id: ap.ip.clone(),
-                            confidence: 75,
-                            evidence: json!({"offline_sec": off_sec}),
-                            action: "انطفأ الأكسس منفرداً دون أعطال كهرباء سابقة — تحقق من التغذية أو فصل الجهاز من المشترك.".into(),
+                            confidence: 90,
+                            evidence: json!({
+                                "power_events_24h": pe_cnt,
+                                "pre_outage_clues": clues,
+                                "offline_sec": off_sec
+                            }),
+                            action: format!(
+                                "انطفأ الأكسس بعد رصد مؤشرات مسبقة ({}) — افحص الشاحن/الكهرباء أو وصلة التغذية.",
+                                clue_txt
+                            ),
                             branch: Some(br),
                             box_id: bid,
                             dashboard_only: false,
@@ -376,20 +391,26 @@ pub fn evaluate_m2_switch(
         return verdicts;
     }
 
-    // 2. Tree-based chain outage pending (45s cooldown)
+    // 2. Tree-based chain outage pending (45s cooldown, ignoring permanent legacy dead inventory & catch-all port_Bridge)
     let offline_45: HashSet<String> = aps
         .values()
         .filter(|a| {
             !a.alive
                 && !topo.is_in_maintenance(&a.ip, now_epoch)
                 && a.offline_since_sec
-                    .map(|ts| (now_epoch - ts) >= 45)
+                    .map(|ts| {
+                        let d = now_epoch - ts;
+                        d >= 45 && d <= 7200
+                    })
                     .unwrap_or(false)
         })
         .map(|a| a.ip.clone())
         .collect();
 
     for (cut_box_id, affected) in topo.find_root_cut_boxes(&offline_45) {
+        if cut_box_id == "port_Bridge" {
+            continue;
+        }
         let bname = topo
             .boxes
             .get(&cut_box_id)

@@ -57,6 +57,7 @@ pub struct DeviceRow {
     pub ping_ms: Option<f64>,
     pub overlay_free_kb: Option<i64>,
     pub mac: String,
+    pub parent_ap_ip: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -420,6 +421,12 @@ impl Db {
             "ALTER TABLE mikrotik_samples ADD COLUMN pool172_delta_dl_bytes INTEGER DEFAULT 0",
             "ALTER TABLE mikrotik_samples ADD COLUMN pool172_delta_ul_bytes INTEGER DEFAULT 0",
             "ALTER TABLE reports ADD COLUMN snapshot_json TEXT DEFAULT ''",
+            "ALTER TABLE devices ADD COLUMN parent_ap_ip TEXT DEFAULT ''",
+            "ALTER TABLE snmp_samples ADD COLUMN delta_rx_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE snmp_samples ADD COLUMN delta_tx_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE snmp_rollups ADD COLUMN dl_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE snmp_rollups ADD COLUMN ul_bytes INTEGER DEFAULT 0",
+            "ALTER TABLE diag_ap_baselines ADD COLUMN pre_outage_json TEXT NOT NULL DEFAULT '[]'",
             "DELETE FROM captured_profiles WHERE id NOT IN (SELECT MAX(id) FROM captured_profiles GROUP BY CASE WHEN TRIM(COALESCE(board_name,''))='' AND TRIM(COALESCE(fw_version,''))='' THEN 'ip:' || ip ELSE '' END, LOWER(TRIM(COALESCE(board_name,''))), LOWER(TRIM(COALESCE(fw_version,''))), LOWER(TRIM(COALESCE(kernel,''))))",
         ];
         for sql in migrations {
@@ -787,7 +794,8 @@ impl Db {
                     COALESCE(strategy_used,''), COALESCE(auth_status,''), COALESCE(http_info,''),
                     tplink_compliant, COALESCE(tplink_compliance_note,''),
                     COALESCE(snmp_raw,''), COALESCE(health,''), COALESCE(last_note,''),
-                    COALESCE(last_seen,''), COALESCE(last_audit_json,''), ping_ms, overlay_free_kb
+                    COALESCE(last_seen,''), COALESCE(last_audit_json,''), ping_ms, overlay_free_kb,
+                    COALESCE(parent_ap_ip,'')
              FROM devices ORDER BY ip ASC",
         ) {
             Ok(s) => s,
@@ -834,6 +842,7 @@ impl Db {
                     ping_ms: r.get(35)?,
                     overlay_free_kb: r.get(36)?,
                     mac: String::new(),
+                    parent_ap_ip: r.get(37)?,
                 })
             })
             .ok();
@@ -852,6 +861,7 @@ impl Db {
             "model_group", "fw_subgroup", "is_switch", "ping_ms", "family",
             "patch_file", "distribution", "fw_version", "target", "overlay_free_kb",
             "strategy_used", "tplink_compliant", "tplink_compliance_note", "was_ssh_open",
+            "parent_ap_ip",
         ];
         let mut cols = Vec::<String>::new();
         let mut vals = Vec::<rusqlite::types::Value>::new();
@@ -925,6 +935,39 @@ impl Db {
         self.list_devices().into_iter().find(|d| d.ip == ip)
     }
 
+    pub fn set_device_parent_ap(&self, ip: &str, parent_ap_ip: &str, custom_name: &str, ts: &str) {
+        let conn = self.conn.lock().unwrap();
+        let clean_name = custom_name.trim().chars().take(60).collect::<String>();
+        let clean_parent = parent_ap_ip.trim().to_string();
+        let _ = conn.execute(
+            "INSERT INTO devices (ip, status, hostname, custom_name, model_group, parent_ap_ip, last_note, last_seen, updated_at)
+             VALUES (?1, 'discovered', ?1, ?2, CASE WHEN ?3 != '' THEN 'أكسس استقبال (Repeater)' ELSE '' END, ?3, CASE WHEN ?3 != '' THEN 'أكسس استقبال مضاف يدوياً' ELSE '' END, ?4, ?4)
+             ON CONFLICT(ip) DO UPDATE SET
+               parent_ap_ip=excluded.parent_ap_ip,
+               custom_name=CASE WHEN excluded.custom_name != '' THEN excluded.custom_name ELSE devices.custom_name END,
+               updated_at=excluded.updated_at",
+            params![ip, clean_name, clean_parent, ts],
+        );
+    }
+
+    pub fn get_repeater_map(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        let conn = self.conn.lock().unwrap();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ip, TRIM(COALESCE(parent_ap_ip,'')) FROM devices
+             WHERE COALESCE(status,'') != 'empty' AND TRIM(COALESCE(parent_ap_ip,'')) != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for (rep, par) in rows.flatten() {
+                    if rep != par && validate_ipv4(&rep) && validate_ipv4(&par) {
+                        map.insert(rep, par);
+                    }
+                }
+            }
+        }
+        map
+    }
+
     pub fn count_active_devices(&self) -> usize {
         self.list_devices()
             .iter()
@@ -985,14 +1028,14 @@ impl Db {
                 w5_ch, w5_tx, w5_noise, w5_busy, w5_clients,
                 raw_stats, note, cpu_pct, ram_total_mb, ram_avail_mb, ram_used_pct,
                 flash_pct, rx_mbps, tx_mbps, eth_speed_mbps, eth_errors,
-                rx_bytes_total, tx_bytes_total, severity
+                rx_bytes_total, tx_bytes_total, severity, delta_rx_bytes, delta_tx_bytes
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18,
                 ?19, ?20, ?21, ?22, ?23, ?24,
                 ?25, ?26, ?27, ?28, ?29,
-                ?30, ?31, ?32
+                ?30, ?31, ?32, ?33, ?34
              )",
             params![
                 ts,
@@ -1027,6 +1070,8 @@ impl Db {
                 sample.get("rx_bytes_total").and_then(|v| v.as_i64()),
                 sample.get("tx_bytes_total").and_then(|v| v.as_i64()),
                 sample.get("severity").and_then(|v| v.as_str()).unwrap_or("ok"),
+                sample.get("delta_rx_bytes").and_then(|v| v.as_i64()).unwrap_or(0),
+                sample.get("delta_tx_bytes").and_then(|v| v.as_i64()).unwrap_or(0),
             ],
         );
         // Protect NAND/RAM flash from unbounded growth
@@ -1072,11 +1117,15 @@ impl Db {
     }
 
     pub fn add_snmp_event(&self, ts: &str, ip: &str, hostname: &str, ev_type: &str, severity: &str, msg: &str) {
+        self.add_snmp_event_dur(ts, ip, hostname, ev_type, severity, msg, 0);
+    }
+
+    pub fn add_snmp_event_dur(&self, ts: &str, ip: &str, hostname: &str, ev_type: &str, severity: &str, msg: &str, duration_sec: i64) {
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
             "INSERT INTO snmp_events (ts, ip, hostname, event_type, severity, message, duration_sec)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
-            params![ts, ip, hostname, ev_type, severity, msg],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![ts, ip, hostname, ev_type, severity, msg, duration_sec],
         );
         let _ = conn.execute(
             "DELETE FROM snmp_events WHERE id NOT IN (SELECT id FROM snmp_events ORDER BY id DESC LIMIT 400)",
@@ -2137,20 +2186,11 @@ impl Db {
     ///   while raw 60s samples live in `/tmp/alqanas_raw.db` (RAM) for 6h.
     /// - USB (`ext4`): keeps 60s raw samples for ~7d, 5m rollups for 30d, 60m rollups for 365d,
     ///   and detects USB unplug cleanly without crashing.
-    pub fn run_storage_maintenance(&self) -> Value {
-        if self.storage_mode == "usb" && !self.check_usb_health() {
-            return serde_json::json!({
-                "ok": false,
-                "storage_mode": "usb",
-                "usb_fallback": true,
-                "note": "USB disconnected — running in safe RAM fallback mode"
-            });
-        }
-        let conn = self.conn.lock().unwrap();
-        let buckets: &[(i64, i64)] = if self.storage_mode == "usb" {
+    fn refresh_rollups_locked(conn: &Connection, storage_mode: &str) {
+        let buckets: &[(i64, i64)] = if storage_mode == "usb" {
             &[(5, 250_000), (60, 300_000)]
         } else {
-            &[(5, 12_000), (15, 12_000), (60, 18_000)]
+            &[(5, 16_000), (15, 16_000), (60, 40_000)]
         };
         for &(bmin, cap) in buckets {
             let sql_bucket = if bmin == 60 {
@@ -2161,8 +2201,8 @@ impl Db {
                 "substr(ts, 1, 14) || printf('%02d:00', (CAST(substr(ts, 15, 2) AS INTEGER) / 5) * 5)"
             };
             let q = format!(
-                "INSERT OR REPLACE INTO snmp_rollups
-                    (bucket_min, bucket_ts, ip, avg_cpu, avg_ram, max_clients, avg_rx_mbps, avg_tx_mbps, online_pct, samples_cnt)
+                "INSERT INTO snmp_rollups
+                    (bucket_min, bucket_ts, ip, avg_cpu, avg_ram, max_clients, avg_rx_mbps, avg_tx_mbps, online_pct, samples_cnt, dl_bytes, ul_bytes)
                  SELECT ?1, {b} AS bts, ip,
                     ROUND(AVG(cpu_pct), 1),
                     ROUND(AVG(ram_used_pct), 1),
@@ -2170,10 +2210,23 @@ impl Db {
                     ROUND(AVG(rx_mbps), 2),
                     ROUND(AVG(tx_mbps), 2),
                     ROUND(AVG(online) * 100.0, 1),
-                    COUNT(*)
+                    COUNT(*),
+                    COALESCE(SUM(COALESCE(delta_rx_bytes, 0)), 0),
+                    COALESCE(SUM(COALESCE(delta_tx_bytes, 0)), 0)
                  FROM snmp_samples
                  WHERE length(ts) >= 16
-                 GROUP BY bts, ip",
+                 GROUP BY bts, ip
+                 ON CONFLICT(bucket_min, bucket_ts, ip) DO UPDATE SET
+                    avg_cpu=excluded.avg_cpu,
+                    avg_ram=excluded.avg_ram,
+                    max_clients=excluded.max_clients,
+                    avg_rx_mbps=excluded.avg_rx_mbps,
+                    avg_tx_mbps=excluded.avg_tx_mbps,
+                    online_pct=excluded.online_pct,
+                    samples_cnt=excluded.samples_cnt,
+                    dl_bytes=excluded.dl_bytes,
+                    ul_bytes=excluded.ul_bytes
+                 WHERE excluded.samples_cnt >= snmp_rollups.samples_cnt",
                 b = sql_bucket
             );
             let _ = conn.execute(&q, params![bmin]);
@@ -2185,7 +2238,7 @@ impl Db {
             );
 
             let qm = format!(
-                "INSERT OR REPLACE INTO mikrotik_rollups
+                "INSERT INTO mikrotik_rollups
                     (bucket_min, bucket_ts, avg_dl_mbps, avg_ul_mbps, max_active, avg_loss_mbps, samples_cnt)
                  SELECT ?1, {b} AS bts,
                     ROUND(AVG(lb_total_dl_mbps), 2),
@@ -2195,7 +2248,14 @@ impl Db {
                     COUNT(*)
                  FROM mikrotik_samples
                  WHERE length(ts) >= 16
-                 GROUP BY bts",
+                 GROUP BY bts
+                 ON CONFLICT(bucket_min, bucket_ts) DO UPDATE SET
+                    avg_dl_mbps=excluded.avg_dl_mbps,
+                    avg_ul_mbps=excluded.avg_ul_mbps,
+                    max_active=excluded.max_active,
+                    avg_loss_mbps=excluded.avg_loss_mbps,
+                    samples_cnt=excluded.samples_cnt
+                 WHERE excluded.samples_cnt >= mikrotik_rollups.samples_cnt",
                 b = sql_bucket
             );
             let _ = conn.execute(&qm, params![bmin]);
@@ -2206,7 +2266,345 @@ impl Db {
                 params![bmin, (cap / 4).max(2000)],
             );
         }
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    }
+
+    pub fn ap_period_usage_summary(
+        &self,
+        period: &str,
+        label: &str,
+        start_ts: &str,
+        end_ts: &str,
+        ip_filter: Option<&str>,
+    ) -> Value {
+        let mt_summary = self.mikrotik_period_summary(period, label, start_ts, end_ts);
+        let devices = self.list_devices();
+        let states = self.get_snmp_state_map();
+        let iv_sec: f64 = self
+            .get_setting("snmp_interval", "60")
+            .parse::<f64>()
+            .unwrap_or(60.0)
+            .clamp(20.0, 600.0);
+
+        let use_bmin: i64 = if period == "monthly" || period == "30d" || period == "7d" {
+            60
+        } else {
+            5
+        };
+
+        let conn = self.conn.lock().unwrap();
+        Self::refresh_rollups_locked(&conn, &self.storage_mode);
+
+        // 1. Query aggregated metrics from snmp_rollups
+        struct Agg {
+            samples: i64,
+            dl_b: i64,
+            ul_b: i64,
+            rx_sum_weighted: f64,
+            tx_sum_weighted: f64,
+            peak_rx: f64,
+            peak_tx: f64,
+            cpu_sum: f64,
+            cpu_cnt: i64,
+            ram_sum: f64,
+            ram_cnt: i64,
+            max_cli: i64,
+            on_weighted: f64,
+            outages_cnt: i64,
+            outage_min: i64,
+        }
+        let mut aggs: HashMap<String, Agg> = HashMap::new();
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ip, COALESCE(SUM(samples_cnt),0), COALESCE(SUM(dl_bytes),0), COALESCE(SUM(ul_bytes),0),
+                    COALESCE(SUM(COALESCE(avg_rx_mbps,0) * samples_cnt),0),
+                    COALESCE(SUM(COALESCE(avg_tx_mbps,0) * samples_cnt),0),
+                    COALESCE(MAX(COALESCE(avg_rx_mbps,0)),0),
+                    COALESCE(MAX(COALESCE(avg_tx_mbps,0)),0),
+                    AVG(avg_cpu), AVG(avg_ram),
+                    COALESCE(MAX(max_clients),0),
+                    COALESCE(SUM(COALESCE(online_pct,0) * samples_cnt),0)
+             FROM snmp_rollups
+             WHERE bucket_min=?1 AND bucket_ts BETWEEN ?2 AND ?3
+             GROUP BY ip",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![use_bmin, start_ts, end_ts], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, f64>(5)?,
+                    r.get::<_, f64>(6)?,
+                    r.get::<_, f64>(7)?,
+                    r.get::<_, Option<f64>>(8)?,
+                    r.get::<_, Option<f64>>(9)?,
+                    r.get::<_, i64>(10)?,
+                    r.get::<_, f64>(11)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    aggs.insert(
+                        row.0,
+                        Agg {
+                            samples: row.1,
+                            dl_b: row.2,
+                            ul_b: row.3,
+                            rx_sum_weighted: row.4,
+                            tx_sum_weighted: row.5,
+                            peak_rx: row.6,
+                            peak_tx: row.7,
+                            cpu_sum: row.8.unwrap_or(0.0),
+                            cpu_cnt: if row.8.is_some() { 1 } else { 0 },
+                            ram_sum: row.9.unwrap_or(0.0),
+                            ram_cnt: if row.9.is_some() { 1 } else { 0 },
+                            max_cli: row.10,
+                            on_weighted: row.11,
+                            outages_cnt: 0,
+                            outage_min: 0,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Pull exact sample peaks within window if available in snmp_samples
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ip, COALESCE(MAX(rx_mbps),0), COALESCE(MAX(tx_mbps),0),
+                    COALESCE(MAX(COALESCE(w2_clients,0)+COALESCE(w5_clients,0)),0)
+             FROM snmp_samples WHERE ts BETWEEN ?1 AND ?2 GROUP BY ip",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![start_ts, end_ts], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?, r.get::<_, i64>(3)?))
+            }) {
+                for (ip, pk_rx, pk_tx, mcli) in rows.flatten() {
+                    if let Some(a) = aggs.get_mut(&ip) {
+                        if pk_rx > a.peak_rx { a.peak_rx = pk_rx; }
+                        if pk_tx > a.peak_tx { a.peak_tx = pk_tx; }
+                        if mcli > a.max_cli { a.max_cli = mcli; }
+                    }
+                }
+            }
+        }
+
+        // Outage counts & durations from snmp_events
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT ip, event_type, COALESCE(duration_sec,0), COALESCE(message,'')
+             FROM snmp_events WHERE ts BETWEEN ?1 AND ?2 AND event_type IN ('down','up')",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![start_ts, end_ts], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                for (ip, ev_t, dur_s, msg) in rows.flatten() {
+                    if let Some(a) = aggs.get_mut(&ip) {
+                        if ev_t == "down" {
+                            a.outages_cnt += 1;
+                        } else if ev_t == "up" {
+                            if dur_s > 0 {
+                                a.outage_min += (dur_s + 30) / 60;
+                            } else if let Some(pos) = msg.find("مدة الانقطاع:") {
+                                let digits: String = msg[pos..]
+                                    .chars()
+                                    .skip_while(|c| !c.is_ascii_digit())
+                                    .take_while(|c| c.is_ascii_digit())
+                                    .collect();
+                                if let Ok(m) = digits.parse::<i64>() {
+                                    a.outage_min += m;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let to_gb = |b: f64| ((b / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0;
+        let round2 = |x: f64| (x * 100.0).round() / 100.0;
+        let round1 = |x: f64| (x * 10.0).round() / 10.0;
+
+        // First compute raw metrics per active device
+        struct DevUsage {
+            ip: String,
+            name: String,
+            model: String,
+            parent_ap_ip: String,
+            online_now: bool,
+            dl_bytes: f64,
+            ul_bytes: f64,
+            avg_rx_mbps: f64,
+            avg_tx_mbps: f64,
+            peak_rx_mbps: f64,
+            peak_tx_mbps: f64,
+            avg_cpu: Option<f64>,
+            avg_ram: Option<f64>,
+            max_clients: i64,
+            uptime_pct: f64,
+            outages_cnt: i64,
+            outage_minutes: i64,
+        }
+        let mut raw_list: Vec<DevUsage> = Vec::new();
+        for d in &devices {
+            if d.status == "empty" {
+                continue;
+            }
+            let st_on = states.get(&d.ip).map(|x| x.1 == 1).unwrap_or(false);
+            let disp_name = if !d.custom_name.is_empty() {
+                d.custom_name.clone()
+            } else if !d.hostname.is_empty() {
+                d.hostname.clone()
+            } else {
+                d.ip.clone()
+            };
+            let a = aggs.get(&d.ip);
+            let (dl_b, ul_b, avg_rx, avg_tx, pk_rx, pk_tx, avg_cpu, avg_ram, max_cli, up_pct, out_cnt, out_min) =
+                if let Some(a) = a {
+                    let s_cnt = a.samples.max(1) as f64;
+                    let avg_r = round2(a.rx_sum_weighted / s_cnt);
+                    let avg_t = round2(a.tx_sum_weighted / s_cnt);
+                    let eff_dl = if a.dl_b > 0 {
+                        a.dl_b as f64
+                    } else {
+                        avg_r * s_cnt * iv_sec * 1_000_000.0 / 8.0
+                    };
+                    let eff_ul = if a.ul_b > 0 {
+                        a.ul_b as f64
+                    } else {
+                        avg_t * s_cnt * iv_sec * 1_000_000.0 / 8.0
+                    };
+                    let u_pct = round1((a.on_weighted / s_cnt).clamp(0.0, 100.0));
+                    let est_down_min = ((100.0 - u_pct) / 100.0 * (s_cnt * iv_sec / 60.0)).round() as i64;
+                    (
+                        eff_dl,
+                        eff_ul,
+                        avg_r,
+                        avg_t,
+                        round2(a.peak_rx),
+                        round2(a.peak_tx),
+                        if a.cpu_cnt > 0 { Some(round1(a.cpu_sum)) } else { None },
+                        if a.ram_cnt > 0 { Some(round1(a.ram_sum)) } else { None },
+                        a.max_cli,
+                        u_pct,
+                        a.outages_cnt,
+                        a.outage_min.max(est_down_min),
+                    )
+                } else {
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, None, None, 0, if st_on { 100.0 } else { 0.0 }, 0, 0)
+                };
+            raw_list.push(DevUsage {
+                ip: d.ip.clone(),
+                name: disp_name,
+                model: if !d.fw_subgroup.is_empty() { d.fw_subgroup.clone() } else { d.model.clone() },
+                parent_ap_ip: d.parent_ap_ip.clone(),
+                online_now: st_on,
+                dl_bytes: dl_b,
+                ul_bytes: ul_b,
+                avg_rx_mbps: avg_rx,
+                avg_tx_mbps: avg_tx,
+                peak_rx_mbps: pk_rx,
+                peak_tx_mbps: pk_tx,
+                avg_cpu,
+                avg_ram,
+                max_clients: max_cli,
+                uptime_pct: up_pct,
+                outages_cnt: out_cnt,
+                outage_minutes: out_min,
+            });
+        }
+
+        // Accumulate repeater usage per parent sender AP so it is automatically deducted (avoiding double count)
+        let mut sub_by_parent: HashMap<String, (f64, f64, f64, f64, usize)> = HashMap::new();
+        for u in &raw_list {
+            if !u.parent_ap_ip.is_empty() {
+                let ent = sub_by_parent.entry(u.parent_ap_ip.clone()).or_default();
+                ent.0 += u.dl_bytes;
+                ent.1 += u.ul_bytes;
+                ent.2 += u.avg_rx_mbps;
+                ent.3 += u.avg_tx_mbps;
+                ent.4 += 1;
+            }
+        }
+
+        let mut total_ap_dl_bytes = 0.0f64;
+        let mut total_ap_ul_bytes = 0.0f64;
+        let mut out_rows: Vec<Value> = Vec::new();
+        for u in &raw_list {
+            if let Some(fip) = ip_filter {
+                if !fip.is_empty() && u.ip != fip {
+                    continue;
+                }
+            }
+            let (ded_dl, ded_ul, ded_avg_r, ded_avg_t, sub_cnt) =
+                sub_by_parent.get(&u.ip).copied().unwrap_or((0.0, 0.0, 0.0, 0.0, 0));
+            let net_dl_b = (u.dl_bytes - ded_dl).max(0.0);
+            let net_ul_b = (u.ul_bytes - ded_ul).max(0.0);
+            let net_avg_rx = round2((u.avg_rx_mbps - ded_avg_r).max(0.0));
+            let net_avg_tx = round2((u.avg_tx_mbps - ded_avg_t).max(0.0));
+
+            total_ap_dl_bytes += net_dl_b;
+            total_ap_ul_bytes += net_ul_b;
+
+            out_rows.push(serde_json::json!({
+                "ip": u.ip,
+                "name": u.name,
+                "model": u.model,
+                "parent_ap_ip": u.parent_ap_ip,
+                "repeater_cnt": sub_cnt,
+                "online_now": u.online_now,
+                "gross_dl_gb": to_gb(u.dl_bytes),
+                "gross_ul_gb": to_gb(u.ul_bytes),
+                "deducted_gb": to_gb(ded_dl + ded_ul),
+                "dl_gb": to_gb(net_dl_b),
+                "ul_gb": to_gb(net_ul_b),
+                "total_gb": to_gb(net_dl_b + net_ul_b),
+                "avg_rx_mbps": net_avg_rx,
+                "avg_tx_mbps": net_avg_tx,
+                "peak_rx_mbps": u.peak_rx_mbps,
+                "peak_tx_mbps": u.peak_tx_mbps,
+                "avg_cpu": u.avg_cpu,
+                "avg_ram": u.avg_ram,
+                "max_clients": u.max_clients,
+                "uptime_pct": u.uptime_pct,
+                "outages_cnt": u.outages_cnt,
+                "outage_minutes": u.outage_minutes,
+            }));
+        }
+        out_rows.sort_by(|a, b| {
+            let ta = a.get("total_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let tb = b.get("total_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        serde_json::json!({
+            "period": period,
+            "label": label,
+            "start_ts": start_ts,
+            "end_ts": end_ts,
+            "ip_filter": ip_filter.unwrap_or(""),
+            "ap_total_dl_gb": to_gb(total_ap_dl_bytes),
+            "ap_total_ul_gb": to_gb(total_ap_ul_bytes),
+            "ap_total_gb": to_gb(total_ap_dl_bytes + total_ap_ul_bytes),
+            "ap_rows": out_rows,
+            "mikrotik": mt_summary,
+        })
+    }
+
+    pub fn run_storage_maintenance(&self) -> Value {
+        if self.storage_mode == "usb" && !self.check_usb_health() {
+            return serde_json::json!({
+                "ok": false,
+                "storage_mode": "usb",
+                "usb_fallback": true,
+                "note": "USB disconnected — running in safe RAM fallback mode"
+            });
+        }
+        let conn = self.conn.lock().unwrap();
+        Self::refresh_rollups_locked(&conn, &self.storage_mode);
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         let rollup_rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM snmp_rollups", [], |r| r.get(0))
             .unwrap_or(0);
@@ -2228,5 +2626,81 @@ impl Db {
     {
         let conn = self.conn.lock().unwrap();
         f(&conn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn test_repeater_usage_auto_deduction_in_period_report() {
+        let tmp_dir = std::env::temp_dir().join(format!("alqanas_db_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_file = tmp_dir.join("fleet.db");
+        let cfg = AppConfig {
+            base_dir: tmp_dir.clone(),
+            env_file: tmp_dir.join(".env"),
+            db_path: db_file,
+            upload_dir: tmp_dir.clone(),
+            backup_dir: tmp_dir.clone(),
+            patch_dir: tmp_dir.clone(),
+            packs_dir: tmp_dir.clone(),
+            storage_ptr: tmp_dir.join("storage_path.txt"),
+            host: "127.0.0.1".into(),
+            port: 18099,
+            secret_key: "test".into(),
+            cred_enc_key: [7u8; 32],
+            root_pass_hash: String::new(),
+            root_pass_plain: String::new(),
+            rescue_ip: "192.168.99.1".into(),
+            trust_proxy: false,
+            packs_pubkey_hex: String::new(),
+            allow_unsigned_packs: false,
+            default_subnet: String::new(),
+            default_start: 2,
+            default_end: 115,
+            default_community: "public".into(),
+            default_poll_interval: 60,
+            snmp_concurrency: 10,
+            storage_mode: "test_isolated".into(),
+        };
+        let db = Db::open(&cfg).unwrap();
+
+        let ts = "2026-12-28 01:05:00";
+        let mut m1 = serde_json::Map::new();
+        m1.insert("hostname".into(), serde_json::json!("Sender70"));
+        m1.insert("status".into(), serde_json::json!("provisioned"));
+        db.upsert_device_map("10.0.2.70", &m1, ts);
+        db.set_device_parent_ap("10.50.70.2", "10.0.2.70", "Repeater70", ts);
+
+        assert_eq!(db.get_repeater_map().get("10.50.70.2").map(|s| s.as_str()), Some("10.0.2.70"));
+
+        let gi = 1024i64 * 1024 * 1024;
+        db.save_snmp_sample(&serde_json::json!({
+            "ip": "10.0.2.70", "ts": ts, "online": 1, "snmp_ok": 1,
+            "rx_mbps": 20.0, "tx_mbps": 4.0, "delta_rx_bytes": 10 * gi, "delta_tx_bytes": 2 * gi
+        }), "", 0, 100);
+        db.save_snmp_sample(&serde_json::json!({
+            "ip": "10.50.70.2", "ts": ts, "online": 1, "snmp_ok": 1,
+            "rx_mbps": 6.0, "tx_mbps": 1.0, "delta_rx_bytes": 3 * gi, "delta_tx_bytes": gi
+        }), "", 0, 100);
+
+        let usage = db.ap_period_usage_summary("daily", "آخر 24 ساعة", "2026-12-28 00:00:00", "2026-12-28 23:59:59", None);
+        let rows = usage["ap_rows"].as_array().unwrap();
+        let sender = rows.iter().find(|r| r["ip"] == "10.0.2.70").unwrap();
+        let rep = rows.iter().find(|r| r["ip"] == "10.50.70.2").unwrap();
+        assert_eq!(rep["dl_gb"], serde_json::json!(3.0));
+        assert_eq!(rep["ul_gb"], serde_json::json!(1.0));
+        assert_eq!(sender["gross_dl_gb"], serde_json::json!(10.0));
+        assert_eq!(sender["deducted_gb"], serde_json::json!(4.0));
+        assert_eq!(sender["dl_gb"], serde_json::json!(7.0));
+        assert_eq!(sender["ul_gb"], serde_json::json!(1.0));
+        assert_eq!(usage["ap_total_gb"], serde_json::json!(12.0));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -244,7 +244,7 @@ static void load_diag_conf(void) {
 
 static int is_wifi_name(const char *n) {
     return (strncmp(n, "wlan", 4) == 0) ||
-           (strncmp(n, "phy", 3) == 0 && strstr(n, "-ap") != NULL) ||
+           (strncmp(n, "phy", 3) == 0 && (strstr(n, "-ap") != NULL || strstr(n, "-sta") != NULL)) ||
            (strncmp(n, "ath", 3) == 0) ||
            (strncmp(n, "ra", 2) == 0);
 }
@@ -468,6 +468,9 @@ typedef struct {
     long long tx_bytes;
     long long rx_dropped;
     int bcast_pps;
+    char w_iface[32];
+    long long w_rx_bytes;
+    long long w_tx_bytes;
 } eth_stats_t;
 
 static long long g_prev_mcast_pkts = -1;
@@ -509,6 +512,67 @@ static void read_eth_stats(const char *def_if, eth_stats_t *es) {
     }
     g_prev_mcast_pkts = mc;
     g_prev_mcast_ts = now;
+
+    /* Measure wireless repeater / client-facing link traffic (immune to MAC roaming) */
+    char best_sta[32] = {0};
+    long long best_sta_tot = -1, best_sta_rx = 0, best_sta_tx = 0;
+    long long ap_dl_sum = 0, ap_ul_sum = 0;
+    int ap_cnt = 0;
+    DIR *wd = opendir("/sys/class/net");
+    if (wd) {
+        struct dirent *ent;
+        while ((ent = readdir(wd)) != NULL) {
+            const char *wn = ent->d_name;
+            if (wn[0] == '.' || !is_wifi_name(wn) || !is_safe_token(wn)) continue;
+            if (strstr(wn, "mon") != NULL) continue;
+            char op_p[128], op_s[32] = {0};
+            snprintf(op_p, sizeof(op_p), "/sys/class/net/%.31s/operstate", wn);
+            int is_up = read_first_line(op_p, op_s, sizeof(op_s)) &&
+                        (strcmp(op_s, "up") == 0 || strcmp(op_s, "unknown") == 0);
+            if (!is_up) continue;
+
+            snprintf(op_p, sizeof(op_p), "/sys/class/net/%.31s/statistics/rx_bytes", wn);
+            long long rx = read_ll_file(op_p, 0);
+            snprintf(op_p, sizeof(op_p), "/sys/class/net/%.31s/statistics/tx_bytes", wn);
+            long long tx = read_ll_file(op_p, 0);
+
+            int is_sta = (strstr(wn, "-sta") != NULL || strstr(wn, "sta") != NULL);
+            if (!is_sta && strstr(wn, "-ap") == NULL) {
+                char iwcmd[96], iwln[160];
+                snprintf(iwcmd, sizeof(iwcmd), "iw dev '%.31s' info 2>/dev/null", wn);
+                FILE *ip = popen(iwcmd, "r");
+                if (ip) {
+                    while (fgets(iwln, sizeof(iwln), ip)) {
+                        if (strstr(iwln, "type managed")) { is_sta = 1; break; }
+                    }
+                    pclose(ip);
+                }
+            }
+            if (is_sta) {
+                if (rx + tx > best_sta_tot) {
+                    best_sta_tot = rx + tx;
+                    best_sta_rx = rx;
+                    best_sta_tx = tx;
+                    snprintf(best_sta, sizeof(best_sta), "%.31s", wn);
+                }
+            } else {
+                /* On client-facing AP radio: tx_bytes = DL to clients, rx_bytes = UL from clients */
+                ap_dl_sum += tx;
+                ap_ul_sum += rx;
+                ap_cnt++;
+            }
+        }
+        closedir(wd);
+    }
+    if (best_sta[0]) {
+        snprintf(es->w_iface, sizeof(es->w_iface), "%s", best_sta);
+        es->w_rx_bytes = best_sta_rx;
+        es->w_tx_bytes = best_sta_tx;
+    } else if (ap_cnt > 0) {
+        snprintf(es->w_iface, sizeof(es->w_iface), "wifi-ap");
+        es->w_rx_bytes = ap_dl_sum;
+        es->w_tx_bytes = ap_ul_sum;
+    }
 }
 
 /* ==================== RAM Black Box Ring Buffer (10s tick) ==================== */
@@ -1054,6 +1118,7 @@ static size_t build_json_payload(char *out, size_t out_sz) {
         "{\"v\":2,\"host\":\"%s\",\"up\":%lld,\"load\":%.2f,\"cpu\":%d,"
         "\"mem_tot\":%.1f,\"mem_avail\":%.1f,\"mem_pct\":%d,\"flash_pct\":%d,"
         "\"eth\":\"%s\",\"eth_car\":%d,\"eth_spd\":%lld,\"eth_err\":%lld,\"rx_b\":%lld,\"tx_b\":%lld,"
+        "\"w_if\":\"%s\",\"w_rx_b\":%lld,\"w_tx_b\":%lld,"
         "\"rx_drop\":%lld,\"bcast_pps\":%d,"
         "\"w2\":[%d,%d,%d,%d,%d,%d,%d,%d,%d],\"w5\":[%d,%d,%d,%d,%d,%d,%d,%d,%d],"
         "\"cfg_h\":\"%s\",\"dhcp_act\":%d,\"br_ok\":%d,\"stp_ev\":%d,\"dfs\":%d,"
@@ -1061,6 +1126,7 @@ static size_t build_json_payload(char *out, size_t out_sz) {
         host_esc, uptime_sec, load1, cpu_pct,
         mem_tot, mem_avail, mem_pct, flash_pct,
         es.iface, es.carrier, es.speed, es.errors, es.rx_bytes, es.tx_bytes,
+        es.w_iface, es.w_rx_bytes, es.w_tx_bytes,
         es.rx_dropped, es.bcast_pps,
         w2.ch, w2.tx, w2.noise, w2.busy, w2.clients, w2.width, w2.self_tx, w2.tx_retry, w2.survey_ok,
         w5.ch, w5.tx, w5.noise, w5.busy, w5.clients, w5.width, w5.self_tx, w5.tx_retry, w5.survey_ok,

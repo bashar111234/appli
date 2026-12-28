@@ -642,8 +642,6 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
         if is_on == Some(true) {
             c2_tot += c2;
             c5_tot += c5;
-            rx_tot += smp.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            tx_tot += smp.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
             if let Some(c) = smp.get("cpu_pct").and_then(|v| v.as_f64()) {
                 cpus.push(c);
             }
@@ -733,6 +731,7 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             "note": note_str,
             "down_since": st.map(|x| x.3.as_str()).unwrap_or(""),
             "last_ts": st.map(|x| x.0.as_str()).unwrap_or(""),
+            "parent_ap_ip": d.parent_ap_ip,
         });
         if let Some(dst) = dev_obj.as_object_mut() {
             dst.insert("bw_source".to_string(), json!(bw_source));
@@ -744,6 +743,63 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
             dst.insert("mikrotik_ap".to_string(), mt_ap);
         }
         rows.push(dev_obj);
+    }
+
+    // Automatic repeater attribution & deduction from parent sender AP
+    let mut meta_by_ip: HashMap<String, (String, String)> = HashMap::new();
+    let mut sub_by_parent: HashMap<String, (f64, f64, Vec<String>)> = HashMap::new();
+    for r in &rows {
+        let rip = r.get("ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let rname = r.get("custom_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+            .or_else(|| r.get("hostname").and_then(|v| v.as_str())).unwrap_or(&rip).to_string();
+        let rvlan = r.get("mt_vlan_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        meta_by_ip.insert(rip.clone(), (rname, rvlan));
+
+        let par = r.get("parent_ap_ip").and_then(|v| v.as_str()).unwrap_or("");
+        let on = r.get("online").and_then(|v| v.as_bool()) == Some(true);
+        if !par.is_empty() && on {
+            let rxv = r.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let txv = r.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ent = sub_by_parent.entry(par.to_string()).or_default();
+            ent.0 += rxv;
+            ent.1 += txv;
+            ent.2.push(rip);
+        }
+    }
+    let round2_noc = |x: f64| (x * 100.0).round() / 100.0;
+    for r in &mut rows {
+        let ip = r.get("ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let par = r.get("parent_ap_ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let is_on_row = r.get("online").and_then(|v| v.as_bool()) == Some(true);
+        if !par.is_empty() {
+            if let Some((pname, pvlan)) = meta_by_ip.get(&par).cloned() {
+                if let Some(o) = r.as_object_mut() {
+                    o.insert("parent_ap_name".to_string(), json!(pname));
+                    if !pvlan.is_empty() {
+                        o.insert("parent_vlan_name".to_string(), json!(pvlan));
+                    }
+                }
+            }
+        }
+        if let Some((sub_dl, sub_ul, kids)) = sub_by_parent.get(&ip) {
+            if let Some(o) = r.as_object_mut() {
+                let g_rx = o.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let g_tx = o.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let net_rx = round2_noc((g_rx - *sub_dl).max(0.0));
+                let net_tx = round2_noc((g_tx - *sub_ul).max(0.0));
+                o.insert("gross_rx_mbps".to_string(), json!(round2_noc(g_rx)));
+                o.insert("gross_tx_mbps".to_string(), json!(round2_noc(g_tx)));
+                o.insert("repeater_sub_dl_mbps".to_string(), json!(round2_noc(*sub_dl)));
+                o.insert("repeater_sub_ul_mbps".to_string(), json!(round2_noc(*sub_ul)));
+                o.insert("repeater_children".to_string(), json!(kids));
+                o.insert("rx_mbps".to_string(), json!(net_rx));
+                o.insert("tx_mbps".to_string(), json!(net_tx));
+            }
+        }
+        if is_on_row {
+            rx_tot += r.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            tx_tot += r.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        }
     }
 
     let pm = state.poll_meta.lock().unwrap();
@@ -805,9 +861,27 @@ fn build_noc_payload(state: &AppState, is_root_user: bool) -> Value {
     if is_root_user { payload } else { sanitize::sanitize_json(payload) }
 }
 
+fn byte_delta_safe(cur: Option<i64>, prev: Option<i64>) -> i64 {
+    let (Some(c), Some(p)) = (cur, prev) else { return 0; };
+    if c < 0 || p < 0 { return 0; }
+    let d = if c >= p {
+        c - p
+    } else if p < (1i64 << 32) {
+        (1i64 << 32) - p + c
+    } else {
+        0
+    };
+    if d > 4 * 1024 * 1024 * 1024 { 0 } else { d }
+}
+
 async fn run_poll_cycle(state: Arc<AppState>) {
     let devs: Vec<db::DeviceRow> = state.db.list_devices().into_iter().filter(|d| d.status != "empty").collect();
     let known_ap_ips: HashSet<String> = devs.iter().map(|d| d.ip.clone()).collect();
+    let rep_map: HashMap<String, String> = devs
+        .iter()
+        .filter(|d| !d.parent_ap_ip.is_empty() && d.parent_ap_ip != d.ip)
+        .map(|d| (d.ip.clone(), d.parent_ap_ip.clone()))
+        .collect();
     let comm = state.monitor_key();
     let tz_now = state.now_str();
     let start = Instant::now();
@@ -836,14 +910,16 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         let prev_entry = prev_states.get(&dev.ip).cloned();
         handles.push(tokio::spawn(async move {
             let _p = permit;
-            let (prev_rx, prev_tx, elapsed) = if let Some((_, _, _, _, _, ref j)) = prev_entry {
+            let (prev_rx, prev_tx, prev_w_rx, prev_w_tx, elapsed) = if let Some((_, _, _, _, _, ref j)) = prev_entry {
                 (
                     j.get("rx_bytes_total").and_then(|v| v.as_i64()),
                     j.get("tx_bytes_total").and_then(|v| v.as_i64()),
+                    j.get("w_rx_bytes_total").and_then(|v| v.as_i64()),
+                    j.get("w_tx_bytes_total").and_then(|v| v.as_i64()),
                     60.0f64,
                 )
             } else {
-                (None, None, 0.0)
+                (None, None, None, None, 0.0)
             };
             let mut sample = snmp::poll_single_ap(&dev.ip, &dev.hostname, &c, prev_rx, prev_tx, elapsed, &ts).await;
             let online_ping = sample.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -854,6 +930,41 @@ async fn run_poll_cycle(state: Arc<AppState>) {
                 if let Some(ub_smp) = ubus::poll_single_ap_ubus(&dev.ip, &dev.hostname, &creds_arc, pms, &ts).await {
                     sample = ub_smp;
                 }
+            }
+            // If AP is marked as wireless repeater, prefer its wireless uplink/AP counter (immune to MAC roaming)
+            let (d_rx_b, d_tx_b) = if !dev.parent_ap_ip.is_empty() {
+                let w_rx = sample.get("w_rx_bytes_total").and_then(|v| v.as_i64()).filter(|&x| x > 0);
+                let w_tx = sample.get("w_tx_bytes_total").and_then(|v| v.as_i64()).filter(|&x| x >= 0);
+                if let Some(wrx) = w_rx {
+                    let dr = byte_delta_safe(Some(wrx), prev_w_rx);
+                    let dt = byte_delta_safe(w_tx, prev_w_tx);
+                    if let Some(o) = sample.as_object_mut() {
+                        o.insert("rx_bytes_total".to_string(), json!(wrx));
+                        if let Some(wt) = w_tx { o.insert("tx_bytes_total".to_string(), json!(wt)); }
+                        if elapsed >= 5.0 && prev_w_rx.is_some() {
+                            o.insert("rx_mbps".to_string(), json!((((dr as f64) * 8.0) / (elapsed * 1_000_000.0) * 100.0).round() / 100.0));
+                            o.insert("tx_mbps".to_string(), json!((((dt as f64) * 8.0) / (elapsed * 1_000_000.0) * 100.0).round() / 100.0));
+                        }
+                        if let Some(wif) = o.get("w_iface").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()) {
+                            o.insert("eth_iface".to_string(), json!(wif));
+                        }
+                    }
+                    (dr, dt)
+                } else {
+                    (
+                        byte_delta_safe(sample.get("rx_bytes_total").and_then(|v| v.as_i64()), prev_rx),
+                        byte_delta_safe(sample.get("tx_bytes_total").and_then(|v| v.as_i64()), prev_tx),
+                    )
+                }
+            } else {
+                (
+                    byte_delta_safe(sample.get("rx_bytes_total").and_then(|v| v.as_i64()), prev_rx),
+                    byte_delta_safe(sample.get("tx_bytes_total").and_then(|v| v.as_i64()), prev_tx),
+                )
+            };
+            if let Some(o) = sample.as_object_mut() {
+                o.insert("delta_rx_bytes".to_string(), json!(d_rx_b));
+                o.insert("delta_tx_bytes".to_string(), json!(d_tx_b));
             }
             let is_on = sample.get("online").and_then(|v| v.as_i64()).unwrap_or(0);
             let prev_streak = prev_entry.as_ref().map(|x| x.2).unwrap_or(0);
@@ -928,6 +1039,7 @@ async fn run_poll_cycle(state: Arc<AppState>) {
         let mut res_alerts: Vec<(String, String, String)> = Vec::new();
         let mut crit_health_events: Vec<(String, String, String)> = Vec::new();
 
+        let mut confirmed_down_now: HashSet<String> = HashSet::new();
         {
             let mut art = state.alert_runtime.lock().unwrap();
             if !art.initialized {
@@ -994,25 +1106,47 @@ async fn run_poll_cycle(state: Arc<AppState>) {
                     }
                 }
             }
+            for (k, v) in &art.aps {
+                if v.confirmed_down {
+                    confirmed_down_now.insert(k.clone());
+                }
+            }
         }
 
         for (ip, hn, note_s) in crit_health_events {
             state.db.add_snmp_event(&tz_now, &ip, &hn, "health_alert", "crit", &note_s);
         }
 
-        if newly_down.len() > 3 {
-            let preview: Vec<String> = newly_down.iter().take(12).map(|(ip, hn)| format!("• {} ({})", hn, ip)).collect();
-            let extra = if newly_down.len() > 12 { format!("\n... و {} جهاز آخر", newly_down.len() - 12) } else { String::new() };
-            let mass_msg = format!("🚨 إنذار انقطاع جماعي: سقط {} جهاز في نفس الدورة:\n{}{}", newly_down.len(), preview.join("\n"), extra);
-            for (ip, hn) in &newly_down {
+        let newly_down_parents: HashSet<String> = newly_down.iter().map(|(ip, _)| ip.clone()).collect();
+        let newly_up_parents: HashSet<String> = newly_up.iter().map(|(ip, _, _)| ip.clone()).collect();
+        let mut rep_kids_down: HashMap<String, Vec<String>> = HashMap::new();
+        let mut filtered_down: Vec<(String, String)> = Vec::new();
+        for (ip, hn) in &newly_down {
+            if let Some(par) = rep_map.get(ip) {
+                if confirmed_down_now.contains(par) || newly_down_parents.contains(par) {
+                    rep_kids_down.entry(par.clone()).or_default().push(format!("{} ({})", hn, ip));
+                    state.db.add_snmp_event(&tz_now, ip, hn, "down", "crit", &format!("انقطع التابع {} ({}) تبعاً لانقطاع المرسل {}", hn, ip, par));
+                    continue;
+                }
+            }
+            filtered_down.push((ip.clone(), hn.clone()));
+        }
+
+        if filtered_down.len() > 3 {
+            let preview: Vec<String> = filtered_down.iter().take(12).map(|(ip, hn)| format!("• {} ({})", hn, ip)).collect();
+            let extra = if filtered_down.len() > 12 { format!("\n... و {} جهاز آخر", filtered_down.len() - 12) } else { String::new() };
+            let mass_msg = format!("🚨 إنذار انقطاع جماعي: سقط {} جهاز في نفس الدورة:\n{}{}", filtered_down.len(), preview.join("\n"), extra);
+            for (ip, hn) in &filtered_down {
                 state.db.add_snmp_event(&tz_now, ip, hn, "down", "crit", &format!("انقطع الجهاز {} ({}) [انقطاع جماعي]", hn, ip));
             }
             if en_mass && !tg_tok.is_empty() && !tg_chat.is_empty() {
                 telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "mass_down", "fleet", &mass_msg, 300);
             }
         } else {
-            for (ip, hn) in &newly_down {
-                let msg = format!("🔴 انقطع الجهاز {} ({}) — تأكيد بعد {} دورات فشل", hn, ip, down_cycles);
+            for (ip, hn) in &filtered_down {
+                let kids_note = rep_kids_down.get(ip).filter(|v| !v.is_empty())
+                    .map(|v| format!("\n(ومعه أجهزة الاستقبال التابعة: {})", v.join("، "))).unwrap_or_default();
+                let msg = format!("🔴 انقطع الجهاز {} ({}) — تأكيد بعد {} دورات فشل{}", hn, ip, down_cycles, kids_note);
                 state.db.add_snmp_event(&tz_now, ip, hn, "down", "crit", &msg);
                 if en_ap_down && !tg_tok.is_empty() && !tg_chat.is_empty() {
                     telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "down", ip, &msg, crit_cd as u64);
@@ -1020,21 +1154,37 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             }
         }
 
-        if newly_up.len() > 3 {
-            let avg_s = newly_up.iter().map(|x| x.2).sum::<i64>() / (newly_up.len() as i64);
-            let preview: Vec<String> = newly_up.iter().take(12).map(|(ip, hn, d)| format!("• {} ({}) [انقطاع {}]", hn, ip, mikrotik::format_duration_ar(*d))).collect();
-            let extra = if newly_up.len() > 12 { format!("\n... و {} جهاز آخر", newly_up.len() - 12) } else { String::new() };
-            let mass_msg = format!("🟢 عودة جماعية للاتصال: عاد {} جهاز للعمل ✓ (متوسط الانقطاع: {})\n{}{}", newly_up.len(), mikrotik::format_duration_ar(avg_s), preview.join("\n"), extra);
-            for (ip, hn, d) in &newly_up {
-                state.db.add_snmp_event(&tz_now, ip, hn, "up", "ok", &format!("عاد الجهاز {} ({}) للاتصال ✓ (مدة الانقطاع: {})", hn, ip, mikrotik::format_duration_ar(*d)));
+        let mut rep_kids_up: HashMap<String, Vec<String>> = HashMap::new();
+        let mut filtered_up: Vec<(String, String, i64)> = Vec::new();
+        for (ip, hn, d) in &newly_up {
+            if let Some(par) = rep_map.get(ip) {
+                if newly_up_parents.contains(par) {
+                    rep_kids_up.entry(par.clone()).or_default().push(format!("{} ({})", hn, ip));
+                    let m = format!("🟢 عاد التابع {} ({}) مع المرسل {} ✓ (مدة الانقطاع: {})", hn, ip, par, mikrotik::format_duration_ar(*d));
+                    state.db.add_snmp_event_dur(&tz_now, ip, hn, "up", "ok", &m, *d);
+                    continue;
+                }
+            }
+            filtered_up.push((ip.clone(), hn.clone(), *d));
+        }
+
+        if filtered_up.len() > 3 {
+            let avg_s = filtered_up.iter().map(|x| x.2).sum::<i64>() / (filtered_up.len() as i64);
+            let preview: Vec<String> = filtered_up.iter().take(12).map(|(ip, hn, d)| format!("• {} ({}) [انقطاع {}]", hn, ip, mikrotik::format_duration_ar(*d))).collect();
+            let extra = if filtered_up.len() > 12 { format!("\n... و {} جهاز آخر", filtered_up.len() - 12) } else { String::new() };
+            let mass_msg = format!("🟢 عودة جماعية للاتصال: عاد {} جهاز للعمل ✓ (متوسط الانقطاع: {})\n{}{}", filtered_up.len(), mikrotik::format_duration_ar(avg_s), preview.join("\n"), extra);
+            for (ip, hn, d) in &filtered_up {
+                state.db.add_snmp_event_dur(&tz_now, ip, hn, "up", "ok", &format!("عاد الجهاز {} ({}) للاتصال ✓ (مدة الانقطاع: {})", hn, ip, mikrotik::format_duration_ar(*d)), *d);
             }
             if en_mass && en_ap_down && !tg_tok.is_empty() && !tg_chat.is_empty() {
                 telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "mass_up", "fleet", &mass_msg, 180);
             }
         } else {
-            for (ip, hn, d) in &newly_up {
-                let msg = format!("🟢 عاد الجهاز {} ({}) للاتصال ✓ (مدة الانقطاع: {})", hn, ip, mikrotik::format_duration_ar(*d));
-                state.db.add_snmp_event(&tz_now, ip, hn, "up", "ok", &msg);
+            for (ip, hn, d) in &filtered_up {
+                let kids_note = rep_kids_up.get(ip).filter(|v| !v.is_empty())
+                    .map(|v| format!("\n(ومعه أجهزة الاستقبال التابعة: {})", v.join("، "))).unwrap_or_default();
+                let msg = format!("🟢 عاد الجهاز {} ({}) للاتصال ✓ (مدة الانقطاع: {}){}", hn, ip, mikrotik::format_duration_ar(*d), kids_note);
+                state.db.add_snmp_event_dur(&tz_now, ip, hn, "up", "ok", &msg, *d);
                 if en_ap_down && !tg_tok.is_empty() && !tg_chat.is_empty() {
                     telegram::send_alert_with_cooldown(&tg_tok, &tg_chat, &brand_name, &tz_now, "up", ip, &msg, 300);
                 }
@@ -3385,10 +3535,49 @@ async fn api_noc_device(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if !validate_ipv4(&ip) { return json_err(StatusCode::BAD_REQUEST, "IP غير صالح"); }
     let dev = state.db.get_device(&ip);
     let states = state.db.get_snmp_state_map();
-    let st = states.get(&ip).map(|(ts, on, streak, ds, note, smp)| {
+    let mut st = states.get(&ip).map(|(ts, on, streak, ds, note, smp)| {
         json!({"last_ts": ts, "online": on, "fail_streak": streak, "down_since": ds, "last_note": note, "last_sample": smp})
     }).unwrap_or_else(|| json!({}));
     let mt_ap = state.mt_runtime.lock().unwrap().get_ap_enrichment(&ip);
+    let parent_ip = dev.as_ref().map(|d| d.parent_ap_ip.clone()).unwrap_or_default();
+    let parent_name = if !parent_ip.is_empty() {
+        state.db.get_device(&parent_ip)
+            .map(|p| if !p.custom_name.is_empty() { p.custom_name } else if !p.hostname.is_empty() { p.hostname } else { p.ip })
+            .unwrap_or_else(|| parent_ip.clone())
+    } else {
+        String::new()
+    };
+    let all_devs = state.db.list_devices();
+    let children: Vec<String> = all_devs.iter()
+        .filter(|d| d.status != "empty" && d.parent_ap_ip == ip)
+        .map(|d| d.ip.clone())
+        .collect();
+    let mut rep_sub_dl = 0.0f64;
+    let mut rep_sub_ul = 0.0f64;
+    if !children.is_empty() {
+        for cip in &children {
+            if let Some((_, on, _, _, _, csmp)) = states.get(cip) {
+                if *on == 1 {
+                    rep_sub_dl += csmp.get("rx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    rep_sub_ul += csmp.get("tx_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                }
+            }
+        }
+        if let Some(ls) = st.get_mut("last_sample").and_then(|v| v.as_object_mut()) {
+            let mt_dl = mt_ap.get("mt_dl_mbps").and_then(|v| v.as_f64());
+            let mt_ul = mt_ap.get("mt_ul_mbps").and_then(|v| v.as_f64());
+            let s_rx = ls.get("rx_mbps").and_then(|v| v.as_f64());
+            let s_tx = ls.get("tx_mbps").and_then(|v| v.as_f64());
+            let g_rx = if s_rx.unwrap_or(0.0) > 0.0 { s_rx.unwrap_or(0.0) } else { mt_dl.unwrap_or(0.0) };
+            let g_tx = if s_tx.unwrap_or(0.0) > 0.0 { s_tx.unwrap_or(0.0) } else { mt_ul.unwrap_or(0.0) };
+            let r2 = |x: f64| (x * 100.0).round() / 100.0;
+            ls.insert("gross_rx_mbps".to_string(), json!(r2(g_rx)));
+            ls.insert("gross_tx_mbps".to_string(), json!(r2(g_tx)));
+            ls.insert("repeater_sub_dl_mbps".to_string(), json!(r2(rep_sub_dl)));
+            ls.insert("rx_mbps".to_string(), json!(r2((g_rx - rep_sub_dl).max(0.0))));
+            ls.insert("tx_mbps".to_string(), json!(r2((g_tx - rep_sub_ul).max(0.0))));
+        }
+    }
     let payload = json!({
         "ok": true,
         "ip": ip,
@@ -3396,12 +3585,38 @@ async fn api_noc_device(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         "custom_name": dev.as_ref().map(|d| d.custom_name.as_str()).unwrap_or(""),
         "model_group": dev.as_ref().map(|d| d.model_group.as_str()).unwrap_or(""),
         "fw_subgroup": dev.as_ref().map(|d| d.fw_subgroup.as_str()).unwrap_or(""),
+        "parent_ap_ip": parent_ip,
+        "parent_ap_name": parent_name,
+        "repeater_children": children,
+        "repeater_sub_dl_mbps": (rep_sub_dl * 100.0).round() / 100.0,
         "state": st,
         "samples": state.db.recent_snmp_samples_for_ip(&ip, 25),
         "events": state.db.list_snmp_events(25, Some(&ip)),
         "mikrotik_ap": mt_ap
     });
     Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
+}
+
+async fn api_noc_repeater_save(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let ip = body.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let parent_ip = body.get("parent_ap_ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let custom_name = body.get("custom_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !validate_ipv4(&ip) {
+        return json_err(StatusCode::BAD_REQUEST, "عنوان IP الخاص بأكسس الاستقبال غير صالح");
+    }
+    if !parent_ip.is_empty() && !validate_ipv4(&parent_ip) {
+        return json_err(StatusCode::BAD_REQUEST, "عنوان IP الخاص بالأكسس المرسل غير صالح");
+    }
+    if !parent_ip.is_empty() && parent_ip == ip {
+        return json_err(StatusCode::BAD_REQUEST, "لا يمكن ربط الجهاز بنفسه كمرسل");
+    }
+    let ts = state.now_str();
+    state.db.set_device_parent_ap(&ip, &parent_ip, &custom_name, &ts);
+    state.poll_notify.notify_one();
+    Json(json!({"ok": true, "ip": ip, "parent_ap_ip": parent_ip})).into_response()
 }
 
 async fn api_noc_rename(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(ip): Path<String>, Json(body): Json<Value>) -> Response {
@@ -3507,19 +3722,24 @@ async fn api_mt_settings_post(State(state): State<Arc<AppState>>, headers: Heade
     api_setup_mt_save(State(state), headers, Json(body)).await
 }
 
-async fn api_mt_reconciliation(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    let (sess, _) = get_or_csrf(&state, &headers);
-    if let Err(e) = require_login_api(&sess) { return e; }
-    let today_s = today_date_tz(&state.tz());
+fn resolve_report_period(tz: &str, q: &HashMap<String, String>) -> (String, &'static str, String, String) {
+    let now_s = now_tz_str(tz);
+    let now_dt = chrono::NaiveDateTime::parse_from_str(&now_s, "%Y-%m-%d %H:%M:%S")
+        .unwrap_or_else(|_| chrono::Utc::now().naive_utc());
+    let today_s = today_date_tz(tz);
     let today_d = chrono::NaiveDate::parse_from_str(&today_s, "%Y-%m-%d")
-        .unwrap_or_else(|_| chrono::Utc::now().date_naive());
+        .unwrap_or_else(|_| now_dt.date());
     let period = q.get("period").map(|s| s.trim().to_lowercase()).unwrap_or_else(|| "today".into());
     let (label, start, end) = match period.as_str() {
+        "daily" => {
+            let sd = now_dt - chrono::Duration::hours(24);
+            ("آخر 24 ساعة", sd.format("%Y-%m-%d %H:%M:%S").to_string(), now_dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        }
         "7d" => {
             let sd = today_d - chrono::Duration::days(6);
             ("آخر 7 أيام", format!("{} 00:00:00", sd.format("%Y-%m-%d")), format!("{} 23:59:59", today_s))
         }
-        "30d" => {
+        "30d" | "monthly" => {
             let sd = today_d - chrono::Duration::days(29);
             ("آخر 30 يوماً", format!("{} 00:00:00", sd.format("%Y-%m-%d")), format!("{} 23:59:59", today_s))
         }
@@ -3532,6 +3752,13 @@ async fn api_mt_reconciliation(State(state): State<Arc<AppState>>, headers: Head
         }
         _ => ("اليوم", format!("{} 00:00:00", today_s), format!("{} 23:59:59", today_s)),
     };
+    (period, label, start, end)
+}
+
+async fn api_mt_reconciliation(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if let Err(e) = require_login_api(&sess) { return e; }
+    let (period, label, start, end) = resolve_report_period(&state.tz(), &q);
     Json(json!({"ok": true, "report": state.db.mikrotik_period_summary(&period, label, &start, &end)})).into_response()
 }
 
@@ -3646,6 +3873,17 @@ async fn page_promo_report(State(state): State<Arc<AppState>>, headers: HeaderMa
     });
     let ts = state.now_str();
     Html(reports::build_promo_html(&brand, &ts, &stats)).into_response()
+}
+
+async fn page_noc_usage_report(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !is_logged_in(&sess) { return Redirect::to("/login").into_response(); }
+    let root = is_root(&sess);
+    let (period, label, start, end) = resolve_report_period(&state.tz(), &q);
+    let ip_flt = q.get("ip").map(|s| s.trim()).filter(|s| validate_ipv4(s));
+    let usage = state.db.ap_period_usage_summary(&period, label, &start, &end, ip_flt);
+    let brand = state.db.get_setting("brand_network_name", "");
+    Html(reports::build_usage_report_html(&brand, &state.now_str(), &usage, root)).into_response()
 }
 
 async fn page_report_preview(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -5212,10 +5450,11 @@ async fn main() {
         .route("/api/noc/device/:ip/fix_preview", post(api_noc_device_fix_preview))
         .route("/api/noc/device/:ip/fix_apply", post(api_noc_device_fix_apply))
         .route("/api/noc/device/:ip/fix_rollback", post(api_noc_device_fix_rollback))
+        .route("/api/noc/repeater/save", post(api_noc_repeater_save))
         .route("/api/noc/poll_now", post(api_noc_poll_now))
         .route("/api/noc/control", post(api_noc_control))
-        .route("/noc/report/preview", get(page_report_preview))
-        .route("/noc/report/pdf", get(page_report_preview))
+        .route("/noc/report/preview", get(page_noc_usage_report))
+        .route("/noc/report/pdf", get(page_noc_usage_report))
         .route("/api/mikrotik/settings", get(api_mt_settings_get).post(api_mt_settings_post))
         .route("/api/mikrotik/topology_profile", get(api_mt_topology_profile))
         .route("/api/mikrotik/discover_topology", post(api_mt_discover_topology))
@@ -5339,14 +5578,24 @@ async fn api_diag_summary(State(state): State<Arc<AppState>>, headers: HeaderMap
         }
         (act, sup)
     };
-    let history = state.db.with_conn(|c| {
+    let raw_hist = state.db.with_conn(|c| {
         diagnostics::storage::list_recent_verdicts(c, 50).unwrap_or_default()
     });
+    let mut seen_hist: HashSet<(String, String)> = HashSet::new();
+    let mut latest_hist = Vec::new();
+    for item in &raw_hist {
+        let tgt = item.get("target_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let fc = item.get("fault_code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if seen_hist.insert((tgt, fc)) {
+            latest_hist.push(item.clone());
+        }
+    }
     Json(json!({
         "ok": true,
         "active": active,
         "suppressed": suppressed,
-        "history": history
+        "history": latest_hist,
+        "history_all": raw_hist
     })).into_response()
 }
 
@@ -5608,7 +5857,7 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
         let bs = diagnostics::storage::load_ap_baselines(c);
         let mut rows_out = Vec::new();
         match c.prepare(
-            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0), COALESCE(d.target,''), COALESCE(s.last_sample_json,'{}') \
+            "SELECT d.ip, COALESCE(s.online, 0), COALESCE(d.model,''), COALESCE(d.ssh_open,0), COALESCE(d.has_snmpd,0), COALESCE(d.target,''), COALESCE(s.last_sample_json,'{}'), COALESCE(d.parent_ap_ip,''), COALESCE(s.fail_streak,0) \
              FROM devices d LEFT JOIN snmp_state s ON s.ip = d.ip WHERE COALESCE(d.status,'') != 'empty'"
         ) {
             Ok(mut st) => {
@@ -5621,12 +5870,14 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
                         r.get::<_, i64>(4)?,
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
                     ))
                 }) {
                     for row in rows.flatten() {
                         let j: Value = serde_json::from_str(&row.6).unwrap_or(Value::Null);
                         let mac = j.get("mac").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        rows_out.push((row.0, row.1, row.2, row.3, row.4, row.5, mac, row.6));
+                        rows_out.push((row.0, row.1, row.2, row.3, row.4, row.5, mac, row.6, row.7, row.8));
                     }
                 }
             }
@@ -5662,7 +5913,7 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
     {
         let eng = state.diag_engine.lock().unwrap();
         storm_paused = eng.is_ssh_storm_paused(now_epoch);
-        for (ip, online_flag, _, ssh_open, _, target, _, raw_json) in &dev_rows {
+        for (ip, online_flag, _, ssh_open, _, target, _, raw_json, _, _) in &dev_rows {
             let alive = *online_flag > 0;
             if !alive {
                 continue;
@@ -5790,7 +6041,7 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
             diagnostics::collector::apply_probe_to_ap_state(ap, pr, now_epoch);
         }
 
-        for (ip, online_flag, model, ssh_open, has_snmpd, _target, db_mac, raw_json) in dev_rows {
+        for (ip, online_flag, model, ssh_open, has_snmpd, _target, db_mac, raw_json, parent_ap_ip_row, fail_streak_row) in dev_rows {
             let alive = online_flag > 0;
             let tier = if ssh_open > 0 { "A" } else if has_snmpd > 0 { "B" } else { "C" };
             let enr = state.mt_runtime.lock().unwrap().get_ap_enrichment(&ip);
@@ -5822,12 +6073,15 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
                     a.avg_client_count = b.avg_client_count;
                     a.client_count_samples = b.client_count_samples;
                     a.power_reboots_24h = b.power_reboots_24h.clone();
+                    a.pre_outage_issues = b.pre_outage_issues.clone();
                 }
                 a
             });
             let prev_b_cfg = ap.baseline_cfg_hash.clone();
             let prev_b_spd = ap.baseline_eth_speed;
             let prev_reb_len = ap.power_reboots_24h.len();
+            let prev_pre_len = ap.pre_outage_issues.len();
+            ap.parent_ap_ip = if parent_ap_ip_row.is_empty() { None } else { Some(parent_ap_ip_row) };
 
             ap.tier = tier.to_string();
             if !model.is_empty() { ap.model = model; }
@@ -5919,17 +6173,46 @@ async fn run_diagnostics_cycle_hook(state: &AppState, mt_any_ok: bool) {
                     }
                 }
 
+                // Record pre-outage fault clues in persistent SQLite BEFORE power cuts
+                let mut clues_now: Vec<&str> = Vec::new();
+                if ap.wifi_err_count > 0 {
+                    clues_now.push("أخطاء نواة/وايرلس (dmesg)");
+                }
+                if matches!((ap.baseline_eth_speed, ap.eth_speed), (Some(b), Some(10)) if b >= 100) {
+                    clues_now.push("هبوط سرعة الكيبل إلى 10Mbps");
+                }
+                if ap.eth_rx_errors > ap.prev_eth_rx_errors {
+                    clues_now.push("أخطاء كابل البيانات");
+                }
+                let cpu_hi = smp.get("cpu_pct").and_then(|v| v.as_i64()).unwrap_or(0) >= 92;
+                let ram_hi = smp.get("ram_used_pct").and_then(|v| v.as_i64()).unwrap_or(0) >= 94;
+                let load_hi = smp.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0) >= 5.0;
+                if cpu_hi || ram_hi || load_hi {
+                    clues_now.push("ضغط معالج/ذاكرة حرج");
+                }
+                ap.pre_outage_issues.retain(|(ts, _)| now_epoch - *ts <= 2700);
+                for rsn in clues_now {
+                    let recently = ap.pre_outage_issues.iter().any(|(ts, s)| s == rsn && now_epoch - *ts <= 300);
+                    if !recently {
+                        ap.pre_outage_issues.push((now_epoch, rsn.to_string()));
+                    }
+                }
+                if ap.pre_outage_issues.len() > 24 {
+                    let drop_n = ap.pre_outage_issues.len() - 24;
+                    ap.pre_outage_issues.drain(0..drop_n);
+                }
+
                 if let Some(clis) = udp_clients_map.get(&ip) {
                     ap.wifi_clients = clis.clone();
                 }
                 if let Some(bbs) = udp_bb_map.get(&ip) {
                     ap.blackbox_replay = bbs.clone();
                 }
-            } else if ap.offline_since_sec.is_none() {
+            } else if ap.offline_since_sec.is_none() && fail_streak_row >= 2 {
                 ap.offline_since_sec = Some(now_epoch);
             }
 
-            if ap.baseline_cfg_hash != prev_b_cfg || ap.baseline_eth_speed != prev_b_spd || ap.power_reboots_24h.len() != prev_reb_len {
+            if ap.baseline_cfg_hash != prev_b_cfg || ap.baseline_eth_speed != prev_b_spd || ap.power_reboots_24h.len() != prev_reb_len || ap.pre_outage_issues.len() != prev_pre_len {
                 baselines_to_persist.push(ap.clone());
             }
         }

@@ -1512,6 +1512,7 @@ pub async fn poll_mikrotik_cycle(
         .unwrap_or(0.05)
         .clamp(0.0, 5.0);
     let admin_cfg = parse_admin_devices(mt_cfg, db);
+    let repeater_ips: HashSet<String> = db.get_repeater_map().into_keys().collect();
 
     let mut est_targets: HashSet<String> = db
         .get_estiraha_vlans()
@@ -2115,6 +2116,11 @@ pub async fn poll_mikrotik_cycle(
                         b.mt_admin_cnt += 1;
                         b.mt_admin_labels.push(adm.0.clone());
                     }
+                    continue;
+                }
+
+                // 1.5) Registered Repeater/Station AP IP (exclude from unauth client counts on parent VLAN)
+                if repeater_ips.contains(&ip_to) {
                     continue;
                 }
 

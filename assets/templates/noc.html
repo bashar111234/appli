@@ -551,6 +551,7 @@
           <h2 style="margin:0;">المراقبة الحية للأجهزة (اضغط على أي جهاز لفتح تفاصيله الحية وسجله)</h2>
           <button class="btn btn-blue btn-sm" id="btnModeTable" onclick="setNocView('table')">📋 جدول NOC</button>
           <button class="btn btn-gray btn-sm" id="btnModeCards" onclick="setNocView('cards')">🗂 بطاقات حية</button>
+          <button class="btn btn-teal btn-sm" onclick="openRepeaterModal()">📡 + أكسس استقبال</button>
         </div>
         <div class="filters">
           <span class="chip active" onclick="setNocFilter('all', this)">الكل</span>
@@ -650,6 +651,38 @@
         <button class="btn btn-gray btn-sm" onclick="closeApDetailModal()">إغلاق</button>
       </div>
       <div id="apDetailBody">جاري التحميل...</div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1A: MANUAL REPEATER AP LINKING ==================== -->
+  <div class="modal-bg" id="repeaterModal" onclick="if(event.target===this) closeRepeaterModal()">
+    <div class="modal-box" style="max-width:540px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; color:#5eead4;">📡 إضافة أو ربط أكسس استقبال (Repeater)</h3>
+        <button class="btn btn-gray btn-sm" onclick="closeRepeaterModal()">إغلاق</button>
+      </div>
+      <p style="font-size:12px; color:#94a3b8; margin:0 0 12px;">أدخل عنوان IP الخاص بأكسس الاستقبال (مثل <span class="mono">10.50.70.2</span>) وحدد الأكسس المرسل الذي يتغذى منه؛ سيُحسب استهلاكه عبر الوكيل ويُخصم تلقائياً من المرسل لمنع التكرار.</p>
+      <div style="display:grid; gap:10px;">
+        <div>
+          <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">عنوان IP لأكسس الاستقبال:</label>
+          <input type="text" id="repApIp" dir="ltr" placeholder="10.50.70.2" style="width:100%;">
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">الأكسس المرسل المتصل به:</label>
+          <select id="repParentIp" style="width:100%;">
+            <option value="">-- بدون مرسل (جهاز مستقل) --</option>
+          </select>
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">اسم تعريفي (اختياري):</label>
+          <input type="text" id="repCustomName" placeholder="مثال: استقبال حارة 70" style="width:100%;">
+        </div>
+      </div>
+      <div id="repModalMsg" style="font-size:12px; margin-top:10px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+        <button class="btn btn-gray" onclick="closeRepeaterModal()">إلغاء</button>
+        <button class="btn btn-teal" onclick="saveRepeaterLink()">✓ حفظ وبدء الحساب والخصم</button>
+      </div>
     </div>
   </div>
 
@@ -1784,6 +1817,7 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (document.getElementById('apDetailModal').style.display === 'flex') { closeApDetailModal(); return; }
+  if (document.getElementById('repeaterModal') && document.getElementById('repeaterModal').style.display === 'flex') { closeRepeaterModal(); return; }
   if (document.getElementById('kpiDetailModal').style.display === 'flex') { closeKpiModal(); return; }
   if (document.getElementById('snmpSetupModal') && document.getElementById('snmpSetupModal').style.display === 'flex') { closeSnmpSetupModal(); return; }
   if (document.getElementById('reportPreviewModal').style.display === 'flex') { closePreviewModal(); return; }
@@ -1814,21 +1848,38 @@ async function openApDetail(ip) {
       <td class="mono">${s.w2_busy != null ? s.w2_busy + '%' : '—'} / ${s.w5_busy != null ? s.w5_busy + '%' : '—'}</td>
     </tr>`).join('') || '<tr><td colspan="8" style="text-align:center; color:#64748b;">لا توجد عينات سابقة بعد</td></tr>';
 
-    const evsHtml = (j.events || []).slice(0, 12).map(e => `<div class="ev-item">
+    const allEvs = j.events || [];
+    const latestEv = allEvs.length ? `<div class="ev-item" style="background:#08101f; border-radius:8px; border:1px solid #1e2f4d;">
+      <div><span class="badge ${allEvs[0].severity === 'crit' ? 'b-crit' : (allEvs[0].severity === 'warn' ? 'b-warn' : 'b-ok')}">${escapeHtml(allEvs[0].event_type)}</span> <span style="margin-right:6px;">${escapeHtml(allEvs[0].message)}</span></div>
+      <span class="mono" style="font-size:11px; color:#64748b;">${escapeHtml(allEvs[0].ts)}</span>
+    </div>` : '<div style="color:#64748b; padding:8px 10px;">لا توجد أعطال أو انقطاعات مسجلة لهذا الجهاز ✓</div>';
+
+    const evsHtml = allEvs.slice(0, 12).map(e => `<div class="ev-item">
       <div><span class="badge ${e.severity === 'crit' ? 'b-crit' : (e.severity === 'warn' ? 'b-warn' : 'b-ok')}">${escapeHtml(e.event_type)}</span> <span style="margin-right:6px;">${escapeHtml(e.message)}</span></div>
       <span class="mono" style="font-size:11px; color:#64748b;">${escapeHtml(e.ts)}</span>
     </div>`).join('') || '<div style="color:#64748b; padding:10px;">لا توجد أعطال أو انقطاعات مسجلة لهذا الجهاز ✓</div>';
+
+    const repBanner = j.parent_ap_ip
+      ? `<div style="background:rgba(20,184,166,0.12); border:1px solid #14b8a6; border-radius:8px; padding:7px 11px; margin-bottom:10px; font-size:12px; color:#5eead4;">📡 أكسس استقبال يتغذى من المرسل: <strong class="mono">${escapeHtml(j.parent_ap_ip)}</strong> (${escapeHtml(j.parent_ap_name || '')}) — يُخصم استهلاكه تلقائياً من المرسل.</div>`
+      : ((j.repeater_children && j.repeater_children.length)
+        ? `<div style="background:rgba(245,158,11,0.12); border:1px solid #f59e0b; border-radius:8px; padding:7px 11px; margin-bottom:10px; font-size:12px; color:#fde68a;">⇄ أكسس مرسل: يغذي <strong>${j.repeater_children.length}</strong> أكسس استقبال (<span class="mono">${escapeHtml(j.repeater_children.join(', '))}</span>) — الصافي المعروض بعد خصم <strong>↓${j.repeater_sub_dl_mbps ?? 0} Mbps</strong> من إجمالي <span class="mono">↓${smp.gross_rx_mbps ?? smp.rx_mbps ?? 0}</span>.</div>`
+        : '');
+
+    const histCount = Math.max((j.samples || []).length, allEvs.length);
+    const hasHist = histCount > 1;
 
     box.innerHTML = `
       <div style="margin-bottom:10px; color:#5eead4; font-size:12.5px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
         <strong style="color:#f8fafc; font-size:13.5px;">${escapeHtml(j.custom_name || j.hostname || ip)}</strong>
         ${j.custom_name && j.hostname && j.custom_name !== j.hostname ? `<span class="mono" style="font-size:11px; color:#94a3b8;">(${escapeHtml(j.hostname)})</span>` : ''}
         <button class="btn btn-sm" style="padding:2px 8px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" data-ip="${escapeHtml(ip)}" data-custom="${escapeHtml(j.custom_name || '')}" data-host="${escapeHtml(j.hostname || '')}" onclick="renameNocDevice(this.dataset.ip, this.dataset.custom, this.dataset.host)">✏️ تسمية</button>
+        <button class="btn btn-sm" style="padding:2px 8px; font-size:11px; background:#1e293b; color:#5eead4; border:1px solid #14b8a6;" data-ip="${escapeHtml(ip)}" data-par="${escapeHtml(j.parent_ap_ip || '')}" data-custom="${escapeHtml(j.custom_name || '')}" onclick="closeApDetailModal(); openRepeaterModal(this.dataset.ip, this.dataset.par, this.dataset.custom)">📡 ${j.parent_ap_ip ? 'تعديل المرسل' : 'ربط كاستقبال'}</button>
         <span style="color:#64748b;">— ${escapeHtml(j.model_group || '')} / ${escapeHtml(j.fw_subgroup || '')}</span>
-        <a class="btn btn-teal btn-sm" href="/noc/report/pdf?period=daily&ip=${encodeURIComponent(ip)}">⬇ تقرير PDF (24س)</a>
+        <button class="btn btn-teal btn-sm" type="button" onclick="const tgt='${escapeHtml(ip)}'; closeApDetailModal(); openPreviewModal('/noc/report/preview?period=daily&ip=' + encodeURIComponent(tgt), '/noc/report/pdf?period=daily&ip=' + encodeURIComponent(tgt), 'تقرير استخدام الجهاز ' + tgt + ' (24س)')">📊 تقرير الاستخدام (24س)</button>
         ${PROXY_ALLOWED ? `<button class="btn btn-primary btn-sm" type="button" onclick="openApWebProxy('${escapeHtml(ip)}')">🌐 فتح واجهة الأكسس</button>` : ''}
         <button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="toggleNocFixPanel('${escapeHtml(ip)}')">🔧 فحص وإصلاح</button>
       </div>
+      ${repBanner}
       <div id="nocFixPanel" style="display:none; background:#0b1426; border:1px solid #f59e0b; border-radius:10px; padding:12px; margin-bottom:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
           <strong style="color:#fbbf24;">🔧 الإصلاح الذكي السريع لهذا الجهاز (${escapeHtml(ip)})</strong>
@@ -1874,21 +1925,73 @@ async function openApDetail(ip) {
           </div>
         </div>`;
       })()}
-      <h4 style="margin:6px 0; color:#38bdf8;">{% if is_root %}آخر 20 قراءة حية (SNMP History):{% else %}آخر 20 قراءة حية:{% endif %}</h4>
-      <div class="noc-table-wrap" style="max-height:240px; margin-bottom:12px;">
-        <table>
-          <thead><tr><th>الوقت</th><th>الحالة</th><th>Ping</th><th>CPU%</th><th>RAM%</th><th>النت (Mbps)</th><th>العملاء</th><th>Busy 2.4/5</th></tr></thead>
-          <tbody>${smpsHtml}</tbody>
-        </table>
+      <h4 style="margin:6px 0; color:#fbbf24;">آخر حدث / حالة مسجّلة:</h4>
+      <div style="margin-bottom:10px;">${latestEv}</div>
+      ${hasHist ? `<div style="margin-bottom:10px;">
+        <button type="button" class="btn btn-gray btn-sm" onclick="const w=document.getElementById('apPrevHistWrap'); const op=w.style.display==='none'; w.style.display=op?'block':'none'; this.innerText=op?'🔼 إخفاء السجل السابق':'📂 عرض السجل السابق (${histCount})';">📂 عرض السجل السابق (${histCount})</button>
       </div>
-      <h4 style="margin:6px 0; color:#fbbf24;">أحداث وأعطال هذا الجهاز:</h4>
-      <div class="events-list" style="max-height:160px;">${evsHtml}</div>
+      <div id="apPrevHistWrap" style="display:none; border-top:1px dashed #1e2f4d; padding-top:10px;">
+        <h4 style="margin:6px 0; color:#38bdf8;">{% if is_root %}السجل السابق للقراءات (SNMP History):{% else %}السجل السابق للقراءات:{% endif %}</h4>
+        <div class="noc-table-wrap" style="max-height:220px; margin-bottom:12px;">
+          <table>
+            <thead><tr><th>الوقت</th><th>الحالة</th><th>Ping</th><th>CPU%</th><th>RAM%</th><th>النت (Mbps)</th><th>العملاء</th><th>Busy 2.4/5</th></tr></thead>
+            <tbody>${smpsHtml}</tbody>
+          </table>
+        </div>
+        <h4 style="margin:6px 0; color:#fbbf24;">سجل الأحداث السابق لهذا الجهاز:</h4>
+        <div class="events-list" style="max-height:160px;">${evsHtml}</div>
+      </div>` : ''}
     `;
   } catch (e) {
     box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</div>`;
   }
 }
 function closeApDetailModal() { document.getElementById('apDetailModal').style.display = 'none'; }
+
+function openRepeaterModal(ipOpt, parentOpt, nameOpt) {
+  const modal = document.getElementById('repeaterModal');
+  if (!modal) return;
+  const ipIn = document.getElementById('repApIp');
+  const parSel = document.getElementById('repParentIp');
+  const nmIn = document.getElementById('repCustomName');
+  const msg = document.getElementById('repModalMsg');
+  ipIn.value = ipOpt || '';
+  nmIn.value = nameOpt || '';
+  msg.innerHTML = '';
+  const devs = (nocData.devices || []).filter(d => !d.parent_ap_ip && d.ip !== ipOpt);
+  parSel.innerHTML = '<option value="">-- بدون مرسل (جهاز مستقل) --</option>' + devs.map(d => {
+    const lbl = d.custom_name || d.hostname || d.model_group || '';
+    const vtxt = d.mt_vlan_name ? ` [${d.mt_vlan_name}]` : '';
+    return `<option value="${escapeHtml(d.ip)}">${escapeHtml(d.ip)} — ${escapeHtml(lbl)}${escapeHtml(vtxt)}</option>`;
+  }).join('');
+  parSel.value = parentOpt || '';
+  modal.style.display = 'flex';
+}
+function closeRepeaterModal() { document.getElementById('repeaterModal').style.display = 'none'; }
+async function saveRepeaterLink() {
+  const ip = (document.getElementById('repApIp').value || '').trim();
+  const parent_ap_ip = (document.getElementById('repParentIp').value || '').trim();
+  const custom_name = (document.getElementById('repCustomName').value || '').trim();
+  const msg = document.getElementById('repModalMsg');
+  if (!ip) { msg.innerHTML = '<span style="color:#fca5a5;">أدخل عنوان IP الخاص بأكسس الاستقبال.</span>'; return; }
+  msg.innerHTML = '<span style="color:#94a3b8;">جاري الحفظ وتحديث المراقبة...</span>';
+  try {
+    const r = await fetch('/api/noc/repeater/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, parent_ap_ip, custom_name })
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) {
+      msg.innerHTML = `<span style="color:#fca5a5;">✕ ${escapeHtml(j.error || 'تعذر الحفظ')}</span>`;
+      return;
+    }
+    closeRepeaterModal();
+    loadLive();
+  } catch (e) {
+    msg.innerHTML = `<span style="color:#fca5a5;">خطأ: ${escapeHtml(e)}</span>`;
+  }
+}
 
 function openApWebProxy(ip) {
   if (!PROXY_ALLOWED) {
@@ -2346,12 +2449,16 @@ function renderNetCell(d) {
   const ifc = d.eth_iface || '';
   const errTag = (d.eth_errors != null && d.eth_errors > 0) ? ` <span style="color:#f87171;">E:${d.eth_errors}</span>` : '';
   const vlanTag = (d.bw_source === 'mikrotik_vlan' && d.mt_vlan_name)
-    ? `<span class="tag-vlan">${escapeHtml(d.mt_vlan_name)}</span>` : '';
+    ? `<span class="tag-vlan">${escapeHtml(d.mt_vlan_name)}</span>`
+    : (d.parent_ap_ip ? `<span class="tag-vlan" style="background:rgba(20,184,166,.18); color:#5eead4;" title="يتبع المرسل ${escapeHtml(d.parent_ap_ip)}">📡 ← ${escapeHtml(d.parent_ap_ip)}${d.parent_vlan_name ? ' (' + escapeHtml(d.parent_vlan_name) + ')' : ''}</span>` : '');
+  const subTag = (d.repeater_children && d.repeater_children.length)
+    ? `<div style="font-size:10px; color:#fbbf24; margin-top:2px;">⇄ خُصم ↓${d.repeater_sub_dl_mbps ?? 0}M (${d.repeater_children.length} مستقبل)</div>` : '';
   const info100Tag = (d.eth_speed_mbps === 100 && !errTag)
     ? ` <span style="color:#38bdf8; font-size:10px;" title="${escapeHtml(d.eth_info || 'موصل على سرعة 100Mbps (قياسي)')}">ⓘ100M</span>` : '';
   return `<div class="net-box mono">
     <div class="net-rx">${rx} ${vlanTag}</div>
     <div class="net-tx">${tx}</div>
+    ${subTag}
     <div class="net-eth">${escapeHtml(ifc)} ${escapeHtml(spd)}${errTag}${info100Tag}</div>
   </div>`;
 }
@@ -2515,6 +2622,7 @@ function renderNocDevices() {
       stHtml = `<span class="badge b-down">طافي / منقطع</span>${d.down_since ? `<div class="mono" style="font-size:10.5px; color:#fca5a5; margin-top:3px;">منذ ${escapeHtml(d.down_since.slice(5,16))}</div>` : ''}`;
     }
 
+    const repBdg = d.parent_ap_ip ? ` <span class="badge b-info" style="font-size:10px;">📡 استقبال ← ${escapeHtml(d.parent_ap_ip)}</span>` : '';
     let noteBadge = '';
     if (d.severity === 'crit') noteBadge = '<span class="badge b-crit">خلل</span> ';
     else if (d.severity === 'warn') noteBadge = '<span class="badge b-warn">تنبيه</span> ';
@@ -2522,7 +2630,7 @@ function renderNocDevices() {
 
     return `<tr class="${rowCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
       <td>
-        <div><strong class="mono" style="color:#38bdf8; font-size:12.5px;">${escapeHtml(d.ip)}</strong>${sw}${tp}</div>
+        <div><strong class="mono" style="color:#38bdf8; font-size:12.5px;">${escapeHtml(d.ip)}</strong>${sw}${repBdg}${tp}</div>
         <div style="font-weight:bold; color:#f1f5f9; font-size:12px;">${escapeHtml(d.custom_name || d.hostname || '—')}</div>
         <div style="font-size:10.8px; color:#5eead4;">${escapeHtml(d.model_group || '')} · ${escapeHtml(d.fw_subgroup || '')}</div>
       </td>
@@ -2552,15 +2660,16 @@ function renderNocDevices() {
     if (d.online === false) cCls = 'c-down';
     else if (d.severity === 'crit') cCls = 'c-crit';
     else if (d.severity === 'warn') cCls = 'c-warn';
-    const sw = d.is_switch ? ' <span class="badge b-sw">سويتش</span>' : '';
-    const tp = tplinkCompBadge(d);
+    const sw2 = d.is_switch ? ' <span class="badge b-sw">سويتش</span>' : '';
+    const repBdg2 = d.parent_ap_ip ? ` <span class="badge b-info" style="font-size:10px;">📡 استقبال ← ${escapeHtml(d.parent_ap_ip)}</span>` : '';
+    const tp2 = tplinkCompBadge(d);
     const stPill = d.online === true
       ? `<span class="badge b-ok">متصل ${d.ping_ms != null ? d.ping_ms + 'ms' : ''}</span>`
       : (d.online === false ? '<span class="badge b-down">منقطع</span>' : '<span class="badge b-muted">بانتظار</span>');
     return `<div class="ap-card ${cCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px; margin-bottom:8px;">
         <div>
-          <strong class="mono" style="color:#38bdf8; font-size:13.5px;">${escapeHtml(d.ip)}</strong>${sw}${tp}
+          <strong class="mono" style="color:#38bdf8; font-size:13.5px;">${escapeHtml(d.ip)}</strong>${sw2}${repBdg2}${tp2}
           <div style="font-weight:bold; font-size:12.5px; color:#f8fafc;">${escapeHtml(d.custom_name || d.hostname || '—')}</div>
           <div style="font-size:10.8px; color:#5eead4;">${escapeHtml(d.model_group || '')} · ${escapeHtml(d.fw_subgroup || '')}</div>
         </div>
@@ -2594,11 +2703,20 @@ function renderNocEvents() {
     box.innerHTML = '<div style="text-align:center; color:#64748b; padding:16px;">لا توجد أحداث انقطاع أو أعطال مسجلة حتى الآن ✓</div>';
     return;
   }
-  box.innerHTML = evs.map(ev => {
+  const seenIp = new Set();
+  const latestPerDev = [];
+  for (const ev of evs) {
+    if (!seenIp.has(ev.ip)) {
+      seenIp.add(ev.ip);
+      latestPerDev.push(ev);
+    }
+  }
+  const fmtEv = (ev) => {
     const cls = ev.severity === 'crit' ? 'b-crit' : (ev.severity === 'warn' ? 'b-warn' : 'b-ok');
     const lbl = {
+      down: 'انقطاع / طفى', up: 'عاد للعمل',
       device_down: 'انقطاع / طفى', device_up: 'عاد للعمل',
-      device_rebooted: 'إعادة تشغيل', health_alert: 'تنبيه خلل',
+      device_rebooted: 'إعادة تشغيل', health_alert: 'تنبيه خلل', auto_discover: 'اكتشاف تلقائي',
     }[ev.event_type] || ev.event_type;
     return `<div class="ev-item">
       <div>
@@ -2609,7 +2727,13 @@ function renderNocEvents() {
       </div>
       <span class="mono" style="color:#64748b; font-size:11px; white-space:nowrap;">${escapeHtml(ev.ts)}</span>
     </div>`;
-  }).join('');
+  };
+  const topHtml = latestPerDev.slice(0, 12).map(fmtEv).join('');
+  const restHtml = evs.length > 1 ? `<div style="margin-top:8px;">
+    <button type="button" class="btn btn-gray btn-sm" onclick="const w=document.getElementById('nocEvHistWrap'); const op=w.style.display==='none'; w.style.display=op?'block':'none'; this.innerText=op?'🔼 إخفاء السجل السابق':'📂 عرض السجل السابق (${evs.length})';">📂 عرض السجل السابق (${evs.length})</button>
+    <div id="nocEvHistWrap" style="display:none; margin-top:8px; border-top:1px dashed #1e2f4d; padding-top:6px;">${evs.map(fmtEv).join('')}</div>
+  </div>` : '';
+  box.innerHTML = topHtml + restHtml;
 }
 
 let _liveLoading = false;

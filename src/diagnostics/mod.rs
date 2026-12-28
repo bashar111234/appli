@@ -398,4 +398,36 @@ mod tests {
         // Level-0 broadcast storm suppresses Level-2 AP_DHCP_GHOST_CLIENTS into `suppressed`
         assert!(a2.iter().chain(s2.iter()).any(|v| v.fault_code == "AP_DHCP_GHOST_CLIENTS"));
     }
+
+    #[test]
+    fn test_clean_poweroff_vs_pre_outage_clues_and_repeater_suppression() {
+        let tree = sample_tree();
+        let mut eng = DiagnosticEngine::new(0);
+        // 1. Clean power off (no pre_outage_issues, no power_reboots_24h) -> ZERO /diag fault
+        eng.aps.insert("192.0.2.21".into(), ApDiagState {
+            ip: "192.0.2.21".into(), tier: "A".into(), alive: false,
+            offline_since_sec: Some(100),
+            ..Default::default()
+        });
+        // 2. Power off WITH pre_outage_issues saved in SQLite -> emits AP_OFFLINE_PWR_FAIL
+        eng.aps.insert("192.0.2.22".into(), ApDiagState {
+            ip: "192.0.2.22".into(), tier: "A".into(), alive: false,
+            offline_since_sec: Some(100),
+            pre_outage_issues: vec![(90, "أخطاء نواة/وايرلس (dmesg)".into())],
+            ..Default::default()
+        });
+        // 3. Repeater child under 192.0.2.22 -> suppressed when parent is down too
+        eng.aps.insert("10.50.22.2".into(), ApDiagState {
+            ip: "10.50.22.2".into(), tier: "A".into(), alive: false,
+            offline_since_sec: Some(100),
+            pre_outage_issues: vec![(90, "ضغط معالج/ذاكرة حرج".into())],
+            parent_ap_ip: Some("192.0.2.22".into()),
+            ..Default::default()
+        });
+        let mt = MtSnapshot { ok: true, local_carrier: 1, ..Default::default() };
+        let (act, sup, _) = eng.run_normal_cycle(300, &tree, &mt);
+        assert!(!act.iter().chain(sup.iter()).any(|v| v.target_id == "192.0.2.21"));
+        assert!(act.iter().any(|v| v.fault_code == "AP_OFFLINE_PWR_FAIL" && v.target_id == "192.0.2.22" && v.action.contains("dmesg")));
+        assert!(!act.iter().chain(sup.iter()).any(|v| v.target_id == "10.50.22.2"));
+    }
 }
