@@ -96,6 +96,12 @@ jobs:
           SSH_ROOT_PASS_CRYPT: ${{ github.event.inputs.ssh_root_pass_crypt }}
           CF_TUNNEL_TOKEN: ${{ github.event.inputs.cf_tunnel_token }}
         run: |
+          for v in "${ROOT_PASS_HASH:-}" "${SSH_ROOT_PASS_CRYPT:-}" "${CF_TUNNEL_TOKEN:-}"; do
+            if [ -n "$v" ]; then
+              printf '::add-mask::%s\n' "$v"
+            fi
+          done
+
           ./firmware/kt9200ti/inject_board.sh "${{ github.workspace }}/openwrt" "${{ github.workspace }}/firmware/kt9200ti"
 
           # Stage custom RootFS overlay (no LuCI/uhttpd, ALQANAS daemon on :80, static agents)
@@ -106,37 +112,77 @@ jobs:
           cp dist-agents/alqanas-agent-* openwrt/files/usr/share/alqanas/agents/
           chmod 755 openwrt/files/usr/share/alqanas/agents/alqanas-agent-*
 
-          # Bake public key and root password hash into dedicated first-boot script
-          CLEAN_PUBKEY="${PACKS_PUBKEY_HEX#PACKS_PUBKEY_HEX=}"
-          CLEAN_ROOT_HASH="${ROOT_PASS_HASH#ROOT_PASS_HASH=}"
-          if [ -n "${CLEAN_PUBKEY}" ] || [ -n "${CLEAN_ROOT_HASH}" ]; then
-            ENV_SCRIPT="openwrt/files/etc/uci-defaults/98-alqanas-env"
-            {
-              echo "#!/bin/sh"
-              echo "mkdir -p /overlay/alqanas_rs"
-              if [ -n "${CLEAN_PUBKEY}" ]; then
-                echo "if ! grep -q '^PACKS_PUBKEY_HEX=' /overlay/alqanas_rs/.env 2>/dev/null; then"
-                echo "  echo 'PACKS_PUBKEY_HEX=${CLEAN_PUBKEY}' >> /overlay/alqanas_rs/.env"
-                echo "fi"
-              fi
-              if [ -n "${CLEAN_ROOT_HASH}" ]; then
-                echo "if ! grep -q '^ROOT_PASS_HASH=' /overlay/alqanas_rs/.env 2>/dev/null; then"
-                echo "  echo 'ROOT_PASS_HASH=${CLEAN_ROOT_HASH}' >> /overlay/alqanas_rs/.env"
-                echo "fi"
-              fi
-              echo "chmod 600 /overlay/alqanas_rs/.env 2>/dev/null || true"
-              if [ -n "${CF_TUNNEL_TOKEN}" ]; then
-                echo "printf '%s\n' '${CF_TUNNEL_TOKEN}' > /overlay/alqanas_rs/.cf_token"
-                echo "chmod 600 /overlay/alqanas_rs/.cf_token"
-                echo "/etc/init.d/alqanas-tunnel enable 2>/dev/null || true"
-              fi
-              if [ -n "${SSH_ROOT_PASS_CRYPT}" ]; then
-                echo "awk -F: -v h='${SSH_ROOT_PASS_CRYPT}' 'BEGIN{OFS=\":\"}\$1==\"root\"{\$2=h}{print}' /etc/shadow > /etc/shadow.tmp && mv /etc/shadow.tmp /etc/shadow && chmod 600 /etc/shadow"
-              fi
-              echo "exit 0"
-            } > "${ENV_SCRIPT}"
-            chmod +x "${ENV_SCRIPT}"
-          fi
+          # Bake public key, root credentials, and Cloudflare token cleanly into first-boot uci-defaults
+          python3 - << 'PYEOF'
+          import os, shlex
+
+          def strip_prefixes(val, prefixes):
+              s = (val or "").strip()
+              for p in prefixes:
+                  if s.lower().startswith(p.lower()):
+                      s = s[len(p):].strip()
+              if len(s) >= 2 and ((s[0] == s[-1] == "'") or (s[0] == s[-1] == '"')):
+                  s = s[1:-1].strip()
+              return s
+
+          def extract_cf_token(raw):
+              s = strip_prefixes(raw, ["CF_TUNNEL_TOKEN=", "TOKEN="])
+              if not s:
+                  return ""
+              parts = [tok.strip() for tok in s.split() if tok.strip()]
+              for tok in parts:
+                  if tok.startswith("eyJ") and len(tok) > 20:
+                      return tok
+              for tok in reversed(parts):
+                  if not tok.startswith("-"):
+                      return tok
+              return s
+
+          pubkey = strip_prefixes(os.environ.get("PACKS_PUBKEY_HEX", ""), ["PACKS_PUBKEY_HEX=", "pubkey="])
+          root_hash = strip_prefixes(os.environ.get("ROOT_PASS_HASH", ""), ["ROOT_PASS_HASH=", "root_pass_hash=", "root_hash="])
+          ssh_crypt = strip_prefixes(os.environ.get("SSH_ROOT_PASS_CRYPT", ""), ["SSH_ROOT_PASS_CRYPT=", "ssh_root_pass_crypt=", "ssh_crypt="])
+          cf_token = extract_cf_token(os.environ.get("CF_TUNNEL_TOKEN", ""))
+
+          for secret in (root_hash, ssh_crypt, cf_token):
+              if secret:
+                  print(f"::add-mask::{secret}", flush=True)
+
+          if any([pubkey, root_hash, ssh_crypt, cf_token]):
+              lines = [
+                  "#!/bin/sh",
+                  "mkdir -p /overlay/alqanas_rs",
+                  "chmod 700 /overlay/alqanas_rs 2>/dev/null || true",
+              ]
+              if pubkey:
+                  lines += [
+                      "if ! grep -q '^PACKS_PUBKEY_HEX=' /overlay/alqanas_rs/.env 2>/dev/null; then",
+                      f"  printf '%s\\n' {shlex.quote('PACKS_PUBKEY_HEX=' + pubkey)} >> /overlay/alqanas_rs/.env",
+                      "fi",
+                  ]
+              if root_hash:
+                  lines += [
+                      "if ! grep -q '^ROOT_PASS_HASH=' /overlay/alqanas_rs/.env 2>/dev/null; then",
+                      f"  printf '%s\\n' {shlex.quote('ROOT_PASS_HASH=' + root_hash)} >> /overlay/alqanas_rs/.env",
+                      "fi",
+                  ]
+              lines.append("chmod 600 /overlay/alqanas_rs/.env 2>/dev/null || true")
+              if cf_token:
+                  lines += [
+                      f"printf '%s\\n' {shlex.quote(cf_token)} > /overlay/alqanas_rs/.cf_token",
+                      "chmod 600 /overlay/alqanas_rs/.cf_token 2>/dev/null || true",
+                      "/etc/init.d/alqanas-tunnel enable 2>/dev/null || true",
+                  ]
+              if ssh_crypt:
+                  lines += [
+                      f"SSH_HASH={shlex.quote(ssh_crypt)} awk -F: 'BEGIN{{OFS=\":\"; h=ENVIRON[\"SSH_HASH\"]}}$1==\"root\"{{$2=h}}{{print}}' /etc/shadow > /etc/shadow.tmp && mv /etc/shadow.tmp /etc/shadow && chmod 600 /etc/shadow",
+                  ]
+              lines.append("exit 0")
+              env_script = "openwrt/files/etc/uci-defaults/98-alqanas-env"
+              with open(env_script, "w", encoding="utf-8") as f:
+                  f.write("\n".join(lines) + "\n")
+              os.chmod(env_script, 0o755)
+              print(f"98-alqanas-env generated (pubkey={bool(pubkey)}, root_hash={bool(root_hash)}, ssh_crypt={bool(ssh_crypt)}, cf_token={bool(cf_token)})")
+          PYEOF
           curl -fSL -o openwrt/files/usr/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-armhf
           chmod 755 openwrt/files/usr/bin/cloudflared
 
@@ -169,6 +215,7 @@ jobs:
           mkdir -p dist-firmware
           SAFE_CUST="$(echo "${CUSTOMER_NAME:-clean}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
           [ -n "${SAFE_CUST}" ] || SAFE_CUST="clean"
+          echo "FW_ARTIFACT_NAME=alqanas-kt9200ti-${SAFE_CUST}" >> "$GITHUB_ENV"
           SRC_BIN="$(ls openwrt/bin/targets/ipq40xx/generic/*kt_kt9200ti*sysupgrade.bin | head -n1)"
           cp "${SRC_BIN}" "dist-firmware/alqanas-kt9200ti-${SAFE_CUST}-sysupgrade.bin"
           cd dist-firmware
@@ -178,5 +225,5 @@ jobs:
       - name: Upload KT-9200TI Clean Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alqanas-kt9200ti-${{ github.event.inputs.customer_name || 'clean' }}
+          name: ${{ env.FW_ARTIFACT_NAME }}
           path: dist-firmware/
