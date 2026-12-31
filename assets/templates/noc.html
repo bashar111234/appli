@@ -343,18 +343,39 @@
     transition-property: border-color, transform, box-shadow; transition-duration: 150ms;
   }
   .ap-card:hover { border-color: var(--accent-border); transform: translateY(-2px); box-shadow: var(--shadow-float); }
-  .ap-card.c-down { border-color: var(--crit-border); background: var(--crit-bg); }
-  .ap-card.c-warn { border-color: var(--warn-border); }
-  .ap-card.c-crit { border-color: #dc2626; }
+  .ap-card.c-down { border-color: #ef4444; background: rgba(127, 29, 29, 0.28); }
+  .ap-card.c-warn { border-color: #d97706; }
+  .ap-card.c-crit { border-color: #d97706; }
   .ap-tile-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .ap-tile-ip { font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; color: #38bdf8; direction: ltr; unicode-bidi: embed; }
-  .ap-tile-state { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .ap-tile-state { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
   .ap-dot { width: 9px; height: 9px; border-radius: 99px; display: inline-block; background: #64748b; }
   .ap-dot.on { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.55); }
   .ap-dot.off { background: #ef4444; box-shadow: 0 0 6px rgba(239,68,68,0.55); }
-  .ap-alert-ico { font-size: 12px; line-height: 1; }
+  .ap-tile-tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 99px; line-height: 1.35; white-space: nowrap; }
+  .ap-tile-tag.t-down { background: rgba(239,68,68,0.22); color: #fca5a5; border: 1px solid rgba(239,68,68,0.45); }
+  .ap-tile-tag.t-warn { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.45); }
   .ap-tile-name { font-size: 12.8px; font-weight: 700; color: var(--ink-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ap-tile-cli { font-size: 11.5px; color: #c4b5fd; font-family: var(--font-mono); display: flex; align-items: center; gap: 4px; }
+  /* Network Map View (Port -> Boxes -> AP Tiles) */
+  .noc-map-wrap { display: flex; flex-direction: column; gap: 12px; }
+  .map-port-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+  .map-port-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: rgba(15, 23, 42, 0.72); border-bottom: 1px solid var(--border); cursor: pointer; }
+  .map-port-head:hover { background: rgba(30, 41, 59, 0.78); }
+  .map-port-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .map-box-row { display: grid; grid-template-columns: 200px 1fr; gap: 10px; align-items: start; background: rgba(11, 20, 38, 0.65); border: 1px solid #1e293b; border-radius: var(--radius-md); padding: 10px; }
+  .map-box-row.b-down { border-color: rgba(239,68,68,0.6); background: rgba(127,29,29,0.16); }
+  .map-box-row.b-warn { border-color: rgba(245,158,11,0.5); }
+  .map-box-meta { display: flex; flex-direction: column; gap: 5px; border-left: 1px solid #1e293b; padding-left: 10px; }
+  .map-tiles-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+  @media (max-width: 768px) {
+    .map-box-row { grid-template-columns: 1fr; }
+    .map-box-meta { border-left: none; border-bottom: 1px solid #1e293b; padding-left: 0; padding-bottom: 8px; }
+    .map-tiles-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .ap-diag-banner { border-radius: 10px; padding: 11px 13px; margin-bottom: 12px; font-size: 12.5px; line-height: 1.65; }
+  .ap-diag-banner.d-down { background: rgba(127, 29, 29, 0.28); border: 1px solid #ef4444; color: #fecaca; }
+  .ap-diag-banner.d-warn { background: rgba(120, 53, 15, 0.25); border: 1px solid #f59e0b; color: #fde68a; }
   .ap-detail-radio-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; margin-bottom: 12px; }
   .spark-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 9px; margin-bottom: 12px; }
   .spark-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; }
@@ -660,6 +681,7 @@
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <h2 style="margin:0;">المراقبة الحية للأجهزة (اضغط على أي جهاز لفتح تفاصيله الحية وسجله)</h2>
           <button class="btn btn-blue btn-sm" id="btnModeCards" onclick="setNocView('cards')">🗂 بطاقات حية</button>
+          <button class="btn btn-gray btn-sm" id="btnModeMap" onclick="setNocView('map')">🗺️ خريطة الشبكة</button>
           <button class="btn btn-gray btn-sm" id="btnModeTable" onclick="setNocView('table')">📋 جدول NOC</button>
           <button class="btn btn-teal btn-sm" onclick="openRepeaterModal()">📡 + أكسس استقبال</button>
         </div>
@@ -701,6 +723,9 @@
 
       <!-- Responsive Cards View -->
       <div id="nocCardsWrap" class="cards-grid"></div>
+
+      <!-- Hierarchical Network Map View (Port -> Boxes -> AP Tiles) -->
+      <div id="nocMapWrap" class="noc-map-wrap hide"></div>
     </div>
 
     <!-- ==================== LIVE REPORTS PANEL ==================== -->
@@ -1558,7 +1583,7 @@ function renderMikroTikHardwareCards() {
   }
   box.classList.remove('hide');
   const lbList = (Array.isArray(mt.lbs) && mt.lbs.length) ? mt.lbs : (mt.lb ? [mt.lb] : []);
-  const dist = mt.dist || {};
+  const dist = mt.dist || {}; if (dist.ip) prefetchMtProxyInfo(dist.ip); if (Array.isArray(mt.lbs)) mt.lbs.forEach(x => x && x.ip && prefetchMtProxyInfo(x.ip));
   const tsum = mt.today_summary || {};
   const p172 = dist.pool172 || {};
 
@@ -1939,7 +1964,10 @@ async function openApDetail(ip) {
   const box = document.getElementById('apDetailBody');
   box.innerHTML = '<div style="text-align:center; padding:24px; color:#94a3b8;">جاري تحميل بيانات الجهاز...</div>';
   try {
-    const r = await fetch('/api/noc/device/' + encodeURIComponent(ip));
+    const [r, topoData] = await Promise.all([
+      fetch('/api/noc/device/' + encodeURIComponent(ip)),
+      ensureDiagTopology(false).catch(() => null),
+    ]);
     const j = await r.json();
     if (!j.ok) { box.innerHTML = 'تعذر جلب البيانات'; return; }
     const st = j.state || {};
@@ -2036,10 +2064,70 @@ async function openApDetail(ip) {
     const sparkSectionHtml = sparkCards.length ? `<div class="spark-grid">${sparkCards.join('')}</div>` : '';
 
     const allEvs = j.events || [];
+    const onlineNow = smp.online === 1 || smp.online === true;
+    const allSmps = j.samples || [];
+    let diagBannerHtml = '';
+    if (!onlineNow) {
+      const lastOnIdx = allSmps.findIndex(s => s.online === 1 || s.online === true);
+      const lastOn = lastOnIdx >= 0 ? allSmps[lastOnIdx] : null;
+      const downEv = allEvs.find(e => e.event_type === 'down');
+      const downSinceTxt = st.down_since || (lastOn ? lastOn.ts : (downEv ? downEv.ts : 'غير محدد'));
+      const preClues = [];
+      if (lastOnIdx >= 0) {
+        const preSlice = allSmps.slice(lastOnIdx, lastOnIdx + 5).filter(s => s.online === 1 || s.online === true);
+        const maxCpu = Math.max(0, ...preSlice.map(s => Number(s.cpu_pct || 0)));
+        const maxRam = Math.max(0, ...preSlice.map(s => Number(s.ram_used_pct || 0)));
+        const maxPing = Math.max(0, ...preSlice.map(s => Number(s.ping_ms || 0)));
+        const hasErr = preSlice.some(s => Number(s.eth_errors || 0) > 0);
+        const lowUp = preSlice.some(s => s.uptime_sec != null && Number(s.uptime_sec) > 0 && Number(s.uptime_sec) < 600);
+        if (hasErr) preClues.push('أخطاء كيبل/منفذ قبل الانقطاع');
+        if (lowUp) preClues.push('إعادة تشغيل متكررة قبل الانقطاع');
+        if (maxCpu >= 85) preClues.push(`ضغط معالج مرتفع (${Math.round(maxCpu)}%)`);
+        if (maxRam >= 85) preClues.push(`ضغط ذاكرة مرتفع (${Math.round(maxRam)}%)`);
+        if (maxPing >= 80) preClues.push(`تذبذب/بطء استجابة (${Math.round(maxPing)}ms)`);
+      }
+      const recentWarnEv = allEvs.slice(0, 5).find(e => e.event_type === 'health_alert' || e.event_type === 'device_rebooted');
+      if (recentWarnEv && preClues.length < 3) preClues.push(String(recentWarnEv.message || ''));
+      const clueLine = preClues.length
+        ? `<strong>أعطال سُجّلت قبل الانقطاع:</strong> ${escapeHtml(preClues.join(' • '))}`
+        : '<strong>قبل الانقطاع:</strong> لم يسجّل الجهاز أي أعطال أو تدهور قبل أن يطفى — انقطاع مفاجئ (غالباً كهرباء أو فصل كيبل).';
+
+      let groupLine = '';
+      if (topoData && topoData.ap_to_box && topoData.ap_to_box[ip]) {
+        const boxId = topoData.ap_to_box[ip];
+        const boxObj = (topoData.boxes || []).find(b => String(b.id) === String(boxId));
+        const boxName = boxObj ? (boxObj.name || ('صندوق #' + boxId)) : ('صندوق #' + boxId);
+        const sibIps = Object.keys(topoData.ap_to_box).filter(k => String(topoData.ap_to_box[k]) === String(boxId));
+        const devMap = {};
+        (nocData.devices || []).forEach(x => { devMap[x.ip] = x; });
+        const sibDown = sibIps.filter(k => devMap[k] && devMap[k].online === false).length;
+        if (sibDown > 1) {
+          groupLine = `<div style="margin-top:4px; color:#fca5a5;"><strong>⚡ انقطاع جماعي في الصندوق (${escapeHtml(boxName)}):</strong> ${sibDown} من أصل ${sibIps.length} أجهزة طافية معاً — احتمال كبير انقطاع كهرباء الصندوق أو السويتش.</div>`;
+        } else {
+          groupLine = `<div style="margin-top:4px; color:#cbd5e1;"><strong>📍 نطاق الانقطاع:</strong> انقطاع منفرد لهذا الأكسس فقط (باقي أجهزة صندوق <strong>${escapeHtml(boxName)}</strong> تعمل بشكل طبيعي).</div>`;
+        }
+      }
+      diagBannerHtml = `<div class="ap-diag-banner d-down">
+        <div style="font-weight:700; font-size:13px; margin-bottom:4px;">🔴 الجهاز منقطع حالياً — منذ: <span class="mono">${escapeHtml(downSinceTxt)}</span></div>
+        <div>${clueLine}</div>
+        ${groupLine}
+      </div>`;
+    } else if (smp.severity === 'crit' || smp.severity === 'warn') {
+      const reasons = describeApAlerts(smp);
+      diagBannerHtml = `<div class="ap-diag-banner d-warn">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div><strong>⚠️ الجهاز متصل ويعمل، لكن عليه ملاحظة:</strong> ${escapeHtml(reasons.join(' • ') || (smp.note || 'تنبيه أداء'))}</div>
+          ${!isStockFw ? `<button class="btn btn-amber btn-sm" type="button" onclick="openSuggestedFixNow('${escapeHtml(ip)}')">🔧 عرض الإصلاح المقترح</button>` : ''}
+        </div>
+      </div>`;
+    }
+
     const latestEv = allEvs.length ? `<div class="ev-item" style="background:#08101f; border-radius:8px; border:1px solid #1e2f4d;">
       <div><span class="badge ${allEvs[0].severity === 'crit' ? 'b-crit' : (allEvs[0].severity === 'warn' ? 'b-warn' : 'b-ok')}">${escapeHtml(allEvs[0].event_type)}</span> <span style="margin-right:6px;">${escapeHtml(allEvs[0].message)}</span></div>
       <span class="mono" style="font-size:11px; color:#64748b;">${escapeHtml(allEvs[0].ts)}</span>
-    </div>` : '<div style="color:#64748b; padding:8px 10px;">لا توجد أعطال أو انقطاعات مسجلة لهذا الجهاز ✓</div>';
+    </div>` : (!onlineNow
+      ? '<div style="color:#fca5a5; padding:8px 10px;">الجهاز منقطع حالياً — راجع ملخص سبب الانقطاع بالأعلى أو افتح السجل السابق.</div>'
+      : '<div style="color:#64748b; padding:8px 10px;">لا توجد أعطال أو انقطاعات مسجلة لهذا الجهاز ✓</div>');
 
     const evsHtml = allEvs.slice(0, 12).map(e => `<div class="ev-item">
       <div><span class="badge ${e.severity === 'crit' ? 'b-crit' : (e.severity === 'warn' ? 'b-warn' : 'b-ok')}">${escapeHtml(e.event_type)}</span> <span style="margin-right:6px;">${escapeHtml(e.message)}</span></div>
@@ -2065,8 +2153,9 @@ async function openApDetail(ip) {
         <span style="color:#64748b;">— ${escapeHtml(j.model_group || '')} / ${escapeHtml(j.fw_subgroup || '')}</span>
         <button class="btn btn-teal btn-sm" type="button" onclick="const tgt='${escapeHtml(ip)}'; closeApDetailModal(); openPreviewModal('/noc/report/preview?period=daily&ip=' + encodeURIComponent(tgt), '/noc/report/pdf?period=daily&ip=' + encodeURIComponent(tgt), 'تقرير استخدام الجهاز ' + tgt + ' (24س)')">📊 تقرير الاستخدام (24س)</button>
         ${PROXY_ALLOWED ? `<button class="btn btn-primary btn-sm" type="button" onclick="openApWebProxy('${escapeHtml(ip)}')">🌐 فتح واجهة الأكسس</button>` : ''}
-        ${!isStockFw ? `<button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="toggleNocFixPanel('${escapeHtml(ip)}')">🔧 فحص وإصلاح</button>` : ''}
+        ${!isStockFw ? `<button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="openSuggestedFixNow('${escapeHtml(ip)}')">🔧 الإصلاح المقترح</button>` : ''}
       </div>
+      ${diagBannerHtml}
       ${repBanner}
       <div id="nocFixPanel" style="display:none; background:#0b1426; border:1px solid #f59e0b; border-radius:10px; padding:12px; margin-bottom:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
@@ -2184,44 +2273,64 @@ function openApWebProxy(ip) {
   window.open('/p/' + encodeURIComponent(ip) + '/', '_blank', 'noopener');
 }
 
+const _mtProxyCache = {};
+function prefetchMtProxyInfo(ip) {
+  if (!PROXY_ALLOWED || !ip || _mtProxyCache[ip]) return;
+  fetch('/api/proxy/target_info/' + encodeURIComponent(ip))
+    .then(r => r.json())
+    .then(j => { if (j && j.ok) _mtProxyCache[ip] = j; })
+    .catch(() => {});
+}
+
+function openExternalNoopener(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 200);
+}
+
 async function openMtWebProxy(ip, wantUserman) {
   if (!PROXY_ALLOWED) {
     alert('تم تعطيل فتح واجهات المايكروتيك عن حساب الإدارة من قِبل الدعم الفني.');
     return;
   }
-  const win = window.open('about:blank', '_blank');
-  if (win) {
-    try {
-      win.document.open();
-      win.document.write('<!doctype html><html lang="ar" dir="rtl"><body style="background:#0b1120;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><h3>جاري التحقق من منفذ الويب للمايكروتيك ' + String(ip) + '...</h3></div></body></html>');
-      win.document.close();
-    } catch (_) {}
+  const cached = _mtProxyCache[ip];
+  if (cached && cached.www_enabled !== false) {
+    const targetUrl = wantUserman
+      ? (cached.userman_url || ('/p/' + encodeURIComponent(ip) + '/userman'))
+      : (cached.webfig_url || ('/p/' + encodeURIComponent(ip) + '/'));
+    openExternalNoopener(targetUrl);
+    return;
   }
   try {
     const r = await fetch('/api/proxy/target_info/' + encodeURIComponent(ip));
     const j = await r.json();
     if (!j.ok) {
-      if (win) win.close();
       alert(j.error || 'تعذر فتح واجهة المايكروتيك');
       return;
     }
+    _mtProxyCache[ip] = j;
     if (j.www_enabled === false && j.error_hint) {
-      if (!confirm(j.error_hint + '\n\nهل تريد محاولة الفتح على أي حال؟')) {
-        if (win) win.close();
-        return;
-      }
+      if (!confirm(j.error_hint + '\n\nهل تريد محاولة الفتح على أي حال؟')) return;
     }
     const targetUrl = wantUserman ? (j.userman_url || ('/p/' + encodeURIComponent(ip) + '/userman')) : (j.webfig_url || ('/p/' + encodeURIComponent(ip) + '/'));
-    if (win) {
-      try { win.opener = null; } catch (_) {}
-      win.location.href = targetUrl;
-    } else {
-      window.open(targetUrl, '_blank', 'noopener');
-    }
+    openExternalNoopener(targetUrl);
   } catch (e) {
-    if (win) win.close();
     alert('خطأ في الاتصال بالنظام: ' + e.message);
   }
+}
+
+function openSuggestedFixNow(ip) {
+  const p = document.getElementById('nocFixPanel');
+  if (p) {
+    p.style.display = 'block';
+    p.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  runNocFixPreview(ip, false);
 }
 
 /* ==================== NOC SINGLE-AP SMART FIX ==================== */
@@ -2578,14 +2687,86 @@ function setNocFilter(f, el) {
   renderNocDevices();
 }
 
+let _diagTopoCache = null;
+let _diagTopoTs = 0;
+
+async function ensureDiagTopology(force) {
+  const now = Date.now();
+  if (!force && _diagTopoCache && (now - _diagTopoTs) < 30000) return _diagTopoCache;
+  try {
+    const r = await fetch('/api/diag/topology');
+    const j = await r.json();
+    if (j && j.ok) {
+      _diagTopoCache = j;
+      _diagTopoTs = now;
+    }
+  } catch (_) {}
+  return _diagTopoCache;
+}
+
+function ipToNum(ip) {
+  const p = String(ip || '').split('.').map(x => parseInt(x, 10));
+  if (p.length !== 4 || p.some(isNaN)) return 0xffffffff;
+  return (((p[0] << 24) >>> 0) + ((p[1] << 16) >>> 0) + ((p[2] << 8) >>> 0) + (p[3] >>> 0)) >>> 0;
+}
+
+function describeApAlerts(d) {
+  const out = [];
+  if (d.w2_busy != null && Number(d.w2_busy) >= 55) out.push(`إشغال قناة 2.4G مرتفع (${d.w2_busy}%${d.w2_ch ? ' على Ch' + d.w2_ch : ''})`);
+  if (d.w5_busy != null && Number(d.w5_busy) >= 55) out.push(`إشغال قناة 5G مرتفع (${d.w5_busy}%${d.w5_ch ? ' على Ch' + d.w5_ch : ''})`);
+  if (d.eth_errors != null && Number(d.eth_errors) > 0) out.push(`أخطاء في منفذ الكيبل (Err:${d.eth_errors})`);
+  if (d.eth_speed_mbps != null && Number(d.eth_speed_mbps) > 0 && Number(d.eth_speed_mbps) < 1000 && d.eth_info && /100/.test(String(d.eth_info))) out.push(`الكيبل يعمل على ${d.eth_speed_mbps}M`);
+  if (d.ram_used_pct != null && Number(d.ram_used_pct) >= 85) out.push(`استهلاك الذاكرة مرتفع (${d.ram_used_pct}%)`);
+  if (d.cpu_pct != null && Number(d.cpu_pct) >= 85) out.push(`ضغط المعالج مرتفع (${d.cpu_pct}%)`);
+  if (d.flash_pct != null && Number(d.flash_pct) >= 85) out.push(`امتلاء الفلاش (${d.flash_pct}%)`);
+  if (!out.length && d.note) out.push(String(d.note));
+  return out;
+}
+
+function shortApAlertTag(d) {
+  if (d.online === false) return '<span class="ap-tile-tag t-down" title="الجهاز طافي / منقطع">منقطع</span>';
+  if (d.severity !== 'crit' && d.severity !== 'warn') return '';
+  if (d.eth_errors != null && Number(d.eth_errors) > 0) return '<span class="ap-tile-tag t-warn" title="أخطاء كيبل">أخطاء كيبل</span>';
+  if ((d.w2_busy != null && Number(d.w2_busy) >= 55) || (d.w5_busy != null && Number(d.w5_busy) >= 55)) return '<span class="ap-tile-tag t-warn" title="إشغال قناة مرتفع">ضغط قناة</span>';
+  if (d.ram_used_pct != null && Number(d.ram_used_pct) >= 85) return '<span class="ap-tile-tag t-warn" title="ضغط ذاكرة">ضغط رام</span>';
+  if (d.cpu_pct != null && Number(d.cpu_pct) >= 85) return '<span class="ap-tile-tag t-warn" title="ضغط معالج">ضغط معالج</span>';
+  return '<span class="ap-tile-tag t-warn" title="' + escapeHtml(d.note || 'ملاحظة أداء') + '">ملاحظة</span>';
+}
+
+function renderApTileHtml(d) {
+  let cCls = '';
+  if (d.online === false) cCls = 'c-down';
+  else if (d.severity === 'crit' || d.severity === 'warn') cCls = 'c-warn';
+  const dotCls = d.online === true ? 'on' : (d.online === false ? 'off' : '');
+  const tagHtml = shortApAlertTag(d);
+  const dispName = (d.custom_name && String(d.custom_name).trim()) ? d.custom_name : (d.hostname || '—');
+  const cliVal = d.mt_active != null ? d.mt_active : (d.clients_total ?? 0);
+  return `<div class="ap-card ${cCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
+    <div class="ap-tile-top">
+      <span class="ap-tile-ip">${escapeHtml(d.ip)}</span>
+      <span class="ap-tile-state">${tagHtml}<span class="ap-dot ${dotCls}" title="${d.online === true ? 'متصل' : (d.online === false ? 'منقطع' : 'بانتظار')}"></span></span>
+    </div>
+    <div class="ap-tile-name" title="${escapeHtml(dispName)}">${escapeHtml(dispName)}</div>
+    <div class="ap-tile-cli"><span>👥</span><strong>${cliVal}</strong></div>
+  </div>`;
+}
+
 function setNocView(mode) {
   nocView = mode;
   try { localStorage.setItem('noc_view_v82', mode); } catch (_) {}
   document.getElementById('nocTableWrap').classList.toggle('hide', mode !== 'table');
   document.getElementById('nocCardsWrap').classList.toggle('hide', mode !== 'cards');
+  const mapEl = document.getElementById('nocMapWrap');
+  if (mapEl) mapEl.classList.toggle('hide', mode !== 'map');
   document.getElementById('btnModeTable').className = mode === 'table' ? 'btn btn-blue btn-sm' : 'btn btn-gray btn-sm';
   document.getElementById('btnModeCards').className = mode === 'cards' ? 'btn btn-blue btn-sm' : 'btn btn-gray btn-sm';
-  renderNocDevices();
+  const btnMap = document.getElementById('btnModeMap');
+  if (btnMap) btnMap.className = mode === 'map' ? 'btn btn-blue btn-sm' : 'btn btn-gray btn-sm';
+  if (mode === 'map') {
+    ensureDiagTopology(false).then(() => renderNocDevices());
+  } else {
+    renderNocDevices();
+  }
 }
 
 function barClass(pct, warnAt = 65, critAt = 85) {
@@ -2800,7 +2981,7 @@ function getFilteredDevices() {
       if (!hay.includes(q)) return false;
     }
     return true;
-  });
+  }).sort((a, b) => ipToNum(a.ip) - ipToNum(b.ip));
 }
 
 function renderNocDevices() {
@@ -2864,30 +3045,149 @@ function renderNocDevices() {
     </tr>`;
   }).join('');
 
-  // 2) Compact Tiles View (4 items: IP, Name, Status+Alert, Active Clients)
-  cardsBox.innerHTML = rows.map(d => {
-    let cCls = '';
-    if (d.online === false) cCls = 'c-down';
-    else if (d.severity === 'crit') cCls = 'c-crit';
-    else if (d.severity === 'warn') cCls = 'c-warn';
-    const dotCls = d.online === true ? 'on' : (d.online === false ? 'off' : '');
-    let alertIco = '';
-    if (d.online === false || d.severity === 'crit') {
-      alertIco = '<span class="ap-alert-ico" style="color:#f87171;" title="منقطع / عطل حرج">✕</span>';
-    } else if (d.severity === 'warn') {
-      alertIco = '<span class="ap-alert-ico" style="color:#fbbf24;" title="تنبيه">⚠️</span>';
+  // 2) Compact Tiles View (clean colors, numeric IP order, zero red X on online APs)
+  cardsBox.innerHTML = rows.map(renderApTileHtml).join('');
+
+  // 3) Hierarchical Network Map View (Port -> Boxes -> AP Tiles)
+  if (nocView === 'map') renderNocMap(rows);
+}
+
+function renderNocMap(rows) {
+  const mapBox = document.getElementById('nocMapWrap');
+  if (!mapBox) return;
+  if (!_diagTopoCache) {
+    mapBox.innerHTML = '<div style="text-align:center; padding:24px; color:#94a3b8;">⏳ جاري تحميل خريطة المنافذ والصناديق...</div>';
+    ensureDiagTopology(false).then(() => { if (nocView === 'map') renderNocMap(getFilteredDevices()); });
+    return;
+  }
+  const topo = _diagTopoCache;
+  const boxes = topo.boxes || [];
+  const apToBox = topo.ap_to_box || {};
+  const discPortByIp = {};
+  (topo.devices || []).forEach(td => {
+    if (td.ip && td.discovered_port) discPortByIp[td.ip] = String(td.discovered_port).trim();
+  });
+
+  const portsMap = {};
+  const ensurePort = (pName) => {
+    const key = pName || 'منافذ غير محددة';
+    if (!portsMap[key]) portsMap[key] = { name: key, boxes: [], directAps: [] };
+    return portsMap[key];
+  };
+
+  const placedIps = new Set();
+  const boxMap = {};
+  boxes.forEach(b => { boxMap[String(b.id)] = { box: b, aps: [] }; });
+
+  rows.forEach(d => {
+    const bid = apToBox[d.ip];
+    if (bid != null && boxMap[String(bid)]) {
+      boxMap[String(bid)].aps.push(d);
+      placedIps.add(d.ip);
     }
-    const dispName = (d.custom_name && String(d.custom_name).trim()) ? d.custom_name : (d.hostname || '—');
-    const cliVal = d.mt_active != null ? d.mt_active : (d.clients_total ?? 0);
-    return `<div class="ap-card ${cCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
-      <div class="ap-tile-top">
-        <span class="ap-tile-ip">${escapeHtml(d.ip)}</span>
-        <span class="ap-tile-state">${alertIco}<span class="ap-dot ${dotCls}" title="${d.online === true ? 'متصل' : (d.online === false ? 'منقطع' : 'بانتظار')}"></span></span>
+  });
+
+  Object.values(boxMap).forEach(entry => {
+    if (!entry.aps.length) return;
+    let pName = (entry.box.bridge_port || '').trim();
+    if (!pName) {
+      const firstWithPort = entry.aps.find(a => discPortByIp[a.ip]);
+      if (firstWithPort) pName = discPortByIp[firstWithPort.ip];
+    }
+    ensurePort(pName).boxes.push(entry);
+  });
+
+  const unassignedAps = [];
+  rows.forEach(d => {
+    if (placedIps.has(d.ip)) return;
+    const pName = discPortByIp[d.ip] || '';
+    if (pName) {
+      ensurePort(pName).directAps.push(d);
+    } else {
+      unassignedAps.push(d);
+    }
+  });
+
+  const portKeys = Object.keys(portsMap).sort((a, b) => {
+    if (a === 'منافذ غير محددة') return 1;
+    if (b === 'منافذ غير محددة') return -1;
+    return a.localeCompare(b, undefined, { numeric: true });
+  });
+
+  let html = '';
+  portKeys.forEach((pk, idx) => {
+    const pg = portsMap[pk];
+    const allInPort = [...pg.directAps];
+    pg.boxes.forEach(be => allInPort.push(...be.aps));
+    const onCnt = allInPort.filter(x => x.online === true).length;
+    const offCnt = allInPort.filter(x => x.online === false).length;
+    const cliCnt = allInPort.reduce((s, x) => s + Number(x.mt_active != null ? x.mt_active : (x.clients_total || 0)), 0);
+    const bodyId = 'mapPortBody_' + idx;
+
+    const boxesHtml = pg.boxes.map(be => {
+      const bOn = be.aps.filter(x => x.online === true).length;
+      const bOff = be.aps.filter(x => x.online === false).length;
+      const bWarn = be.aps.filter(x => x.online === true && (x.severity === 'warn' || x.severity === 'crit')).length;
+      const allDown = be.aps.length > 0 && bOff === be.aps.length;
+      const rowCls = allDown ? 'b-down' : ((bOff > 0 || bWarn > 0) ? 'b-warn' : '');
+      const statusBadge = allDown
+        ? '<span class="badge b-down">🔴 انقطاع جماعي</span>'
+        : (bOff > 0
+            ? `<span class="badge b-warn">⚠️ منقطع ${bOff}/${be.aps.length}</span>`
+            : (bWarn > 0 ? `<span class="badge b-warn">ملاحظة (${bWarn})</span>` : '<span class="badge b-ok">سليم ✓</span>'));
+      return `<div class="map-box-row ${rowCls}">
+        <div class="map-box-meta">
+          <div style="font-weight:700; color:#f1f5f9; font-size:13px;">📦 ${escapeHtml(be.box.name || ('صندوق #' + be.box.id))}</div>
+          <div>${statusBadge}</div>
+          <div style="font-size:11px; color:#94a3b8;">متصل: <strong style="color:#4ade80;">${bOn}</strong> · منقطع: <strong style="color:${bOff ? '#f87171' : '#94a3b8'};">${bOff}</strong></div>
+        </div>
+        <div class="map-tiles-grid">${be.aps.map(renderApTileHtml).join('')}</div>
+      </div>`;
+    }).join('');
+
+    const directHtml = pg.directAps.length ? `<div class="map-box-row">
+      <div class="map-box-meta">
+        <div style="font-weight:700; color:#cbd5e1; font-size:12.5px;">🔌 مباشرة على المنفذ</div>
+        <div style="font-size:11px; color:#94a3b8;">${pg.directAps.length} جهاز بدون صندوق</div>
       </div>
-      <div class="ap-tile-name" title="${escapeHtml(dispName)}">${escapeHtml(dispName)}</div>
-      <div class="ap-tile-cli"><span>👥</span><strong>${cliVal}</strong></div>
+      <div class="map-tiles-grid">${pg.directAps.map(renderApTileHtml).join('')}</div>
+    </div>` : '';
+
+    html += `<div class="map-port-card">
+      <div class="map-port-head" onclick="const el=document.getElementById('${bodyId}'); el.style.display=el.style.display==='none'?'flex':'none';">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong style="color:#38bdf8; font-size:14px;">🖧 المنفذ: <span class="mono">${escapeHtml(pk)}</span></strong>
+          <span class="badge b-info">${pg.boxes.length} صندوق</span>
+          <span class="badge b-ok">متصل: ${onCnt}</span>
+          ${offCnt ? `<span class="badge b-down">منقطع: ${offCnt}</span>` : ''}
+          <span class="badge b-muted">👥 ${cliCnt} عميل</span>
+        </div>
+        <span style="font-size:11.5px; color:#94a3b8;">اضغط للطي/الفتح ▾</span>
+      </div>
+      <div id="${bodyId}" class="map-port-body">${boxesHtml}${directHtml}</div>
     </div>`;
-  }).join('');
+  });
+
+  if (unassignedAps.length) {
+    const uOn = unassignedAps.filter(x => x.online === true).length;
+    const uOff = unassignedAps.filter(x => x.online === false).length;
+    html += `<div class="map-port-card">
+      <div class="map-port-head" onclick="const el=document.getElementById('mapPortBody_unassigned'); el.style.display=el.style.display==='none'?'flex':'none';">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong style="color:#cbd5e1; font-size:13.5px;">📡 أجهزة غير مصنّفة بمنفذ أو صندوق بعد (${unassignedAps.length})</strong>
+          <span class="badge b-ok">متصل: ${uOn}</span>
+          ${uOff ? `<span class="badge b-down">منقطع: ${uOff}</span>` : ''}
+          <a href="/diag" class="btn btn-teal btn-sm" onclick="event.stopPropagation();" style="padding:2px 8px; font-size:11px;">📦 ربط بالصناديق</a>
+        </div>
+        <span style="font-size:11.5px; color:#94a3b8;">اضغط للطي/الفتح ▾</span>
+      </div>
+      <div id="mapPortBody_unassigned" class="map-port-body">
+        <div class="map-tiles-grid">${unassignedAps.map(renderApTileHtml).join('')}</div>
+      </div>
+    </div>`;
+  }
+
+  mapBox.innerHTML = html || '<div style="text-align:center; padding:22px; color:#64748b;">لا توجد أجهزة مطابقة للفلتر الحالي.</div>';
 }
 
 function renderNocEvents() {

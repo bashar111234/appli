@@ -446,11 +446,7 @@ tbody tr:hover td{background:var(--row-hover)}
             <th><input type="checkbox" id="chkAllDevs" onchange="toggleAllDevs(this.checked)"></th>
             <th>العنوان (IP)</th>
             <th>الاسم</th>
-            <th>الموديل / الإصدار</th>
-            <th>MAC</th>
             <th>الحالة</th>
-            <th>المراقبة</th>
-            <th>الملاحظات</th>
             <th>إجراء</th>
           </tr>
         </thead>
@@ -938,47 +934,38 @@ function updateKpis(){
   document.getElementById('kpiRep').textContent = REPORTS.length;
 }
 
+function idxIpToNum(ip){
+  const p = String(ip||'').split('.').map(x => parseInt(x, 10));
+  if(p.length !== 4 || p.some(isNaN)) return 0xffffffff;
+  return (((p[0]<<24)>>>0) + ((p[1]<<16)>>>0) + ((p[2]<<8)>>>0) + (p[3]>>>0)) >>> 0;
+}
+
 function renderDevices(){
   const q = (document.getElementById('devSearch').value || '').trim().toLowerCase();
   const list = DEVICES.filter(d => {
     if(!q) return true;
     const hay = `${d.ip} ${d.custom_name||''} ${d.hostname||''} ${d.model_group||''} ${d.model||''} ${d.mac||''}`.toLowerCase();
     return hay.includes(q);
-  });
+  }).sort((a, b) => idxIpToNum(a.ip) - idxIpToNum(b.ip));
   const tb = document.getElementById('devTbody');
   if(!list.length){
-    tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted)">لا توجد أجهزة مطابقة — ابدأ بالمرحلة 1 (استكشاف عادي للشبكة)</td></tr>';
+    tb.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted)">لا توجد أجهزة مطابقة — ابدأ بالمرحلة 1 (استكشاف عادي للشبكة)</td></tr>';
     return;
   }
   tb.innerHTML = list.map(d => {
     const name = d.custom_name ? `${d.custom_name} (${d.hostname||d.ip})` : (d.hostname || '—');
     const h = d.health || '';
-    const hBadge = (h === 'ok' || h === 'healthy') ? '<span class="badge b-ok">سليم ✓</span>'
-      : (h === 'warn' || h === 'warning') ? '<span class="badge b-warn">تنبيه</span>'
-      : (h === 'crit' || h === 'critical') ? '<span class="badge b-err">حرج</span>'
-      : (d.status === 'other_device') ? '<span class="badge b-info">قياسي ✓</span>'
-      : '<span class="badge b-muted">مكتشف</span>';
     const monOn = isDevMonitored(d);
-    const monBadge = monOn
-      ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>';
-    const rawNote = String(d.last_note || '').trim();
-    const noteHtml = esc(rawNote || '—');
-    const modelStr = String(d.model_group || d.model || '').trim();
-    const mobParts = [];
-    if(modelStr && modelStr !== '—' && modelStr !== '-') mobParts.push(modelStr);
-    mobParts.push(monOn ? 'مراقبة مفعّلة ✓' : 'غير مراقب');
-    if(rawNote && rawNote !== '—' && rawNote !== '-') mobParts.push(rawNote);
-    const mobLine = mobParts.join(' • ');
+    const hBadge = (h === 'ok' || h === 'healthy') ? '<span class="badge b-ok">سليم ✓</span>'
+      : (h === 'warn' || h === 'warning') ? '<span class="badge b-warn">ملاحظة</span>'
+      : (h === 'crit' || h === 'critical') ? '<span class="badge b-warn">يحتاج مراجعة</span>'
+      : (d.status === 'other_device') ? '<span class="badge b-info">قياسي ✓</span>'
+      : (monOn ? '<span class="badge b-ok">مراقب ✓</span>' : '<span class="badge b-muted">مكتشف</span>');
     return `<tr>
       <td class="ap-c-chk" data-label="تحديد"><input type="checkbox" class="dev-chk" value="${esc(d.ip)}"></td>
       <td class="ap-c-ip mono" data-label="IP">${esc(d.ip)}</td>
       <td class="ap-c-name" data-label="الاسم"><strong>${esc(name)}</strong></td>
-      <td class="ap-c-model" data-label="الموديل">${esc(modelStr || '—')} <div style="font-size:.75rem;color:var(--muted)">${esc(d.fw_subgroup || '')}</div></td>
-      <td class="ap-c-mac mono" data-label="MAC" style="font-size:.78rem">${esc(d.mac || '—')}</td>
       <td class="ap-c-health" data-label="الحالة">${hBadge}</td>
-      <td class="ap-c-mon" data-label="المراقبة">${monBadge}</td>
-      <td class="ap-c-note" data-label="الملاحظات" style="font-size:.8rem">${noteHtml}</td>
-      <td class="ap-c-mob-line">${esc(mobLine)}</td>
       <td class="ap-c-act" data-label="إجراء" style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-sm js-dev-detail" type="button" data-ip="${esc(d.ip)}">تفاصيل</button>
         ${PROXY_ALLOWED ? `<a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(d.ip)}/" target="_blank" rel="noopener" title="فتح واجهة الجهاز عبر النفق">فتح</a>` : ''}
@@ -1232,8 +1219,11 @@ async function applySelectedRemed(){
 }
 
 /* Device Details */
+let _idxFixPlan = null;
+
 async function openDevDetail(ip){
   openModal('devModal');
+  _idxFixPlan = null;
   document.getElementById('devModalTitle').textContent = `تفاصيل الجهاز — ${ip}`;
   document.getElementById('devModalBody').textContent = 'جاري التحميل...';
   const r = await apiFetch(`/api/device/${encodeURIComponent(ip)}`);
@@ -1242,22 +1232,123 @@ async function openDevDetail(ip){
   const d = j.device || {};
   const a = j.audit || {};
   const findings = Array.isArray(a.findings) ? a.findings : (Array.isArray(a.issues) ? a.issues : []);
-    const findingsHtml = findings.length
-    ? `<div class="sub-box"><strong>الملاحظات والأعطال المكتشفة:</strong><ul style="margin:6px 18px">${findings.map(x => {
+  const monOn = isDevMonitored(d);
+  const isStock = d.status === 'other_device' || /سوفت الوكالة|http|tenda|tp-link/i.test(`${d.fw_subgroup||''} ${d.model_group||''}`);
+  const findingsHtml = findings.length
+    ? `<div class="sub-box"><strong>الملاحظات والأعطال المكتشفة (${findings.length}):</strong><ul style="margin:6px 18px">${findings.map(x => {
         if(typeof x === 'string') return `<li>${esc(x)}</li>`;
-        const lvl = x.level === 'info' ? '<span class="badge b-info" style="font-size:.68rem">معلومة</span> ' : '';
+        const lvl = x.level === 'info' ? '<span class="badge b-info" style="font-size:.68rem">معلومة</span> ' : '<span class="badge b-warn" style="font-size:.68rem">ملاحظة</span> ';
         return `<li>${lvl}<strong>${esc(x.title || x.area || x.code || 'ملاحظة')}:</strong> ${esc(x.detail || x.msg || '')}</li>`;
       }).join('')}</ul></div>`
     : '';
   document.getElementById('devModalBody').innerHTML = `
     <div class="sub-box">
-      <div><strong>الاسم:</strong> ${esc(d.custom_name || d.hostname || '—')} | <strong>IP:</strong> <span class="mono">${esc(d.ip)}</span></div>
-      <div><strong>الموديل:</strong> ${esc(d.model_group || d.model || '—')} | <strong>MAC:</strong> <span class="mono">${esc(d.mac || '—')}</span></div>
-      <div><strong>الحالة:</strong> ${esc(d.health || d.status || '—')} | <strong>الملاحظات:</strong> ${esc(d.last_note || '—')}</div>
-      ${PROXY_ALLOWED ? `<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(ip)}/" target="_blank" rel="noopener">🌐 فتح واجهة الجهاز (Web UI)</a></div>` : ''}
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:6px 14px; font-size:.86rem;">
+        <div><strong>الاسم:</strong> ${esc(d.custom_name || d.hostname || '—')}</div>
+        <div><strong>IP:</strong> <span class="mono">${esc(d.ip)}</span></div>
+        <div><strong>الموديل:</strong> ${esc(d.model_group || d.model || '—')}</div>
+        <div><strong>الإصدار / السوفت:</strong> ${esc(d.fw_subgroup || '—')}</div>
+        <div><strong>MAC:</strong> <span class="mono">${esc(d.mac || '—')}</span></div>
+        <div><strong>المراقبة:</strong> ${monOn ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>'}</div>
+      </div>
+      <div style="margin-top:8px; font-size:.84rem;"><strong>الملاحظات:</strong> ${esc(d.last_note || 'لا توجد ملاحظات مسجلة')}</div>
+      <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+        ${PROXY_ALLOWED ? `<a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(ip)}/" target="_blank" rel="noopener">🌐 فتح واجهة الجهاز</a>` : ''}
+        ${!isStock ? `<button class="btn btn-amber btn-sm" type="button" onclick="loadIdxSuggestedFix('${esc(ip)}', false)">🔧 الإصلاح المقترح</button>` : ''}
+      </div>
     </div>
     ${findingsHtml}
+    <div id="idxFixWrap" style="display:none; margin-top:10px;" class="sub-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+        <strong style="color:#fbbf24;">🔧 التعديلات المقترحة (ألغِ تحديد ما لا تريد تعديله ثم اضغط تطبيق)</strong>
+        <button class="btn btn-sm" type="button" onclick="loadIdxSuggestedFix('${esc(ip)}', true)">📡 + مسح القنوات</button>
+      </div>
+      <div id="idxFixBody" style="font-size:.84rem;"></div>
+    </div>
   `;
+}
+
+async function loadIdxSuggestedFix(ip, doRfScan){
+  if(doRfScan && !confirm('سيقوم النظام بمسح القنوات على هذا الجهاز (رمشة واي فاي 1–3 ثوانٍ). هل تواصل؟')) return;
+  const wrap = document.getElementById('idxFixWrap');
+  const body = document.getElementById('idxFixBody');
+  if(!wrap || !body) return;
+  wrap.style.display = 'block';
+  body.innerHTML = '<div style="color:#38bdf8; padding:8px 0;">⏳ جاري فحص الجهاز وتجهيز قائمة الإصلاح المقترحة...</div>';
+  try {
+    const r = await apiFetch(`/api/noc/device/${encodeURIComponent(ip)}/fix_preview`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ do_rf_scan: !!doRfScan })
+    });
+    const j = await r.json();
+    if(!j.ok){
+      body.innerHTML = `<div style="color:#fca5a5;">❌ ${esc(j.error || 'تعذر الفحص')}</div>`;
+      return;
+    }
+    _idxFixPlan = j.plan || null;
+    const items = (_idxFixPlan && Array.isArray(_idxFixPlan.items)) ? _idxFixPlan.items : [];
+    if(!items.length){
+      body.innerHTML = '<div style="color:#4ade80; padding:6px 0;">✓ إعدادات الجهاز سليمة ولا توجد تعديلات مقترحة حالياً.</div>';
+      return;
+    }
+    const rowsHtml = items.map(it => {
+      const isReb = it.rule_id === 'optional_reboot_ap' || it.needs_reboot;
+      return `<label style="display:flex; align-items:flex-start; gap:8px; background:rgba(15,23,42,.75); border:1px solid #1e293b; border-radius:7px; padding:7px 9px; margin-bottom:6px; cursor:pointer;">
+        <input type="checkbox" class="idx-fix-chk" data-item-id="${esc(it.item_id)}" data-rule-id="${esc(it.rule_id)}" ${isReb ? '' : 'checked'} style="margin-top:3px;">
+        <div style="flex:1;">
+          <div style="font-weight:700; color:#f1f5f9;">${esc(it.title || it.rule_id)} ${isReb ? '<span class="badge b-warn">إعادة تشغيل</span>' : ''}</div>
+          <div style="font-size:.78rem; color:#94a3b8; margin-top:2px;">الحالي: <span class="mono" style="color:#fca5a5;">${esc(it.current || '—')}</span> ← المقترح: <span class="mono" style="color:#4ade80;">${esc(it.proposed || '—')}</span></div>
+          ${it.warning ? `<div style="font-size:.76rem; color:#fbbf24; margin-top:2px;">⚠️ ${esc(it.warning)}</div>` : ''}
+        </div>
+      </label>`;
+    }).join('');
+    body.innerHTML = `${rowsHtml}
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px;">
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('#idxFixBody .idx-fix-chk').forEach(c=>c.checked=true)">تحديد الكل</button>
+          <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('#idxFixBody .idx-fix-chk').forEach(c=>c.checked=false)">إلغاء الكل</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="applyIdxSuggestedFix('${esc(ip)}')">✅ تطبيق التعديلات المحددة</button>
+      </div>
+      <div id="idxFixResult" style="margin-top:8px;"></div>`;
+  } catch(e) {
+    body.innerHTML = `<div style="color:#fca5a5;">خطأ: ${esc(e.message || e)}</div>`;
+  }
+}
+
+async function applyIdxSuggestedFix(ip){
+  const allChks = Array.from(document.querySelectorAll('#idxFixBody .idx-fix-chk'));
+  const enabledRules = [];
+  const disabledItems = [];
+  allChks.forEach(c => {
+    const rid = c.dataset.ruleId;
+    const iid = c.dataset.itemId;
+    if(c.checked){
+      if(rid && !enabledRules.includes(rid)) enabledRules.push(rid);
+    } else if(iid){
+      disabledItems.push(iid);
+    }
+  });
+  if(!enabledRules.length){ toast('اختر تعديلاً واحداً على الأقل للتطبيق'); return; }
+  if(!confirm(`تطبيق ${allChks.filter(c=>c.checked).length} تعديل محدد على الجهاز ${ip}؟`)) return;
+  const resEl = document.getElementById('idxFixResult');
+  if(resEl) resEl.innerHTML = '<span style="color:#38bdf8;">⏳ جاري حفظ نسخة احتياطية وتطبيق التعديلات المحددة...</span>';
+  try {
+    const r = await apiFetch(`/api/noc/device/${encodeURIComponent(ip)}/fix_apply`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ enabled_rules: enabledRules, disabled_items: disabledItems, custom_overrides: {} })
+    });
+    const j = await r.json();
+    if(j.ok){
+      const bkp = (j.result && j.result.backup_file) ? j.result.backup_file : '';
+      if(resEl) resEl.innerHTML = `<span style="color:#4ade80;">✓ تم تطبيق التعديلات المحددة بنجاح${bkp ? ' (تم حفظ نسخة احتياطية للتراجع)' : ''}.</span>`;
+      if(typeof loadDevices === 'function') loadDevices();
+    } else {
+      if(resEl) resEl.innerHTML = `<span style="color:#fca5a5;">❌ ${esc(j.error || 'تعذر التطبيق')}</span>`;
+    }
+  } catch(e) {
+    if(resEl) resEl.innerHTML = `<span style="color:#fca5a5;">خطأ: ${esc(e.message || e)}</span>`;
+  }
 }
 
 /* Rollback History */

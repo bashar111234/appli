@@ -273,7 +273,7 @@ pub fn rewrite_html(html: &str, target: &ProxyTarget) -> String {
     let step3 = rewrite_inline_scripts(&rewrite_css(&step2, target), target);
 
     let hook = format!(
-        r#"<script>(function(){{var P={prefix_json};function rw(u){{if(typeof u!=='string')return u;if(u.indexOf(P+'/')===0||u===P)return u;if(u.charAt(0)==='/'&&u.charAt(1)!=='/')return P+u;return u;}}if(window.fetch){{var _f=window.fetch;window.fetch=function(i,n){{if(typeof i==='string')i=rw(i);else if(i&&typeof i.url==='string'){{try{{i=new Request(rw(i.url),i);}}catch(_e){{}}}}return _f.call(this,i,n);}};}}if(window.XMLHttpRequest){{var _o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){{var a=Array.prototype.slice.call(arguments);if(typeof u==='string')a[1]=rw(u);return _o.apply(this,a);}};}}}})();</script>"#,
+        r#"<script>(function(){{var P={prefix_json};try{{window.close=function(){{}};self.close=function(){{}};}}catch(_e){{}}function rw(u){{if(typeof u!=='string')return u;if(u.indexOf(P+'/')===0||u===P)return u;if(u.charAt(0)==='/'&&u.charAt(1)!=='/')return P+u;return u;}}if(window.fetch){{var _f=window.fetch;window.fetch=function(i,n){{if(typeof i==='string')i=rw(i);else if(i&&typeof i.url==='string'){{try{{i=new Request(rw(i.url),i);}}catch(_e){{}}}}return _f.call(this,i,n);}};}}if(window.XMLHttpRequest){{var _o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){{var a=Array.prototype.slice.call(arguments);if(typeof u==='string')a[1]=rw(u);return _o.apply(this,a);}};}}}})();</script>"#,
         prefix_json = serde_json::to_string(&prefix).unwrap_or_else(|_| format!("\"{}\"", prefix)),
     );
 
