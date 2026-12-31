@@ -1958,21 +1958,82 @@ async function openApDetail(ip) {
       <td class="mono">${s.w2_busy != null ? s.w2_busy + '%' : '—'} / ${s.w5_busy != null ? s.w5_busy + '%' : '—'}</td>
     </tr>`).join('') || '<tr><td colspan="8" style="text-align:center; color:#64748b;">لا توجد عينات سابقة بعد</td></tr>';
 
-    const radio2Card = `<div><div style="font-size:11px; color:#5eead4; font-weight:700; margin-bottom:4px;">📶 راديو 2.4GHz</div>${renderRadioCard(smp.w2_ch, smp.w2_tx, smp.w2_noise, smp.w2_busy, smp.w2_clients)}</div>`;
-    const radio5Card = `<div><div style="font-size:11px; color:#c4b5fd; font-weight:700; margin-bottom:4px;">📶 راديو 5GHz</div>${renderRadioCard(smp.w5_ch, smp.w5_tx, smp.w5_noise, smp.w5_busy, smp.w5_clients)}</div>`;
+    const mtAp = j.mikrotik_ap || {};
+    const hasCpu = smp.cpu_pct != null || smp.load1 != null;
+    const hasRam = smp.ram_used_pct != null || smp.ram_total_mb != null;
+    const hasFlash = smp.flash_pct != null;
+    const hasBw = smp.rx_mbps != null || smp.tx_mbps != null;
+    const hasEth = !!(smp.eth_iface || smp.eth_speed_mbps);
+    const hasUptime = !!(smp.uptime_sec || (smp.uptime_str && smp.uptime_str !== '—'));
+    const hasW2 = smp.w2_ch != null || smp.w2_busy != null || smp.w2_tx != null || smp.w2_noise != null;
+    const hasW5 = smp.w5_ch != null || smp.w5_busy != null || smp.w5_tx != null || smp.w5_noise != null;
+    const hasDeepMetrics = hasCpu || hasRam || hasFlash || hasW2 || hasW5 || ((smp.diag_agent && smp.diag_agent.agent_ver >= 2) ? true : false);
+    const hasSnmpMetrics = hasBw || hasEth || hasUptime || smp.snmp_ok === 1 || smp.snmp_ok === true;
+    const isStockFw = !hasDeepMetrics && /سوفت الوكالة|http|other_device|tenda|tp-link/i.test(`${j.fw_subgroup || ''} ${j.model_group || ''}`);
+    const capBadge = hasDeepMetrics
+      ? '<span class="badge b-ok">🛡 مراقبة عميقة (وكيل القناص)</span>'
+      : (hasSnmpMetrics
+          ? '<span class="badge b-info">📶 مراقبة SNMP قياسية</span>'
+          : '<span class="badge b-muted">📡 مراقبة أساسية (Ping + المايكروتيك)</span>');
 
-    const sparkNet = buildSparklineSvg([
-      { data: chronoSmps.map(x => x.rx_mbps), color: '#38bdf8' },
-      { data: chronoSmps.map(x => x.tx_mbps), color: '#34d399' }
-    ]);
-    const sparkRes = buildSparklineSvg([
-      { data: chronoSmps.map(x => x.cpu_pct), color: '#f59e0b' },
-      { data: chronoSmps.map(x => x.ram_used_pct), color: '#22d3ee' }
-    ], 100);
-    const sparkBusy = buildSparklineSvg([
-      { data: chronoSmps.map(x => x.w2_busy), color: '#a78bfa' },
-      { data: chronoSmps.map(x => x.w5_busy), color: '#14b8a6' }
-    ], 100);
+    const kvCards = [];
+    if (!hasDeepMetrics) {
+      const onlineNow = smp.online === 1 || smp.online === true;
+      const pingTxt = smp.ping_ms != null ? `${smp.ping_ms} ms` : (onlineNow ? 'متصل' : 'منقطع');
+      kvCards.push(`<div class="kv-card"><div class="k">حالة الاتصال وزمن الاستجابة</div><div class="v mono" style="color:${onlineNow ? '#4ade80' : '#f87171'};">${onlineNow ? '✓ متصل' : '✕ منقطع'} (${escapeHtml(pingTxt)})</div></div>`);
+    }
+    if (hasCpu) kvCards.push(`<div class="kv-card"><div class="k">المعالج (CPU / Load)</div><div class="v mono">${smp.cpu_pct != null ? smp.cpu_pct + '%' : '—'}${smp.load1 != null ? ' (L: ' + smp.load1 + ')' : ''}</div></div>`);
+    if (hasRam) kvCards.push(`<div class="kv-card"><div class="k">الذاكرة العشوائية (RAM)</div><div class="v mono">${escapeHtml(ramStr)}</div></div>`);
+    if (hasFlash) kvCards.push(`<div class="kv-card"><div class="k">الفلاش (/overlay)</div><div class="v mono">${smp.flash_pct}%</div></div>`);
+    if (hasBw) {
+      kvCards.push(`<div class="kv-card"><div class="k">الإنترنت الحي (Bandwidth)</div><div class="v mono">${escapeHtml(bwStr)}</div></div>`);
+    } else if (mtAp.mt_dl_mbps != null || mtAp.mt_ul_mbps != null) {
+      kvCards.push(`<div class="kv-card"><div class="k">سحب الفيلان الحي (المايكروتيك)</div><div class="v mono" style="color:#38bdf8;">↓ ${mtAp.mt_dl_mbps ?? 0} / ↑ ${mtAp.mt_ul_mbps ?? 0} Mbps</div></div>`);
+    }
+    if (hasEth) kvCards.push(`<div class="kv-card"><div class="k">منفذ الكيبل والأخطاء</div><div class="v mono">${escapeHtml(smp.eth_iface || 'ETH')} ${smp.eth_speed_mbps ? smp.eth_speed_mbps + 'M' : ''} (Err:${smp.eth_errors ?? 0})${smp.eth_info ? `<div style="margin-top:4px;"><span class="badge b-info" style="font-size:10px;">ℹ ${escapeHtml(smp.eth_info)}</span></div>` : ''}</div></div>`);
+    if (hasUptime) kvCards.push(`<div class="kv-card"><div class="k">مدة التشغيل (Uptime)</div><div class="v mono">${escapeHtml(fmtUptimeSec(smp.uptime_sec, smp.uptime_str))}</div></div>`);
+
+    const radioCards = [];
+    if (hasW2) radioCards.push(`<div><div style="font-size:11px; color:#5eead4; font-weight:700; margin-bottom:4px;">📶 راديو 2.4GHz</div>${renderRadioCard(smp.w2_ch, smp.w2_tx, smp.w2_noise, smp.w2_busy, smp.w2_clients)}</div>`);
+    if (hasW5) radioCards.push(`<div><div style="font-size:11px; color:#c4b5fd; font-weight:700; margin-bottom:4px;">📶 راديو 5GHz</div>${renderRadioCard(smp.w5_ch, smp.w5_tx, smp.w5_noise, smp.w5_busy, smp.w5_clients)}</div>`);
+    const radioSectionHtml = radioCards.length ? `<div class="ap-detail-radio-grid">${radioCards.join('')}</div>` : '';
+
+    const countReal = (arr) => arr.filter(v => v != null && !isNaN(Number(v))).length;
+    const sparkCards = [];
+    const rxArr = chronoSmps.map(x => x.rx_mbps);
+    const txArr = chronoSmps.map(x => x.tx_mbps);
+    if (countReal(rxArr) >= 2 || countReal(txArr) >= 2) {
+      sparkCards.push(`<div class="spark-card">
+        <div class="spark-head"><strong style="color:#38bdf8;">📈 استهلاك الإنترنت (Mbps)</strong><span class="mono" style="color:#cbd5e1;">↓${smp.rx_mbps ?? 0} ↑${smp.tx_mbps ?? 0}</span></div>
+        ${buildSparklineSvg([{ data: rxArr, color: '#38bdf8' }, { data: txArr, color: '#34d399' }])}
+      </div>`);
+    }
+    const cpuArr = chronoSmps.map(x => x.cpu_pct);
+    const ramArr = chronoSmps.map(x => x.ram_used_pct);
+    if (countReal(cpuArr) >= 2 || countReal(ramArr) >= 2) {
+      sparkCards.push(`<div class="spark-card">
+        <div class="spark-head"><strong style="color:#f59e0b;">⚙ المعالج والذاكرة (%)</strong><span class="mono" style="color:#cbd5e1;">C:${smp.cpu_pct ?? '—'}% · R:${smp.ram_used_pct ?? '—'}%</span></div>
+        ${buildSparklineSvg([{ data: cpuArr, color: '#f59e0b' }, { data: ramArr, color: '#22d3ee' }], 100)}
+      </div>`);
+    }
+    const b2Arr = chronoSmps.map(x => x.w2_busy);
+    const b5Arr = chronoSmps.map(x => x.w5_busy);
+    if (countReal(b2Arr) >= 2 || countReal(b5Arr) >= 2) {
+      sparkCards.push(`<div class="spark-card">
+        <div class="spark-head"><strong style="color:#c4b5fd;">📡 إشغال الترددين (%)</strong><span class="mono" style="color:#cbd5e1;">2.4:${smp.w2_busy ?? '—'}% · 5G:${smp.w5_busy ?? '—'}%</span></div>
+        ${buildSparklineSvg([{ data: b2Arr, color: '#a78bfa' }, { data: b5Arr, color: '#14b8a6' }], 100)}
+      </div>`);
+    }
+    if (!sparkCards.length) {
+      const pingArr = chronoSmps.map(x => x.ping_ms);
+      if (countReal(pingArr) >= 2) {
+        sparkCards.push(`<div class="spark-card">
+          <div class="spark-head"><strong style="color:#34d399;">📶 زمن الاستجابة (Ping ms)</strong><span class="mono" style="color:#cbd5e1;">${smp.ping_ms != null ? smp.ping_ms + ' ms' : '—'}</span></div>
+          ${buildSparklineSvg([{ data: pingArr, color: '#34d399' }])}
+        </div>`);
+      }
+    }
+    const sparkSectionHtml = sparkCards.length ? `<div class="spark-grid">${sparkCards.join('')}</div>` : '';
 
     const allEvs = j.events || [];
     const latestEv = allEvs.length ? `<div class="ev-item" style="background:#08101f; border-radius:8px; border:1px solid #1e2f4d;">
@@ -1998,12 +2059,13 @@ async function openApDetail(ip) {
       <div style="margin-bottom:10px; color:#5eead4; font-size:12.5px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
         <strong style="color:#f8fafc; font-size:13.5px;">${escapeHtml(j.custom_name || j.hostname || ip)}</strong>
         ${j.custom_name && j.hostname && j.custom_name !== j.hostname ? `<span class="mono" style="font-size:11px; color:#94a3b8;">(${escapeHtml(j.hostname)})</span>` : ''}
+        ${capBadge}
         <button class="btn btn-sm" style="padding:2px 8px; font-size:11px; background:#1e293b; color:#f1f5f9; border:1px solid #475569;" data-ip="${escapeHtml(ip)}" data-custom="${escapeHtml(j.custom_name || '')}" data-host="${escapeHtml(j.hostname || '')}" onclick="renameNocDevice(this.dataset.ip, this.dataset.custom, this.dataset.host)">✏️ تسمية</button>
         <button class="btn btn-sm" style="padding:2px 8px; font-size:11px; background:#1e293b; color:#5eead4; border:1px solid #14b8a6;" data-ip="${escapeHtml(ip)}" data-par="${escapeHtml(j.parent_ap_ip || '')}" data-custom="${escapeHtml(j.custom_name || '')}" onclick="closeApDetailModal(); openRepeaterModal(this.dataset.ip, this.dataset.par, this.dataset.custom)">📡 ${j.parent_ap_ip ? 'تعديل المرسل' : 'ربط كاستقبال'}</button>
         <span style="color:#64748b;">— ${escapeHtml(j.model_group || '')} / ${escapeHtml(j.fw_subgroup || '')}</span>
         <button class="btn btn-teal btn-sm" type="button" onclick="const tgt='${escapeHtml(ip)}'; closeApDetailModal(); openPreviewModal('/noc/report/preview?period=daily&ip=' + encodeURIComponent(tgt), '/noc/report/pdf?period=daily&ip=' + encodeURIComponent(tgt), 'تقرير استخدام الجهاز ' + tgt + ' (24س)')">📊 تقرير الاستخدام (24س)</button>
         ${PROXY_ALLOWED ? `<button class="btn btn-primary btn-sm" type="button" onclick="openApWebProxy('${escapeHtml(ip)}')">🌐 فتح واجهة الأكسس</button>` : ''}
-        <button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="toggleNocFixPanel('${escapeHtml(ip)}')">🔧 فحص وإصلاح</button>
+        ${!isStockFw ? `<button class="btn ${(smp.severity === 'crit' || smp.severity === 'warn') ? 'btn-amber' : 'btn-sm'}" style="${(smp.severity === 'crit' || smp.severity === 'warn') ? '' : 'background:#1e293b; color:#f1f5f9; border:1px solid #475569;'}" onclick="toggleNocFixPanel('${escapeHtml(ip)}')">🔧 فحص وإصلاح</button>` : ''}
       </div>
       ${repBanner}
       <div id="nocFixPanel" style="display:none; background:#0b1426; border:1px solid #f59e0b; border-radius:10px; padding:12px; margin-bottom:12px;">
@@ -2016,32 +2078,9 @@ async function openApDetail(ip) {
         </div>
         <div id="nocFixBody" style="font-size:12px; color:#cbd5e1;">اختر <strong>معاينة آمنة</strong> لفحص الإعدادات والرام والخدمات بدون فصل الواي فاي، أو <strong>مسح القنوات</strong> لحساب أنظف قناة وإصلاح الضوضاء والإشغال.</div>
       </div>
-      <div class="kv-grid">
-        <div class="kv-card"><div class="k">المعالج (CPU / Load)</div><div class="v mono">${smp.cpu_pct != null ? smp.cpu_pct + '%' : '—'} (L: ${smp.load1 ?? '—'})</div></div>
-        <div class="kv-card"><div class="k">الذاكرة العشوائية (RAM)</div><div class="v mono">${escapeHtml(ramStr)}</div></div>
-        <div class="kv-card"><div class="k">الفلاش (/overlay)</div><div class="v mono">${smp.flash_pct != null ? smp.flash_pct + '%' : '—'}</div></div>
-        <div class="kv-card"><div class="k">الإنترنت الحي (Bandwidth)</div><div class="v mono">${escapeHtml(bwStr)}</div></div>
-        <div class="kv-card"><div class="k">منفذ الكيبل والأخطاء</div><div class="v mono">${escapeHtml(smp.eth_iface || '—')} ${smp.eth_speed_mbps ? smp.eth_speed_mbps + 'M' : ''} (Err:${smp.eth_errors ?? 0})${smp.eth_info ? `<div style="margin-top:4px;"><span class="badge b-info" style="font-size:10px;">ℹ ${escapeHtml(smp.eth_info)}</span></div>` : ''}</div></div>
-        <div class="kv-card"><div class="k">مدة التشغيل (Uptime)</div><div class="v mono">${escapeHtml(fmtUptimeSec(smp.uptime_sec, smp.uptime_str))}</div></div>
-      </div>
-      <div class="ap-detail-radio-grid">
-        ${radio2Card}
-        ${radio5Card}
-      </div>
-      <div class="spark-grid">
-        <div class="spark-card">
-          <div class="spark-head"><strong style="color:#38bdf8;">📈 استهلاك الإنترنت (Mbps)</strong><span class="mono" style="color:#cbd5e1;">↓${smp.rx_mbps ?? 0} ↑${smp.tx_mbps ?? 0}</span></div>
-          ${sparkNet}
-        </div>
-        <div class="spark-card">
-          <div class="spark-head"><strong style="color:#f59e0b;">⚙ المعالج والذاكرة (%)</strong><span class="mono" style="color:#cbd5e1;">C:${smp.cpu_pct ?? '—'}% · R:${smp.ram_used_pct ?? '—'}%</span></div>
-          ${sparkRes}
-        </div>
-        <div class="spark-card">
-          <div class="spark-head"><strong style="color:#c4b5fd;">📡 إشغال الترددين (%)</strong><span class="mono" style="color:#cbd5e1;">2.4:${smp.w2_busy ?? '—'}% · 5G:${smp.w5_busy ?? '—'}%</span></div>
-          ${sparkBusy}
-        </div>
-      </div>
+      ${kvCards.length ? `<div class="kv-grid">${kvCards.join('')}</div>` : ''}
+      ${radioSectionHtml}
+      ${sparkSectionHtml}
       ${(() => {
         const ma = j.mikrotik_ap || {};
         const users = ma.mt_users || [];
@@ -2174,6 +2213,7 @@ async function openMtWebProxy(ip, wantUserman) {
     }
     const targetUrl = wantUserman ? (j.userman_url || ('/p/' + encodeURIComponent(ip) + '/userman')) : (j.webfig_url || ('/p/' + encodeURIComponent(ip) + '/'));
     if (win) {
+      try { win.opener = null; } catch (_) {}
       win.location.href = targetUrl;
     } else {
       window.open(targetUrl, '_blank', 'noopener');
