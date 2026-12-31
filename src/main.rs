@@ -270,7 +270,36 @@ impl AppState {
     fn is_proxy_allowed(&self, sess: &Option<SessionData>) -> bool {
         is_logged_in(sess) && (is_root(sess) || self.is_proxy_allowed_for_admin())
     }
+    fn proxy_role_cache() -> &'static std::sync::Mutex<HashMap<String, (Option<&'static str>, std::time::Instant)>> {
+        static PROXY_ROLE_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<HashMap<String, (Option<&'static str>, std::time::Instant)>>,
+        > = std::sync::OnceLock::new();
+        PROXY_ROLE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+    }
+    fn clear_fleet_proxy_cache() {
+        if let Ok(mut guard) = Self::proxy_role_cache().lock() {
+            guard.clear();
+        }
+    }
     fn find_fleet_proxy_role(&self, ip: &str) -> Option<&'static str> {
+        let cache = Self::proxy_role_cache();
+        if let Ok(guard) = cache.lock() {
+            if let Some((role, ts)) = guard.get(ip) {
+                if ts.elapsed() < Duration::from_secs(20) {
+                    return *role;
+                }
+            }
+        }
+        let resolved = self.resolve_fleet_proxy_role_uncached(ip);
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() > 512 {
+                guard.clear();
+            }
+            guard.insert(ip.to_string(), (resolved, std::time::Instant::now()));
+        }
+        resolved
+    }
+    fn resolve_fleet_proxy_role_uncached(&self, ip: &str) -> Option<&'static str> {
         let mt_raw = self.db.get_setting("mikrotik_settings", "{}");
         if let Ok(mt_cfg) = serde_json::from_str::<Value>(&mt_raw) {
             if mt_cfg.get("dist_ip").and_then(|v| v.as_str()).unwrap_or("").trim() == ip {
@@ -3098,6 +3127,7 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         "admin_bypass_devices": saved_bypass,
     });
     state.db.set_setting("mikrotik_settings", &mt_obj.to_string());
+    AppState::clear_fleet_proxy_cache();
     state.poll_notify.notify_one();
     Json(json!({
         "ok": true,
@@ -3792,6 +3822,9 @@ async fn api_mt_settings_get(State(state): State<Arc<AppState>>, headers: Header
         o.insert("api_pass".to_string(), json!(""));
         o.remove("api_pass_enc");
         o.insert("lb_routers".to_string(), json!(state.db.get_lb_routers(false)));
+        let sel_wans: Value = serde_json::from_str(&state.db.get_setting("setup_selected_wans", "[]")).unwrap_or_else(|_| json!([]));
+        o.insert("selected_wans".to_string(), sel_wans);
+        o.insert("estiraha_vlans".to_string(), json!(state.db.get_estiraha_vlans()));
     }
     Json(json!({"ok": true, "settings": cfg})).into_response()
 }
@@ -6912,6 +6945,22 @@ async fn proxy_device_inner(
     };
 
     let method = req.method().as_str().to_string();
+    let is_xhr = headers.get("x-requested-with").is_some()
+        || headers
+            .get("accept")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_ascii_lowercase().contains("json"))
+            .unwrap_or(false)
+        || headers
+            .get("sec-fetch-mode")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.eq_ignore_ascii_case("cors"))
+            .unwrap_or(false);
+    let client_accepts_gzip = headers
+        .get("accept-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false);
     let query = req
         .uri()
         .query()
@@ -6921,6 +6970,19 @@ async fn proxy_device_inner(
     let port = tgt.port.unwrap_or(80);
     let port_part = if port == 80 { String::new() } else { format!(":{}", port) };
     let clean_rest = rest.trim_start_matches('/');
+    let is_raw_jsproxy = clean_rest == "jsproxy" || clean_rest.starts_with("jsproxy/");
+    let low_rest = clean_rest.to_ascii_lowercase();
+    let is_static_asset = !is_raw_jsproxy
+        && (low_rest.ends_with(".js")
+            || low_rest.ends_with(".css")
+            || low_rest.ends_with(".png")
+            || low_rest.ends_with(".gif")
+            || low_rest.ends_with(".jpg")
+            || low_rest.ends_with(".jpeg")
+            || low_rest.ends_with(".ico")
+            || low_rest.ends_with(".svg")
+            || low_rest.ends_with(".woff")
+            || low_rest.ends_with(".woff2"));
     let upstream_url = format!("http://{}{}/{}{}", tgt.ip, port_part, clean_rest, query);
 
     let mut fwd_headers: Vec<(String, String)> = Vec::new();
@@ -6968,15 +7030,31 @@ async fn proxy_device_inner(
     };
 
     let url_clone = upstream_url.clone();
+    let method_for_block = method.clone();
     let up_res = tokio::task::spawn_blocking(move || {
-        proxy::execute_upstream_http(&method, &url_clone, fwd_headers, req_bytes)
+        proxy::execute_upstream_http(&method_for_block, &url_clone, fwd_headers, req_bytes, is_raw_jsproxy)
     })
     .await;
 
     let up = match up_res {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return proxy_forbidden_html("تعذر الوصول لواجهة الجهاز", &e),
-        Err(e) => return proxy_forbidden_html("خطأ داخلي في النفق", &format!("{}", e)),
+        Ok(Err(e)) => {
+            if method != "GET" || is_raw_jsproxy || is_xhr {
+                let code = if e.to_ascii_lowercase().contains("timed out") || e.to_ascii_lowercase().contains("timeout") {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                return json_err(code, &e);
+            }
+            return proxy_forbidden_html("تعذر الوصول لواجهة الجهاز", &e);
+        }
+        Err(e) => {
+            if method != "GET" || is_raw_jsproxy || is_xhr {
+                return json_err(StatusCode::BAD_GATEWAY, &format!("خطأ داخلي في النفق: {}", e));
+            }
+            return proxy_forbidden_html("خطأ داخلي في النفق", &format!("{}", e));
+        }
     };
 
     let ctype = up
@@ -6986,17 +7064,28 @@ async fn proxy_device_inner(
         .map(|(_, v)| v.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let out_body: Vec<u8> = if ctype.contains("text/html") {
+    let (out_body, body_modified, recompressed_gzip): (Vec<u8>, bool, bool) = if is_raw_jsproxy || up.status == 304 {
+        (up.body, false, false)
+    } else if ctype.contains("text/html") || ctype.contains("text/css") || ctype.contains("javascript") {
         let s = String::from_utf8_lossy(&up.body);
-        proxy::rewrite_html(&s, &tgt).into_bytes()
-    } else if ctype.contains("text/css") {
-        let s = String::from_utf8_lossy(&up.body);
-        proxy::rewrite_css(&s, &tgt).into_bytes()
-    } else if ctype.contains("javascript") {
-        let s = String::from_utf8_lossy(&up.body);
-        proxy::rewrite_js_paths(&s, &tgt).into_bytes()
+        let rewritten = if ctype.contains("text/html") {
+            proxy::rewrite_html(&s, &tgt).into_bytes()
+        } else if ctype.contains("text/css") {
+            proxy::rewrite_css(&s, &tgt).into_bytes()
+        } else {
+            proxy::rewrite_js_paths(&s, &tgt).into_bytes()
+        };
+        if client_accepts_gzip && rewritten.len() > 2048 {
+            if let Some(gz) = proxy::gzip_bytes(&rewritten) {
+                (gz, true, true)
+            } else {
+                (rewritten, true, false)
+            }
+        } else {
+            (rewritten, true, false)
+        }
     } else {
-        up.body
+        (up.body, false, false)
     };
 
     let status = StatusCode::from_u16(up.status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -7005,8 +7094,14 @@ async fn proxy_device_inner(
         let low = k.to_ascii_lowercase();
         if matches!(
             low.as_str(),
-            "content-length" | "transfer-encoding" | "connection" | "content-encoding" | "x-frame-options" | "content-security-policy"
+            "content-length" | "transfer-encoding" | "connection" | "x-frame-options" | "content-security-policy"
         ) {
+            continue;
+        }
+        if low == "content-encoding" && body_modified {
+            continue;
+        }
+        if low == "cache-control" && is_static_asset && up.status == 200 {
             continue;
         }
         if low == "location" {
@@ -7029,6 +7124,14 @@ async fn proxy_device_inner(
         ) {
             builder = builder.header(hn, hv);
         }
+    }
+    if recompressed_gzip {
+        builder = builder
+            .header(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"))
+            .header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    if is_static_asset && up.status == 200 {
+        builder = builder.header(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
     }
 
     if let Ok(p_ck) = HeaderValue::from_str(&format!("alqanas_proxy_last={}; Path=/; SameSite=Lax", tgt.raw)) {

@@ -122,12 +122,51 @@ async function saveApCredsModal(){
   msg.textContent = j.ok ? ('✓ تم الحفظ بنجاح (' + (j.count||0) + ' كلمة مرور)') : (j.error || 'فشل الحفظ');
 }
 
-function mtLbRowHtml(name, ip){
-  return `<div class="mts-lb-row" style="display:grid;grid-template-columns:120px 1fr auto;gap:6px;align-items:center;">
+let _mtsPrevLbs = [];
+let _mtsEstSelected = new Set();
+let _mtsWanSelected = new Set();
+let _mtsEstDiscovered = [];
+let _mtsWanDiscovered = [];
+let _mtsVlansTouched = false;
+let _mtsWansTouched = false;
+
+function mtLbRowHtml(name, ip, idVal = ''){
+  return `<div class="mts-lb-row" data-id="${_aqShEsc(idVal)}" style="display:grid;grid-template-columns:120px 1fr auto;gap:6px;align-items:center;">
     <input type="text" class="mts-lb-name" value="${_aqShEsc(name)}" placeholder="LB-1" style="padding:7px 9px;border-radius:8px;border:1px solid var(--border-strong,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9)">
     <input type="text" class="mts-lb-ip mono" value="${_aqShEsc(ip)}" placeholder="192.168.254.1" style="padding:7px 9px;border-radius:8px;border:1px solid var(--border-strong,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9);direction:ltr">
     <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">✕</button>
   </div>`;
+}
+function renderMtsEstWanBoxes(){
+  const estBox = document.getElementById('mtsEstList');
+  if(estBox){
+    const allEst = Array.from(new Set([..._mtsEstSelected, ..._mtsEstDiscovered]));
+    estBox.innerHTML = allEst.length
+      ? allEst.map(n => `<label style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-inset,#0b1220);border:1px solid var(--border-strong,#334155);font-size:11.5px;cursor:pointer;direction:ltr;font-family:var(--font-mono);">
+          <input type="checkbox" class="mts-est-chk" value="${_aqShEsc(n)}" ${_mtsEstSelected.has(n)?'checked':''} onchange="if(this.checked)_mtsEstSelected.add(this.value);else _mtsEstSelected.delete(this.value);_mtsVlansTouched=true;">
+          <span>${_aqShEsc(n)}</span>
+        </label>`).join('')
+      : '<span style="font-size:11.5px;color:#64748b;">لم تُحدد واجهات استراحة بعد — أضف اسماً يدوياً أو اضغط اكتشاف الواجهات.</span>';
+  }
+  const wanBox = document.getElementById('mtsWanList');
+  if(wanBox){
+    const allWan = Array.from(new Set([..._mtsWanSelected, ..._mtsWanDiscovered]));
+    wanBox.innerHTML = allWan.length
+      ? allWan.map(n => `<label style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-inset,#0b1220);border:1px solid var(--border-strong,#334155);font-size:11.5px;cursor:pointer;direction:ltr;font-family:var(--font-mono);">
+          <input type="checkbox" class="mts-wan-chk" value="${_aqShEsc(n)}" ${_mtsWanSelected.has(n)?'checked':''} onchange="if(this.checked)_mtsWanSelected.add(this.value);else _mtsWanSelected.delete(this.value);_mtsWansTouched=true;">
+          <span>${_aqShEsc(n)}</span>
+        </label>`).join('')
+      : '<span style="font-size:11.5px;color:#64748b;">لم تُحدد خطوط دمج مخصصة بعد (تلقائي/من الاكتشاف).</span>';
+  }
+}
+function mtsAddManualTag(kind){
+  const inp = document.getElementById(kind === 'est' ? 'mtsEstManual' : 'mtsWanManual');
+  const val = (inp ? inp.value : '').trim();
+  if(!val) return;
+  if(kind === 'est'){ _mtsEstSelected.add(val); _mtsVlansTouched = true; }
+  else { _mtsWanSelected.add(val); _mtsWansTouched = true; }
+  inp.value = '';
+  renderMtsEstWanBoxes();
 }
 async function openMtSettingsModal(){
   const modal = document.getElementById('mtSettingsModal');
@@ -140,9 +179,17 @@ async function openMtSettingsModal(){
     if(!j.ok){ box.innerHTML = 'تعذر الجلب'; return; }
     const s = j.settings || {};
     const admTxt = (s.admin_bypass_devices || []).map(a => `${a.mac} | ${a.label}${a.local_only ? ' | local' : ''}`).join('\n');
-    const lbs = (Array.isArray(s.load_balancers) && s.load_balancers.length)
-      ? s.load_balancers : (s.lb_ip ? [{name: 'LB-1', ip: s.lb_ip}] : []);
-    const lbRowsHtml = lbs.map(lb => mtLbRowHtml(lb.name || 'LB', lb.ip || '')).join('');
+    const rawLbs = (Array.isArray(s.lb_routers) && s.lb_routers.length)
+      ? s.lb_routers
+      : ((Array.isArray(s.load_balancers) && s.load_balancers.length) ? s.load_balancers : (s.lb_ip ? [{id:'lb1', name: 'راوتر الدمج الرئيسي', ip: s.lb_ip}] : []));
+    _mtsPrevLbs = rawLbs;
+    _mtsEstSelected = new Set(Array.isArray(s.estiraha_vlans) ? s.estiraha_vlans : []);
+    _mtsWanSelected = new Set(Array.isArray(s.selected_wans) ? s.selected_wans : []);
+    _mtsEstDiscovered = [];
+    _mtsWanDiscovered = [];
+    _mtsVlansTouched = false;
+    _mtsWansTouched = false;
+    const lbRowsHtml = rawLbs.map((lb, idx) => mtLbRowHtml(lb.name || ('LB-' + (idx + 1)), lb.ip || '', lb.id || ('lb' + (idx + 1)))).join('');
     box.innerHTML = `
       <div class="aq-sh-grid">
         <label class="aq-sh-fld">IP راوتر التوزيع (v6)<input type="text" id="mtsDistIp" value="${_aqShEsc(s.dist_ip || '')}" dir="ltr"></label>
@@ -156,7 +203,7 @@ async function openMtSettingsModal(){
       <div class="aq-sh-panel">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
           <strong style="font-size:12.5px;">راوترات الدمج (Multi-LB)</strong>
-          <button type="button" class="btn btn-sm" onclick="document.getElementById('mtsLbList').insertAdjacentHTML('beforeend', mtLbRowHtml('LB-'+(document.querySelectorAll('.mts-lb-row').length+1), ''))">+ إضافة راوتر دمج</button>
+          <button type="button" class="btn btn-sm" onclick="const n=document.querySelectorAll('.mts-lb-row').length+1; document.getElementById('mtsLbList').insertAdjacentHTML('beforeend', mtLbRowHtml('LB-'+n, '', 'lb'+n))">+ إضافة راوتر دمج</button>
         </div>
         <div id="mtsLbList" style="display:flex;flex-direction:column;gap:6px;">${lbRowsHtml}</div>
       </div>
@@ -166,6 +213,26 @@ async function openMtSettingsModal(){
         <button type="button" class="btn btn-indigo btn-sm" onclick="mtGenScriptNow()">📋 سكربت تهيئة المايكروتيك</button>
       </div>
       <div id="mtsToolsOut" style="margin-top:8px;"></div>
+      <div class="aq-sh-panel" style="margin-top:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <strong style="font-size:12.2px;color:#fbbf24;">استثناء الاستراحات / الواجهات غير المشتركة (estiraha_vlans)</strong>
+          <div style="display:flex;gap:5px;">
+            <input type="text" id="mtsEstManual" placeholder="اسم واجهة/VLAN" style="width:130px;padding:4px 7px;font-size:11.5px;border-radius:7px;border:1px solid var(--border-strong,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9);direction:ltr;">
+            <button type="button" class="btn btn-sm" onclick="mtsAddManualTag('est')">+ إضافة</button>
+          </div>
+        </div>
+        <div id="mtsEstList" style="display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;"></div>
+      </div>
+      <div class="aq-sh-panel" style="margin-top:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <strong style="font-size:12.2px;color:#38bdf8;">خطوط الدمج المحددة (selected_wans)</strong>
+          <div style="display:flex;gap:5px;">
+            <input type="text" id="mtsWanManual" placeholder="pppoe-out1 / WAN" style="width:130px;padding:4px 7px;font-size:11.5px;border-radius:7px;border:1px solid var(--border-strong,#334155);background:var(--surface-inset,#0b1220);color:var(--text,#f1f5f9);direction:ltr;">
+            <button type="button" class="btn btn-sm" onclick="mtsAddManualTag('wan')">+ إضافة</button>
+          </div>
+        </div>
+        <div id="mtsWanList" style="display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;"></div>
+      </div>
       <div class="aq-sh-fld" style="margin-top:10px;">
         <span>أجهزة الإدارة (بدون حساب — MAC | الاسم):</span>
         <textarea id="mtsAdmins" rows="5" style="direction:ltr;font-family:monospace;font-size:12px;">${_aqShEsc(admTxt)}</textarea>
@@ -174,29 +241,61 @@ async function openMtSettingsModal(){
         <button type="button" class="btn" onclick="closeMtSettingsModal()">إلغاء</button>
         <button type="button" class="btn btn-emerald" onclick="saveMtSettingsForm()">💾 حفظ وتحديث القراءة الآن</button>
       </div>`;
+    renderMtsEstWanBoxes();
   }catch(e){ box.innerHTML = `<div style="color:#fca5a5;">خطأ: ${_aqShEsc(e)}</div>`; }
 }
 async function mtDiscoverIfacesNow(){
   const out = document.getElementById('mtsToolsOut');
-  out.innerHTML = '<div style="font-size:12px;color:#38bdf8;">جاري اكتشاف الواجهات من راوتر التوزيع...</div>';
+  out.innerHTML = '<div style="font-size:12px;color:#38bdf8;">جاري اكتشاف الواجهات من راوترات التوزيع والدمج...</div>';
   try{
-    const r = await fetch('/api/setup/mikrotik/verify_and_locate', {
-      method:'POST', headers: _aqShHdrs(true),
-      body: JSON.stringify({
-        ip: document.getElementById('mtsDistIp').value.trim(),
-        dist_ip: document.getElementById('mtsDistIp').value.trim(),
-        snmp_community: document.getElementById('mtsComm').value.trim() || 'public',
-        api_port: Number(document.getElementById('mtsPort').value)||8728,
-        api_user: document.getElementById('mtsUser').value.trim(),
-        api_pass: document.getElementById('mtsPass').value
-      })
-    });
-    const j = await r.json();
-    if(!j.ok){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(j.error||'تعذر الاكتشاف')}</div>`; return; }
-    const vlans = j.vlans || j.interfaces || [];
+    const distIp = document.getElementById('mtsDistIp').value.trim();
+    const firstLbEl = document.querySelector('.mts-lb-row .mts-lb-ip');
+    const lbIp = firstLbEl ? firstLbEl.value.trim() : '';
+    const comm = document.getElementById('mtsComm').value.trim() || 'public';
+    const port = Number(document.getElementById('mtsPort').value)||8728;
+    const user = document.getElementById('mtsUser').value.trim();
+    const pass = document.getElementById('mtsPass').value;
+
+    let distVlans = [];
+    let wanIfaces = [];
+    let errs = [];
+    if(distIp){
+      const r = await fetch('/api/setup/mikrotik/verify_and_locate', {
+        method:'POST', headers: _aqShHdrs(true),
+        body: JSON.stringify({ ip: distIp, dist_ip: distIp, snmp_community: comm, api_port: port, api_user: user, api_pass: pass, role: 'distribution' })
+      });
+      const j = await r.json();
+      if(j.ok){
+        distVlans = (j.vlans || j.interfaces || []).map(v => typeof v==='string'?v:(v.name||'')).filter(Boolean);
+        _mtsEstDiscovered = Array.from(new Set([..._mtsEstDiscovered, ...distVlans]));
+        if(Array.isArray(j.wan_ifaces) && !lbIp){
+          wanIfaces = j.wan_ifaces.map(w => typeof w==='string'?w:(w.name||'')).filter(Boolean);
+          _mtsWanDiscovered = Array.from(new Set([..._mtsWanDiscovered, ...wanIfaces]));
+        }
+      } else { errs.push(j.error || 'تعذر قراءة التوزيع'); }
+    }
+    if(lbIp && lbIp !== distIp){
+      const r2 = await fetch('/api/setup/mikrotik/verify_and_locate', {
+        method:'POST', headers: _aqShHdrs(true),
+        body: JSON.stringify({ ip: lbIp, api_port: port, api_user: user, api_pass: pass, role: 'lb' })
+      });
+      const j2 = await r2.json();
+      if(j2.ok){
+        wanIfaces = (j2.wan_ifaces || []).map(w => typeof w==='string'?w:(w.name||'')).filter(Boolean);
+        _mtsWanDiscovered = Array.from(new Set([..._mtsWanDiscovered, ...wanIfaces]));
+      } else { errs.push(j2.error || 'تعذر قراءة الدمج'); }
+    }
+    _mtsVlansTouched = true;
+    if(_mtsWanDiscovered.length || _mtsWanSelected.size) _mtsWansTouched = true;
+    renderMtsEstWanBoxes();
+    if(!distVlans.length && !wanIfaces.length && errs.length){
+      out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(errs.join(' | '))}</div>`;
+      return;
+    }
     out.innerHTML = `<div class="aq-sh-panel">
-      <strong style="color:var(--ok-fg,#34d399);">✓ تم الاتصال — الواجهات المكتشفة (${vlans.length}):</strong>
-      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${vlans.slice(0,80).map(v => `<span class="badge" style="direction:ltr;font-family:var(--font-mono);">${_aqShEsc(typeof v==='string'?v:(v.name||JSON.stringify(v)))}</span>`).join('')}</div>
+      <strong style="color:var(--ok-fg,#34d399);">✓ تم الاكتشاف (${distVlans.length} VLAN / واجهة توزيع · ${wanIfaces.length} خط دمج):</strong>
+      <div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;">اختر واجهات الاستراحة أو خطوط الدمج من مربعات الاختيار أدناه ثم اضغط حفظ.</div>
+      ${errs.length ? `<div style="font-size:11px;color:#fbbf24;margin-top:3px;">${_aqShEsc(errs.join(' | '))}</div>` : ''}
     </div>`;
   }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(e)}</div>`; }
 }
@@ -269,21 +368,42 @@ async function saveMtSettingsForm(){
     const local_only = ['local','local_only','true','1','yes'].includes(flagRaw);
     if(mac) adms.push({mac, label, local_only});
   }
-  const lbs = [];
-  document.querySelectorAll('.mts-lb-row').forEach(r => {
-    const name = (r.querySelector('.mts-lb-name').value || 'LB').trim();
+  const apiPort = Number(document.getElementById('mtsPort').value) || 8728;
+  const apiUser = document.getElementById('mtsUser').value.trim();
+  const apiPass = document.getElementById('mtsPass').value;
+  const estVlans = Array.from(_mtsEstSelected);
+  const estSet = new Set(estVlans);
+  const selWans = Array.from(_mtsWanSelected).filter(w => !estSet.has(w));
+  const lbRouters = [];
+  document.querySelectorAll('.mts-lb-row').forEach((r, idx) => {
+    const idVal = (r.dataset.id || ('lb' + (idx + 1))).trim();
+    const name = (r.querySelector('.mts-lb-name').value || ('LB-' + (idx + 1))).trim();
     const ip = (r.querySelector('.mts-lb-ip').value || '').trim();
-    if(ip) lbs.push({name, ip});
+    const prevMatch = _mtsPrevLbs.find(p => (p.id && p.id === idVal) || p.ip === ip) || {};
+    const rowWans = (idx === 0 && _mtsWansTouched) ? selWans : (Array.isArray(prevMatch.selected_wans) ? prevMatch.selected_wans : []);
+    if(ip) lbRouters.push({
+      id: idVal,
+      name,
+      ip,
+      api_port: prevMatch.api_port || apiPort,
+      api_user: prevMatch.api_user || apiUser,
+      api_pass: prevMatch.api_pass || apiPass,
+      selected_wans: rowWans
+    });
   });
   const payload = {
     enabled: document.getElementById('mtsEnabled').checked,
     dist_ip: document.getElementById('mtsDistIp').value.trim(),
-    lb_ip: lbs.length ? lbs[0].ip : '',
-    load_balancers: lbs,
+    lb_ip: lbRouters.length ? lbRouters[0].ip : '',
+    lb_routers: lbRouters,
+    vlans_loaded: _mtsVlansTouched,
+    estiraha_vlans: estVlans,
+    wans_loaded: _mtsWansTouched,
+    selected_wans: selWans,
     snmp_community: document.getElementById('mtsComm').value.trim(),
-    api_port: Number(document.getElementById('mtsPort').value) || 8728,
-    api_user: document.getElementById('mtsUser').value.trim(),
-    api_pass: document.getElementById('mtsPass').value,
+    api_port: apiPort,
+    api_user: apiUser,
+    api_pass: apiPass,
     vlan_noise_floor_mbps: Number(document.getElementById('mtsNoise').value) || 0.05,
     admin_bypass_devices: adms,
   };

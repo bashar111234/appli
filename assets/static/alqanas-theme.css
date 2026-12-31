@@ -1494,6 +1494,21 @@ table.dev-cards-table td.ap-c-mob-line {
     font-size: 11.5px;
     min-height: 30px;
   }
+  .cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .ap-card {
+    padding: 9px 9px !important;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 7px !important;
+  }
+  .kpi {
+    padding: 8px 9px !important;
+    min-height: 82px !important;
+  }
 }
 
 /* ==================== Reduced Motion ==================== */

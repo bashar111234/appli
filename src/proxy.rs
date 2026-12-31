@@ -1,7 +1,9 @@
 use crate::config::validate_ipv4;
 use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use regex::{Captures, Regex};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -292,12 +294,48 @@ pub struct UpstreamResp {
     pub body: Vec<u8>,
 }
 
+static UPSTREAM_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn shared_upstream_agent() -> &'static ureq::Agent {
+    UPSTREAM_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(4))
+            .timeout_read(Duration::from_secs(45))
+            .timeout_write(Duration::from_secs(10))
+            .max_idle_connections(32)
+            .max_idle_connections_per_host(8)
+            .redirects(0)
+            .build()
+    })
+}
+
+pub fn gzip_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    let mut enc = GzEncoder::new(Vec::with_capacity(data.len() / 2), Compression::fast());
+    enc.write_all(data).ok()?;
+    enc.finish().ok()
+}
+
+pub fn is_text_content_type(ct: &str) -> bool {
+    let low = ct.to_ascii_lowercase();
+    low.contains("text/")
+        || low.contains("javascript")
+        || low.contains("ecmascript")
+        || low.contains("xml")
+        || low.contains("json")
+}
+
 fn maybe_gunzip_response(headers: &mut Vec<(String, String)>, body: Vec<u8>) -> Result<Vec<u8>, String> {
     let has_gzip_hdr = headers.iter().any(|(k, v)| {
         k.eq_ignore_ascii_case("content-encoding") && v.to_ascii_lowercase().contains("gzip")
     });
+    let ct = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    let is_text_ct = is_text_content_type(ct);
     let is_gzip_magic = body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b;
-    if !has_gzip_hdr && !is_gzip_magic {
+    if !has_gzip_hdr && !(is_text_ct && is_gzip_magic) {
         return Ok(body);
     }
     if !is_gzip_magic {
@@ -316,25 +354,25 @@ fn maybe_gunzip_response(headers: &mut Vec<(String, String)>, body: Vec<u8>) -> 
     Ok(out)
 }
 
-/// Executes one blocking HTTP proxy hop via `ureq` with redirect suppression and bounded body size.
+/// Executes one blocking HTTP proxy hop via pooled `ureq::Agent` with redirect suppression and bounded body size.
 pub fn execute_upstream_http(
     method: &str,
     upstream_url: &str,
     req_headers: Vec<(String, String)>,
     req_body: Vec<u8>,
+    raw_passthrough: bool,
 ) -> Result<UpstreamResp, String> {
     if req_body.len() > MAX_REQ_BYTES {
         return Err("حجم الطلب يتجاوز الحد المسموح".to_string());
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(4))
-        .timeout_read(Duration::from_secs(12))
-        .timeout_write(Duration::from_secs(8))
-        .redirects(0)
-        .build();
+    let agent = shared_upstream_agent();
 
     let mut req = agent.request(method, upstream_url);
-    req = req.set("Accept-Encoding", "gzip");
+    if raw_passthrough {
+        req = req.set("Accept-Encoding", "identity");
+    } else {
+        req = req.set("Accept-Encoding", "gzip");
+    }
     for (k, v) in req_headers {
         req = req.set(&k, &v);
     }
@@ -377,7 +415,20 @@ pub fn execute_upstream_http(
         }
     }
 
-    let decoded = maybe_gunzip_response(&mut out_headers, buf)?;
+    let decoded = if raw_passthrough {
+        buf
+    } else {
+        let ct = out_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        if is_text_content_type(ct) {
+            maybe_gunzip_response(&mut out_headers, buf)?
+        } else {
+            buf
+        }
+    };
 
     Ok(UpstreamResp {
         status,
@@ -494,7 +545,7 @@ mod tests {
         });
 
         let url = format!("http://127.0.0.1:{}/webfig/", port);
-        let res = execute_upstream_http("GET", &url, vec![], vec![]).unwrap();
+        let res = execute_upstream_http("GET", &url, vec![], vec![], false).unwrap();
         assert_eq!(res.status, 200);
         assert_eq!(
             String::from_utf8_lossy(&res.body),
@@ -505,5 +556,47 @@ mod tests {
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_maybe_gunzip_ignores_binary_without_gzip_header() {
+        let fake_binary = vec![0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef];
+        let mut hdrs = vec![("Content-Type".to_string(), "application/octet-stream".to_string())];
+        let out = maybe_gunzip_response(&mut hdrs, fake_binary.clone()).unwrap();
+        assert_eq!(out, fake_binary);
+    }
+
+    #[test]
+    fn test_raw_passthrough_jsproxy_and_gzip_bytes_roundtrip() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let raw_payload = vec![0x1f, 0x8b, 0x99, 0x01, 0x02, 0x03, 0x04];
+        let expected_payload = raw_payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).unwrap();
+            let req_str = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req_str.contains("accept-encoding: identity"));
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                raw_payload.len()
+            );
+            sock.write_all(hdr.as_bytes()).unwrap();
+            sock.write_all(&raw_payload).unwrap();
+        });
+
+        let url = format!("http://127.0.0.1:{}/jsproxy", port);
+        let res = execute_upstream_http("POST", &url, vec![], vec![1, 2, 3], true).unwrap();
+        assert_eq!(res.status, 200);
+        assert_eq!(res.body, expected_payload);
+        handle.join().unwrap();
+
+        let src = "var test = 1;".repeat(250);
+        let gz = gzip_bytes(src.as_bytes()).unwrap();
+        assert!(gz.len() < src.len());
     }
 }
