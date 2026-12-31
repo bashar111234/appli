@@ -1127,6 +1127,10 @@ impl MtRuntime {
     pub fn get_ap_enrichment(&self, ip: &str) -> Value {
         self.ap_enrichment.get(ip).cloned().unwrap_or_else(|| json!({}))
     }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 struct IfaceSnap {

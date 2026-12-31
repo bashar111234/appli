@@ -1974,11 +1974,25 @@ async fn page_noc(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
 }
 
 async fn serve_css() -> Response {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STATIC_CSS).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache, must-revalidate"),
+        ],
+        STATIC_CSS,
+    )
+        .into_response()
 }
 
 async fn serve_js() -> Response {
-    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], STATIC_JS).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache, must-revalidate"),
+        ],
+        STATIC_JS,
+    )
+        .into_response()
 }
 
 async fn serve_upload(State(state): State<Arc<AppState>>, Path(filename): Path<String>) -> Response {
@@ -3780,6 +3794,21 @@ async fn api_noc_poll_now(State(state): State<Arc<AppState>>, headers: HeaderMap
     state.poll_notify.notify_one();
     let pm = state.poll_meta.lock().unwrap();
     Json(json!({"ok": true, "meta": {"enabled": pm.enabled, "interval": pm.interval, "polling": pm.polling}})).into_response()
+}
+
+async fn api_noc_reset_consumption(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (sess, _) = get_or_csrf(&state, &headers);
+    if !check_csrf(&headers, &sess) { return json_err(StatusCode::FORBIDDEN, "CSRF rejected"); }
+    if let Err(e) = require_login_api(&sess) { return e; }
+    state.db.reset_consumption_and_telemetry();
+    if let Ok(mut rt) = state.mt_runtime.lock() {
+        rt.clear();
+    }
+    state.poll_notify.notify_one();
+    Json(json!({
+        "ok": true,
+        "message": "تم تصفير جميع قراءات الاستهلاك والعدّادات بنجاح — ستبدأ القراءة الجديدة من الصفر في الدورة القادمة"
+    })).into_response()
 }
 
 async fn api_noc_control(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -5600,6 +5629,7 @@ async fn main() {
         .route("/api/noc/device/:ip/fix_rollback", post(api_noc_device_fix_rollback))
         .route("/api/noc/repeater/save", post(api_noc_repeater_save))
         .route("/api/noc/poll_now", post(api_noc_poll_now))
+        .route("/api/noc/reset_consumption", post(api_noc_reset_consumption))
         .route("/api/noc/control", post(api_noc_control))
         .route("/noc/report/preview", get(page_noc_usage_report))
         .route("/noc/report/pdf", get(page_noc_usage_report))

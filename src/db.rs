@@ -2357,6 +2357,26 @@ impl Db {
         );
     }
 
+    pub fn reset_consumption_and_telemetry(&self) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute_batch(
+            "DELETE FROM raw_snmp_samples;
+             DELETE FROM snmp_rollups;
+             DELETE FROM snmp_state;
+             DELETE FROM snmp_samples;
+             DELETE FROM snmp_events;
+             DELETE FROM mikrotik_samples;
+             DELETE FROM mikrotik_wan_samples;
+             DELETE FROM mikrotik_admin_samples;
+             DELETE FROM mikrotik_wan_events;
+             DELETE FROM mikrotik_rollups;
+             DELETE FROM mikrotik_daily_rollup;
+             DELETE FROM mikrotik_wan_daily_rollup;
+             DELETE FROM mikrotik_admin_daily_rollup;
+             VACUUM;",
+        );
+    }
+
     pub fn bump_vendor_counter(&self, key: &str, delta: i64) -> i64 {
         let cur = self.get_setting(key, "0").parse::<i64>().unwrap_or(0);
         let next = cur.saturating_add(delta);
