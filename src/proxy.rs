@@ -302,8 +302,8 @@ fn shared_upstream_agent() -> &'static ureq::Agent {
             .timeout_connect(Duration::from_secs(4))
             .timeout_read(Duration::from_secs(45))
             .timeout_write(Duration::from_secs(10))
-            .max_idle_connections(32)
-            .max_idle_connections_per_host(8)
+            .max_idle_connections(0)
+            .max_idle_connections_per_host(0)
             .redirects(0)
             .build()
     })
@@ -367,7 +367,7 @@ pub fn execute_upstream_http(
     }
     let agent = shared_upstream_agent();
 
-    let mut req = agent.request(method, upstream_url);
+    let mut req = agent.request(method, upstream_url).set("Connection", "close");
     if raw_passthrough {
         req = req.set("Accept-Encoding", "identity");
     } else {
