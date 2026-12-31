@@ -9,92 +9,75 @@
 <script src="/static/alqanas-theme.js"></script>
 <style>
   :root {
-    --diag-panel: rgba(17, 24, 39, 0.92);
-    --diag-card: #090e1a;
-    --diag-border: #2d3c59;
-    --diag-text: #f8fafc;
-    --diag-muted: #94a3b8;
-    --diag-input: #0f172a;
+    --diag-panel: var(--bg-surface);
+    --diag-card: var(--bg-subtle);
+    --diag-border: var(--border);
+    --diag-text: var(--ink-primary);
+    --diag-muted: var(--ink-secondary);
+    --diag-input: var(--input-bg);
   }
   [data-theme="light"], body.light-mode {
-    --diag-panel: #ffffff;
-    --diag-card: #f1f5f9;
-    --diag-border: #cbd5e1;
-    --diag-text: #0f172a;
-    --diag-muted: #475569;
-    --diag-input: #ffffff;
+    --diag-panel: var(--bg-surface);
+    --diag-card: var(--bg-subtle);
+    --diag-border: var(--border);
+    --diag-text: var(--ink-primary);
+    --diag-muted: var(--ink-secondary);
+    --diag-input: var(--input-bg);
   }
-  * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 0 0 72px 0;
-    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+    margin: 0; padding: 0;
+    font-family: var(--font-ui);
     color: var(--diag-text); min-height: 100vh;
   }
-  .diag-wrap { max-width: 1240px; margin: 0 auto; padding: 14px; }
-  .topbar {
-    display: flex; justify-content: space-between; align-items: center;
-    flex-wrap: wrap; gap: 10px; margin-bottom: 14px;
-    padding: 12px 18px; border-radius: 14px;
-    background: var(--diag-panel); border: 1px solid var(--diag-border);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  }
-  .diag-title { font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 9px; }
+  .diag-wrap { max-width: 1320px; width: 100%; margin: 0 auto; }
+  .diag-title { font-size: 16.5px; font-weight: 800; display: flex; align-items: center; gap: 9px; }
   .diag-sub { font-size: 11.5px; color: var(--diag-muted); font-weight: 500; }
   .diag-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
-  .sbtn {
-    padding: 7px 13px; border-radius: 9px; border: 1px solid transparent; cursor: pointer;
-    font-size: 12.5px; font-weight: 700; background: #0ea5e9; color: #fff;
-    text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
-    transition: opacity .15s ease, transform .1s ease;
-  }
-  .sbtn:hover { opacity: 0.92; }
-  .sbtn:active { transform: scale(0.97); }
-  .sbtn.alt { background: #1e293b; color: #f8fafc; border-color: #334155; }
-  [data-theme="light"] .sbtn.alt { background: #e2e8f0; color: #0f172a; border-color: #cbd5e1; }
-  .sbtn.warn { background: #d97706; color: #fff; }
-  .sbtn.del { background: #dc2626; color: #fff; }
-  .sbtn.ok { background: #059669; color: #fff; }
-  .sbtn.indigo { background: #4f46e5; color: #fff; }
 
   .diag-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
   .dtab {
-    padding: 9px 16px; border-radius: 10px; border: 1px solid var(--diag-border);
-    background: var(--diag-panel); color: var(--diag-text); cursor: pointer;
-    font-weight: 700; font-size: 13px; transition: all .15s ease;
+    padding: 9px 16px; border-radius: var(--radius-sm); border: 1px solid var(--diag-border);
+    background: var(--diag-panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    color: var(--diag-text); cursor: pointer; font-family: inherit;
+    font-weight: 700; font-size: 13px;
+    transition-property: background-color, border-color, color, transform; transition-duration: 150ms;
   }
-  .dtab.active { background: #059669; color: #fff; border-color: #10b981; }
+  .dtab:hover { border-color: var(--accent); }
+  .dtab:active { transform: scale(0.97); }
+  .dtab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   .dpanel {
-    background: var(--diag-panel); border: 1px solid var(--diag-border);
-    border-radius: 14px; padding: 15px; margin-bottom: 14px;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+    background: var(--diag-panel); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--diag-border); border-radius: var(--radius-lg);
+    padding: 16px 18px; margin-bottom: 14px; box-shadow: var(--shadow-glass);
   }
   .dpanel-head {
     display: flex; justify-content: space-between; align-items: center;
-    flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
   }
-  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .kpi-box {
-    padding: 13px; border-radius: 12px; background: var(--diag-panel);
-    border: 1px solid var(--diag-border); text-align: center;
+    padding: 13px 15px; border-radius: 12px; background: var(--diag-panel);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--diag-border); border-top: 3px solid var(--accent);
+    text-align: center; box-shadow: var(--shadow-glass);
   }
-  .kpi-num { font-size: 23px; font-weight: 800; color: #38bdf8; }
-  [data-theme="light"] .kpi-num { color: #0284c7; }
-  .kpi-lbl { font-size: 12px; color: var(--diag-muted); margin-top: 3px; }
+  .kpi-num { font-size: 22px; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .kpi-lbl { font-size: 12px; color: var(--diag-muted); margin-top: 3px; font-weight: 700; }
 
   .proto-banner {
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
-    padding: 10px 14px; border-radius: 11px; margin-bottom: 12px; font-size: 12.5px;
-    background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35);
+    padding: 11px 15px; border-radius: var(--radius-md); margin-bottom: 12px; font-size: 12.5px;
+    background: var(--ok-bg); border: 1px solid var(--ok-border); border-right: 4px solid var(--ok-solid);
   }
 
   .vcard {
-    border-radius: 12px; padding: 13px 14px; margin-bottom: 10px;
-    border-right: 4px solid #0ea5e9; background: var(--diag-card);
+    border-radius: var(--radius-md); padding: 13px 14px; margin-bottom: 10px;
+    border-right: 4px solid var(--accent); background: var(--diag-card);
     border-top: 1px solid var(--diag-border);
     border-bottom: 1px solid var(--diag-border);
     border-left: 1px solid var(--diag-border);
   }
-  .vcard.CRITICAL { border-right-color: #ef4444; }
+  .vcard.CRITICAL { border-right-color: #ef4444; background: var(--crit-bg); }
   .vcard.WARNING { border-right-color: #f59e0b; }
   .vcard.INFO { border-right-color: #10b981; }
   .vhead { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; font-weight: 700; font-size: 14px; }
@@ -150,29 +133,125 @@
 </head>
 <body>
 <div id="alqanasBg" class="alqanas-bg-dark"></div>
-<div class="diag-wrap">
+<div class="app-shell">
+  <div id="railBackdrop" class="rail-backdrop" onclick="alqanasCloseRail()"></div>
+  <aside id="commandRail" class="command-rail no-print" aria-label="القائمة الرئيسية">
+    <div class="rail-header">
+      <div class="rail-brand">
+        <div class="aq-brand-mark" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+        </div>
+        <div style="min-width:0">
+          <h2 class="rail-title">منظومة القناص</h2>
+          <p class="rail-sub">أعطال الشبكة والصناديق</p>
+        </div>
+      </div>
+      <button type="button" class="rail-close-btn" onclick="alqanasCloseRail()" aria-label="إغلاق القائمة">
+        <svg class="icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <nav class="rail-nav">
+      <div class="rail-section-lbl">التنقل الرئيسي</div>
+      <a class="nav-item" href="/">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>لوحة الإدارة والفحص</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/noc">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span>المراقبة الحية</span>
+        </span>
+      </a>
+      <a class="nav-item active" href="/diag">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <span>الأعطال والصناديق</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/setup">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
+          <span>معالج الإعداد</span>
+        </span>
+      </a>
+
+      <div class="rail-section-lbl">الإعدادات والتقارير</div>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openMtSettingsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
+          <span>إعدادات المايكروتيك</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openApCredsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <span>كلمات مرور الأكسسات</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); exportPdfReport()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+          <span>طباعة تقرير</span>
+        </span>
+      </button>
+      {% if is_root %}
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); exportJsonReport()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>تصدير JSON</span>
+        </span>
+      </button>
+      {% endif %}
+      <a class="nav-item" href="/manual/preview" target="_blank">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>دليل الاستخدام</span>
+        </span>
+      </a>
+    </nav>
+
+    <div class="rail-footer">
+      <div class="rail-footer-row">
+        <button type="button" class="aq-theme-btn" id="btnThemeToggle" onclick="toggleDiagTheme()" style="flex:1;justify-content:center">☀️ نهاري</button>
+        <a class="btn btn-danger btn-sm" href="/logout">خروج</a>
+      </div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar no-print">
+      <div class="topbar-right">
+        <button type="button" class="mobile-menu-btn" onclick="alqanasToggleRail()" aria-label="فتح القائمة">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <span class="aq-pulse" aria-hidden="true"></span>
+        <div style="min-width:0">
+          <h1 class="page-title">أعطال الشبكة وخريطة الصناديق</h1>
+          <div class="topbar-sub diag-sub" id="mtProtoSub">تحليل الأعطال التلقائي وربط الصناديق بمنافذ التوزيع</div>
+        </div>
+      </div>
+      <div class="topbar-meta diag-actions">
+        <a class="btn btn-emerald btn-sm aq-hide-mobile" href="/noc">المراقبة الحية</a>
+        <a class="btn btn-gray btn-sm aq-hide-mobile" href="/">الفحص والإصلاح</a>
+        <button class="btn btn-indigo btn-sm aq-hide-mobile" onclick="exportPdfReport()">طباعة تقرير</button>
+        <button type="button" class="aq-theme-btn" data-theme-toggle>
+          <span class="aq-theme-icon-slot" aria-hidden="true">
+            <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </span>
+          <span class="aq-theme-label"></span>
+        </button>
+        <a class="btn btn-danger btn-sm" href="/logout">خروج</a>
+      </div>
+    </header>
+
+<main class="main-content diag-wrap">
   <div class="print-only-hdr">
     <h2 style="margin:0 0 4px 0; color:#0284c7;">تقرير أعطال الشبكة وخريطة الصناديق — القناص NOC</h2>
     <div id="printMeta" style="font-size:12px; color:#475569;"></div>
-  </div>
-
-  <div class="topbar no-print">
-    <div>
-      <div class="diag-title">🩺 أعطال الشبكة وخريطة الصناديق</div>
-      <div class="diag-sub" id="mtProtoSub">تحليل الأعطال التلقائي وربط الصناديق بمنافذ التوزيع</div>
-    </div>
-    <div class="diag-actions">
-      <a class="sbtn ok" href="/noc">📡 المراقبة الحية</a>
-      <a class="sbtn alt" href="/">🛠️ الفحص والإصلاح</a>
-      <button class="sbtn alt" type="button" onclick="openMtSettingsModal()">🖧 المايكروتيك</button>
-      <button class="sbtn alt" type="button" onclick="openApCredsModal()">🔑 الأكسسات</button>
-      <button class="sbtn indigo" onclick="exportPdfReport()">📄 طباعة تقرير</button>
-      {% if is_root %}
-      <button class="sbtn alt" onclick="exportJsonReport()">⬇ JSON</button>
-      {% endif %}
-      <button class="sbtn alt" id="btnThemeToggle" onclick="toggleDiagTheme()">☀️ نهاري</button>
-      <a class="sbtn del" href="/logout">خروج</a>
-    </div>
   </div>
 
   <div class="proto-banner no-print">
@@ -292,9 +371,11 @@
       <div id="whiteListArea" style="margin-top:12px;"></div>
     </div>
   </div>
+</main>
+  </div>
 </div>
 
-<div class="fixed-footer">نظام القناص لإدارة ومراقبة الشبكات</div>
+<footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>
 
 <script>
 const CSRF_TOKEN = "{{ csrf_token }}";
@@ -361,6 +442,7 @@ function escapeHtml(v) {
 function applyDiagTheme(theme) {
   const t = (theme === 'light') ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', t);
+  document.documentElement.style.colorScheme = t;
   if (document.body) document.body.classList.toggle('light-mode', t === 'light');
   const bg = document.getElementById('alqanasBg');
   if (bg) bg.className = (t === 'light') ? 'alqanas-bg-light' : 'alqanas-bg-dark';
@@ -369,6 +451,11 @@ function applyDiagTheme(theme) {
 }
 
 function toggleDiagTheme() {
+  if (window.alqanasTheme) {
+    window.alqanasTheme.toggle();
+    applyDiagTheme(window.alqanasTheme.get());
+    return;
+  }
   const cur = document.documentElement.getAttribute('data-theme') || 'dark';
   const nxt = (cur === 'light') ? 'dark' : 'light';
   try { localStorage.setItem('alqanas_theme', nxt); localStorage.setItem('theme', nxt); } catch (e) {}
@@ -405,10 +492,10 @@ async function refreshAll() {
   ]);
   summaryData = sRes;
   topoData = tRes;
-  renderCoverageBanner(tRes);
-  renderSummary(sRes);
-  renderTopology(tRes);
-  renderWhitelist(tRes.whitelist || []);
+  try { renderCoverageBanner(tRes); } catch (e) { console.error('renderCoverageBanner err:', e); }
+  try { renderSummary(sRes); } catch (e) { console.error('renderSummary err:', e); }
+  try { renderTopology(tRes); } catch (e) { console.error('renderTopology err:', e); }
+  try { renderWhitelist(tRes.whitelist || []); } catch (e) { console.error('renderWhitelist err:', e); }
 }
 
 function renderCoverageBanner(t) {
@@ -507,7 +594,7 @@ function renderSummary(data) {
   const hl = document.getElementById('historyList');
   const hlAll = document.getElementById('historyAllList');
   const btnAll = document.getElementById('btnDiagHistAll');
-  const rawAll = d.history_all || hist;
+  const rawAll = data.history_all || hist;
   const renderHistRow = (h) => {
     const sev = safeSeverity(h.severity);
     const fi = faultInfo(h.fault_code, h.action || '');

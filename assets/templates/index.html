@@ -13,75 +13,59 @@
   position:fixed;inset:0;z-index:-1;background-size:cover;background-position:center;
   filter:brightness(.42);pointer-events:none;
 }
-body{min-height:100vh;padding:0 0 36px;margin:0}
-.wrap{max-width:1460px;margin:0 auto;padding:14px 16px 0;position:relative;z-index:1}
+body{min-height:100vh;padding:0;margin:0}
+.wrap{max-width:1480px;width:100%;margin:0 auto;position:relative;z-index:1}
 
-/* Sticky Glass Topbar — Unified with NOC */
-.topbar{
-  background:var(--topbar-bg);backdrop-filter:blur(12px);
-  border-bottom:1px solid var(--border-strong);
-  padding:11px 18px;box-shadow:var(--shadow-topbar);margin-bottom:0;
-  display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
-  position:sticky;top:0;z-index:40;
-}
 .brand-box{display:flex;align-items:center;gap:11px;min-width:0}
 .brand-logo{
-  width:38px;height:38px;border-radius:10px;object-fit:cover;background:var(--surface-inset);
-  border:1px solid var(--border-strong);outline:1px solid var(--logo-outline);outline-offset:-1px;flex-shrink:0;
+  width:38px;height:38px;border-radius:10px;object-fit:cover;background:var(--bg-subtle);
+  border:1px solid var(--border-strong);outline:1px solid var(--img-outline);outline-offset:-1px;flex-shrink:0;
 }
-.brand-title{font-size:1.06rem;font-weight:800;color:var(--brand-fg);display:flex;align-items:center;gap:8px}
-.brand-sub{font-size:.76rem;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums}
-.nav-btns{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.brand-title{font-size:1.04rem;font-weight:800;color:var(--ink-primary);display:flex;align-items:center;gap:8px}
+.brand-sub{font-size:.76rem;color:var(--ink-secondary);margin-top:2px;font-variant-numeric:tabular-nums}
 
-/* KPI Row (5 vibrant accent cards) */
-.kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:11px;margin-bottom:15px}
+/* KPI Row (Compact Dark Glass Cards) */
+.kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:13px}
 @media(max-width:980px){.kpi-grid{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:600px){.kpi-grid{grid-template-columns:repeat(2,1fr)}}
 .kpi-card{
-  background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;
-  padding:14px 16px;box-shadow:var(--shadow-card);border-right:3px solid var(--info-solid);
+  background:var(--bg-surface);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--border);border-radius:10px;
+  padding:10px 12px;box-shadow:var(--shadow-glass);border-right:3px solid var(--accent);
   cursor:pointer;position:relative;user-select:none;
-  transition:transform 150ms var(--ease-out),border-color 150ms ease,box-shadow 150ms ease;
+  transition-property:transform,border-color,background-color;transition-duration:150ms;transition-timing-function:var(--ease-out);
 }
-.kpi-card:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:var(--shadow-float)}
-.kpi-card:active{transform:translateY(0)}
+.kpi-card:hover{transform:translateY(-2px);border-color:var(--accent);background:var(--bg-elevated)}
+.kpi-card:active{transform:scale(0.98)}
 .kpi-card-hint{
-  position:absolute;top:10px;left:11px;font-size:.68rem;color:var(--muted);
-  border:1px solid var(--border);border-radius:99px;padding:1px 7px;background:var(--surface-inset);
+  position:absolute;top:10px;left:11px;font-size:.68rem;color:var(--ink-secondary);
+  border:1px solid var(--border);border-radius:6px;padding:1px 7px;background:var(--bg-subtle);
 }
-.kpi-card:hover .kpi-card-hint{color:var(--brand-fg);border-color:var(--accent)}
+.kpi-card:hover .kpi-card-hint{color:var(--accent);border-color:var(--accent)}
 .kpi-card.ok{border-right-color:var(--ok-solid)}
 .kpi-card.warn{border-right-color:var(--warn-solid)}
 .kpi-card.purple{border-right-color:var(--purple-solid)}
 .kpi-card:last-child{border-right-color:var(--cyan-fg)}
-.kpi-card .klbl{font-size:.79rem;color:var(--muted);font-weight:700}
-.kpi-card .kval{font-size:1.72rem;font-weight:800;margin-top:5px;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.1}
+.kpi-card .klbl{font-size:.78rem;color:var(--ink-secondary);font-weight:700}
+.kpi-card .kval{font-size:1.68rem;font-weight:800;margin-top:5px;color:var(--ink-primary);font-variant-numeric:tabular-nums;line-height:1.1}
 
-/* Cards & Forms (2-layer high contrast) */
-.card{
-  background:var(--surface);border:1px solid var(--border-strong);border-radius:16px;
-  padding:18px;box-shadow:var(--shadow-card);margin-bottom:15px;
-}
+/* Cards & Forms */
 .card-head{
   display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
   margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border);
 }
 .card-head h2{
-  font-size:1.02rem;font-weight:800;display:flex;align-items:center;gap:8px;margin:0;color:var(--text);
-  border-right:3px solid var(--ok-solid);padding-right:9px;
-}
-.sub-box{
-  background:var(--surface-inset);border:1px solid var(--border);border-radius:11px;
-  padding:14px;margin-bottom:12px;
+  font-size:1rem;font-weight:800;display:flex;align-items:center;gap:8px;margin:0;color:var(--ink-primary);
+  border-right:3px solid var(--accent);padding-right:9px;
 }
 .form-row{display:grid;grid-template-columns:1.2fr .65fr .65fr 1.8fr .75fr;gap:10px;align-items:end}
 @media(max-width:960px){.form-row{grid-template-columns:1fr 1fr}}
-label.fld{display:block;font-size:.78rem;color:var(--muted);margin-bottom:5px;font-weight:700}
+label.fld{display:block;font-size:.78rem;color:var(--ink-secondary);margin-bottom:5px;font-weight:700}
 input[type="text"],input[type="number"],input[type="password"],select{
-  width:100%;min-height:38px;padding:8px 11px;border-radius:var(--radius-sm);
-  border:1px solid var(--input-border);background:var(--input-bg);color:var(--text);font-size:.86rem;outline:none;
+  width:100%;min-height:40px;padding:8px 11px;border-radius:var(--radius-sm);
+  border:1px solid var(--input-border);background:var(--input-bg);color:var(--ink-primary);font-size:.86rem;outline:none;
 }
-input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px var(--brand-soft)}
+input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-tint)}
 
 /* 3-Stage Ops Bar */
 .ops-bar{
@@ -90,14 +74,14 @@ input:focus,select:focus{border-color:var(--input-focus);box-shadow:0 0 0 3px va
 }
 .chk-inline{
   display:inline-flex;align-items:center;gap:7px;font-size:.82rem;color:var(--text-2);font-weight:600;
-  background:var(--surface-inset);border:1px solid var(--border-strong);border-radius:var(--radius-sm);
-  padding:7px 12px;cursor:pointer;min-height:36px;
+  background:var(--bg-subtle);border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:7px 12px;cursor:pointer;min-height:38px;
 }
-.chk-inline input{width:15px;height:15px;accent-color:var(--warn-solid)}
+.chk-inline input{width:15px;height:15px;accent-color:var(--accent)}
 
 /* Progress & Live Log */
 .prog-wrap{background:var(--bar-track);border-radius:999px;height:8px;overflow:hidden;margin:10px 0}
-.prog-fill{height:100%;background:linear-gradient(90deg,var(--ok-solid),var(--cyan-fg));width:0;border-radius:999px;transition:width 240ms var(--ease-out)}
+.prog-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--ok-solid));width:0;border-radius:999px;transition-property:width;transition-duration:240ms;transition-timing-function:var(--ease-out)}
 .log-box{
   background:var(--code-bg);color:var(--code-fg);border:1px solid var(--code-border);border-radius:10px;
   padding:11px 13px;font-family:var(--font-mono);font-size:.8rem;max-height:175px;overflow-y:auto;line-height:1.65;
@@ -191,53 +175,163 @@ tbody tr:hover td{background:var(--row-hover)}
   <div id="alqanasBg" class="alqanas-bg-dark"></div>
 {% endif %}
 
-<header class="topbar">
-    <div class="brand-box">
-      <span class="aq-pulse" aria-hidden="true"></span>
-      {% if brand and brand.logo_url %}
-        <img class="brand-logo" src="{{ brand.logo_url }}" alt="">
-      {% else %}
-        <div class="aq-brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
-          </svg>
-        </div>
-      {% endif %}
-      <div>
-        <div class="brand-title">{{ brand.network_name if brand and brand.network_name else 'لوحة الفحص والإصلاح الرئيسية' }}</div>
-        <div class="brand-sub">
-          الإصدار v{{ app_version }}
-          {% if brand and brand.support_phone %} • الدعم الفني: <span class="mono">{{ brand.support_phone }}</span>{% endif %}
+<div class="app-shell">
+  <div id="railBackdrop" class="rail-backdrop" onclick="alqanasCloseRail()"></div>
+  <aside id="commandRail" class="command-rail" aria-label="القائمة الرئيسية">
+    <div class="rail-header">
+      <div class="rail-brand">
+        {% if brand and brand.logo_url %}
+          <img class="rail-logo-img" src="{{ brand.logo_url }}" alt="">
+        {% else %}
+          <div class="aq-brand-mark" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+          </div>
+        {% endif %}
+        <div style="min-width:0">
+          <h2 class="rail-title">{{ brand.network_name if brand and brand.network_name else 'منظومة القناص' }}</h2>
+          <p class="rail-sub">إدارة الشبكات • v{{ app_version }}</p>
         </div>
       </div>
-    </div>
-    <button type="button" class="aq-mob-menu-btn" onclick="this.closest('.topbar').classList.toggle('mob-open')">☰ القائمة</button>
-    <nav class="nav-btns">
-      <a class="btn btn-emerald" href="/noc">📡 المراقبة الحية</a>
-      <a class="btn btn-primary" href="/diag">🩺 الأعطال والصناديق</a>
-      <button class="btn btn-teal" type="button" onclick="openMtSettingsModal()">🖧 إعدادات المايكروتيك</button>
-      <button class="btn btn-cyan" type="button" onclick="openApCredsModal()">🔑 كلمات مرور الأكسسات</button>
-      <button class="btn btn-cyan" type="button" onclick="openMonitorSettings()">إعدادات المراقبة</button>
-      <button class="btn btn-amber" type="button" onclick="openTgSettingsModal()">🔔 تلجرام</button>
-      <a class="btn btn-indigo" href="/manual/preview" target="_blank">📚 دليل الاستخدام</a>
-      <a class="btn btn-teal btn-sm" href="/api/backup/export" title="تحميل نسخة احتياطية">💾 نسخة احتياطية</a>
-      {% if is_root %}
-      <a class="btn btn-purple" href="/export/promo.pdf" target="_blank">ملخص PDF</a>
-      <button class="btn btn-warn" type="button" onclick="confirmEngineerReset()">🧹 تصفير الشبكة</button>
-      <a class="btn btn-amber" href="/manual/engineer/preview" target="_blank">دليل المهندس</a>
-      {% endif %}
-      <button type="button" class="aq-theme-btn" data-theme-toggle>
-        <span class="aq-theme-icon-slot" aria-hidden="true">
-          <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-          <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-        </span>
-        <span class="aq-theme-label"></span>
+      <button type="button" class="rail-close-btn" onclick="alqanasCloseRail()" aria-label="إغلاق القائمة">
+        <svg class="icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
-      <a class="btn btn-sm btn-danger" href="/logout">خروج</a>
-    </nav>
-  </header>
+    </div>
 
-<div class="wrap">
+    <nav class="rail-nav">
+      <div class="rail-section-lbl">التنقل الرئيسي</div>
+      <a class="nav-item active" href="/">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>لوحة الفحص والإصلاح</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/noc">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span>المراقبة الحية</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/diag">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <span>الأعطال والصناديق</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/setup">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
+          <span>معالج الإعداد</span>
+        </span>
+      </a>
+
+      <div class="rail-section-lbl">الإعدادات والأدوات</div>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openMtSettingsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
+          <span>إعدادات المايكروتيك</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openApCredsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <span>كلمات مرور الأكسسات</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openMonitorSettings()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span>إعدادات المراقبة</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openTgSettingsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>إشعارات تلجرام</span>
+        </span>
+      </button>
+      <a class="nav-item" href="/manual/preview" target="_blank">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>دليل الاستخدام</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/api/backup/export">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>نسخة احتياطية</span>
+        </span>
+      </a>
+
+      {% if is_root %}
+      <div class="rail-section-lbl">أدوات المهندس (root)</div>
+      <a class="nav-item" href="/export/promo.pdf" target="_blank">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>ملخص PDF</span>
+        </span>
+      </a>
+      <button class="nav-item is-warn" type="button" onclick="alqanasCloseRail(); confirmEngineerReset()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          <span>تصفير الشبكة</span>
+        </span>
+      </button>
+      <a class="nav-item" href="/manual/engineer/preview" target="_blank">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>دليل المهندس</span>
+        </span>
+      </a>
+      {% endif %}
+    </nav>
+
+    <div class="rail-footer">
+      {% if brand and brand.support_phone %}
+        <div class="rail-footer-row"><span>الدعم الفني</span><span class="mono" style="color:#38BDF8">{{ brand.support_phone }}</span></div>
+      {% endif %}
+      <div class="rail-footer-row">
+        <button type="button" class="aq-theme-btn" data-theme-toggle style="flex:1;justify-content:center">
+          <span class="aq-theme-icon-slot" aria-hidden="true">
+            <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </span>
+          <span class="aq-theme-label"></span>
+        </button>
+        <a class="btn btn-danger btn-sm" href="/logout">خروج</a>
+      </div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="topbar-right">
+        <button type="button" class="mobile-menu-btn" onclick="alqanasToggleRail()" aria-label="فتح القائمة">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <span class="aq-pulse" aria-hidden="true"></span>
+        <div style="min-width:0">
+          <h1 class="page-title">{{ brand.network_name if brand and brand.network_name else 'لوحة الفحص والإصلاح الرئيسية' }}</h1>
+          <div class="topbar-sub">
+            الإصدار <span class="num">v{{ app_version }}</span>
+            {% if brand and brand.support_phone %} • الدعم الفني: <span class="mono">{{ brand.support_phone }}</span>{% endif %}
+          </div>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        {% if is_root %}<span class="aq-user-pill is-root aq-hide-mobile">المهندس (root)</span>{% endif %}
+        <a class="btn btn-emerald btn-sm aq-hide-mobile" href="/noc">المراقبة الحية</a>
+        <button type="button" class="aq-theme-btn" data-theme-toggle>
+          <span class="aq-theme-icon-slot" aria-hidden="true">
+            <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </span>
+          <span class="aq-theme-label"></span>
+        </button>
+        <a class="btn btn-danger btn-sm" href="/logout">خروج</a>
+      </div>
+    </header>
+
+<main class="main-content wrap">
 
   <!-- 1A. AUTO ONBOARDING BANNER (after completing setup wizard) -->
   <section id="autoOnboardBar" class="card" style="display:none; border:1px solid var(--ok-border); background:var(--ok-bg);">
@@ -268,8 +362,8 @@ tbody tr:hover td{background:var(--row-hover)}
 
     <div class="form-row">
       <div>
-        <label class="fld">الشبكة (Subnet)</label>
-        <input type="text" id="inSubnet" value="{{ default_subnet }}" dir="ltr">
+        <label class="fld">الشبكة / النطاقات (يدعم عدة نطاقات أو CIDR)</label>
+        <input type="text" id="inSubnet" value="{{ default_subnet }}" placeholder="100.100.100.0/24, 50.50.50.2-254" title="يدعم نطاقاً واحداً (مثل 10.0.2) أو عدة نطاقات مفصولة بفاصلة" dir="ltr">
       </div>
       <div>
         <label class="fld">من IP</label>
@@ -341,12 +435,12 @@ tbody tr:hover td{background:var(--row-hover)}
     <div class="card-head">
       <h2>جدول سجل الأجهزة المكتشفة</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <input type="text" id="devSearch" oninput="renderDevices()" placeholder="بحث فوري (IP / اسم / موديل / MAC)..." style="width:240px">
+        <input type="text" id="devSearch" oninput="renderDevices()" placeholder="بحث فوري (IP / اسم / موديل / MAC)..." style="width:min(240px,100%)">
         {% if is_root %}<a class="btn btn-cyan btn-sm" href="/export/fleet.json" target="_blank">تصدير JSON</a>{% endif %}
       </div>
     </div>
     <div class="tbl-wrap">
-      <table>
+      <table class="responsive-cards dev-cards-table">
         <thead>
           <tr>
             <th><input type="checkbox" id="chkAllDevs" onchange="toggleAllDevs(this.checked)"></th>
@@ -374,7 +468,7 @@ tbody tr:hover td{background:var(--row-hover)}
       <button class="btn btn-sm" type="button" onclick="loadRollbackHistory()">تحديث</button>
     </div>
     <div class="tbl-wrap">
-      <table>
+      <table class="responsive-cards">
         <thead>
           <tr><th>التاريخ</th><th>العنوان (IP)</th><th>العملية / التعديلات</th><th>النتيجة</th><th>التراجع الفوري</th></tr>
         </thead>
@@ -390,7 +484,7 @@ tbody tr:hover td{background:var(--row-hover)}
       <button class="btn btn-primary btn-sm" type="button" onclick="generateFullReportNow()">+ إصدار تقرير شامل للأسطول الآن</button>
     </div>
     <div class="tbl-wrap">
-      <table>
+      <table class="responsive-cards">
         <thead>
           <tr><th>#</th><th>عنوان التقرير</th><th>التاريخ</th><th>الإجراءات</th></tr>
         </thead>
@@ -625,6 +719,8 @@ tbody tr:hover td{background:var(--row-hover)}
   {% endif %}
 
   <div class="footer-fixed">{{ report_footer }}</div>
+</main>
+  </div>
 </div>
 
 <!-- MODAL: Selective Remediation -->
@@ -827,11 +923,14 @@ function isDevOk(d){
   const v = String(d.health || d.status || '').toLowerCase();
   return ['ok','healthy','provisioned','other_device'].includes(v);
 }
+function isDevMonitored(d){
+  return !!(d.monitored || d.has_snmpd || Number(d.agent_ver || 0) >= 2);
+}
 function updateKpis(){
   const total = DEVICES.length;
   const ok = DEVICES.filter(isDevOk).length;
   const warn = DEVICES.filter(isDevWarn).length;
-  const mon = DEVICES.filter(d => !!d.has_snmpd).length;
+  const mon = DEVICES.filter(isDevMonitored).length;
   document.getElementById('kpiTotal').textContent = total;
   document.getElementById('kpiOk').textContent = ok;
   document.getElementById('kpiWarn').textContent = warn;
@@ -859,21 +958,30 @@ function renderDevices(){
       : (h === 'crit' || h === 'critical') ? '<span class="badge b-err">حرج</span>'
       : (d.status === 'other_device') ? '<span class="badge b-info">قياسي ✓</span>'
       : '<span class="badge b-muted">مكتشف</span>';
-    const monBadge = d.has_snmpd
+    const monOn = isDevMonitored(d);
+    const monBadge = monOn
       ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>';
-    const noteHtml = esc(d.last_note || '—');
+    const rawNote = String(d.last_note || '').trim();
+    const noteHtml = esc(rawNote || '—');
+    const modelStr = String(d.model_group || d.model || '').trim();
+    const mobParts = [];
+    if(modelStr && modelStr !== '—' && modelStr !== '-') mobParts.push(modelStr);
+    mobParts.push(monOn ? 'مراقبة مفعّلة ✓' : 'غير مراقب');
+    if(rawNote && rawNote !== '—' && rawNote !== '-') mobParts.push(rawNote);
+    const mobLine = mobParts.join(' • ');
     return `<tr>
-      <td><input type="checkbox" class="dev-chk" value="${esc(d.ip)}"></td>
-      <td class="mono">${esc(d.ip)}</td>
-      <td><strong>${esc(name)}</strong></td>
-      <td>${esc(d.model_group || d.model || '—')} <div style="font-size:.75rem;color:var(--muted)">${esc(d.fw_subgroup || '')}</div></td>
-      <td class="mono" style="font-size:.78rem">${esc(d.mac || '—')}</td>
-      <td>${hBadge}</td>
-      <td>${monBadge}</td>
-      <td style="font-size:.8rem">${noteHtml}</td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap">
+      <td class="ap-c-chk" data-label="تحديد"><input type="checkbox" class="dev-chk" value="${esc(d.ip)}"></td>
+      <td class="ap-c-ip mono" data-label="IP">${esc(d.ip)}</td>
+      <td class="ap-c-name" data-label="الاسم"><strong>${esc(name)}</strong></td>
+      <td class="ap-c-model" data-label="الموديل">${esc(modelStr || '—')} <div style="font-size:.75rem;color:var(--muted)">${esc(d.fw_subgroup || '')}</div></td>
+      <td class="ap-c-mac mono" data-label="MAC" style="font-size:.78rem">${esc(d.mac || '—')}</td>
+      <td class="ap-c-health" data-label="الحالة">${hBadge}</td>
+      <td class="ap-c-mon" data-label="المراقبة">${monBadge}</td>
+      <td class="ap-c-note" data-label="الملاحظات" style="font-size:.8rem">${noteHtml}</td>
+      <td class="ap-c-mob-line">${esc(mobLine)}</td>
+      <td class="ap-c-act" data-label="إجراء" style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-sm js-dev-detail" type="button" data-ip="${esc(d.ip)}">تفاصيل</button>
-        ${PROXY_ALLOWED ? `<a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(d.ip)}/" target="_blank" rel="noopener" title="فتح واجهة الجهاز عبر النفق">🌐</a>` : ''}
+        ${PROXY_ALLOWED ? `<a class="btn btn-cyan btn-sm" href="/p/${encodeURIComponent(d.ip)}/" target="_blank" rel="noopener" title="فتح واجهة الجهاز عبر النفق">فتح</a>` : ''}
       </td>
     </tr>`;
   }).join('');
@@ -1160,11 +1268,11 @@ async function loadRollbackHistory(){
   document.getElementById('rollbackCard').style.display = rows.length ? 'block' : 'none';
   document.getElementById('rbTbody').innerHTML = rows.slice(0, 20).map(h => `
     <tr>
-      <td class="mono" style="font-size:.78rem">${esc(h.created_at || h.ts || '')}</td>
-      <td class="mono">${esc(h.ip || '')}</td>
-      <td>${esc(h.summary || h.wave || 'إصلاح')}</td>
-      <td><span class="badge ${h.status==='ok'?'b-ok':'b-warn'}">${esc(h.status || 'تم')}</span></td>
-      <td>${h.backup_file ? `<button class="btn btn-sm js-rb-btn" type="button" data-ip="${esc(h.ip)}" data-backup="${esc(h.backup_file)}">تراجع فوري</button>` : '—'}</td>
+      <td data-label="التاريخ" class="mono" style="font-size:.78rem">${esc(h.created_at || h.ts || '')}</td>
+      <td data-label="IP" class="mono">${esc(h.ip || '')}</td>
+      <td data-label="العملية">${esc(h.summary || h.wave || 'إصلاح')}</td>
+      <td data-label="النتيجة"><span class="badge ${h.status==='ok'?'b-ok':'b-warn'}">${esc(h.status || 'تم')}</span></td>
+      <td data-label="التراجع">${h.backup_file ? `<button class="btn btn-sm js-rb-btn" type="button" data-ip="${esc(h.ip)}" data-backup="${esc(h.backup_file)}">تراجع فوري</button>` : '—'}</td>
     </tr>`).join('');
 }
 document.getElementById('rbTbody').addEventListener('click', (e) => {
@@ -1196,10 +1304,10 @@ async function loadReports(){
   }
   tb.innerHTML = REPORTS.slice(0, 25).map(rep => `
     <tr>
-      <td>#${rep.id}</td>
-      <td><strong>${esc(rep.title || 'تقرير فحص')}</strong></td>
-      <td class="mono" style="font-size:.78rem">${esc(rep.created_at || '')}</td>
-      <td style="display:flex;gap:6px">
+      <td data-label="#">#${rep.id}</td>
+      <td data-label="التقرير"><strong>${esc(rep.title || 'تقرير فحص')}</strong></td>
+      <td data-label="التاريخ" class="mono" style="font-size:.78rem">${esc(rep.created_at || '')}</td>
+      <td data-label="الإجراءات" style="display:flex;gap:6px">
         <a class="btn btn-sm" href="/reports/preview/${rep.id}" target="_blank">معاينة</a>
         <a class="btn btn-primary btn-sm" href="/reports/pdf/${rep.id}" target="_blank">PDF</a>
       </td>
@@ -1289,7 +1397,7 @@ function openKpiListModal(kind){
     list = list.filter(isDevWarn);
   } else if(kind === 'mon'){
     label = 'الأجهزة المفعّلة فيها المراقبة';
-    list = list.filter(d => !!d.has_snmpd);
+    list = list.filter(isDevMonitored);
   }
   titleEl.textContent = `${label} (${list.length})`;
   if(!list.length){
@@ -1301,7 +1409,7 @@ function openKpiListModal(kind){
     <tbody>${list.map(d => {
       const nm = d.custom_name ? `${d.custom_name} (${d.hostname || d.ip})` : (d.hostname || '—');
       const h = d.health || d.status || '—';
-      const mon = d.has_snmpd ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>';
+      const mon = isDevMonitored(d) ? '<span class="badge b-ok">مفعّلة ✓</span>' : '<span class="badge b-muted">غير مفعّلة</span>';
       return `<tr>
         <td class="mono">${esc(d.ip)}</td>
         <td><strong>${esc(nm)}</strong></td>
@@ -1620,11 +1728,11 @@ async function loadRootProfiles(){
   if(!tb) return;
   tb.innerHTML = rows.length ? rows.map(p => `
     <tr>
-      <td class="mono">${esc(p.ip)}</td>
-      <td>${esc(p.model || p.board_name || '—')}</td>
-      <td>${esc(p.fw_version || '')} (${esc(p.kernel || '')})</td>
-      <td>${p.overlay_free_kb != null ? p.overlay_free_kb + ' KB' : '—'}</td>
-      <td><button class="btn btn-sm" type="button" onclick="viewDts(${p.id})">عرض</button></td>
+      <td data-label="IP" class="mono">${esc(p.ip)}</td>
+      <td data-label="الموديل">${esc(p.model || p.board_name || '—')}</td>
+      <td data-label="السوفت">${esc(p.fw_version || '')} (${esc(p.kernel || '')})</td>
+      <td data-label="التخزين">${p.overlay_free_kb != null ? p.overlay_free_kb + ' KB' : '—'}</td>
+      <td data-label="عرض"><button class="btn btn-sm" type="button" onclick="viewDts(${p.id})">عرض</button></td>
     </tr>`).join('') : '<tr><td colspan="5" style="color:var(--muted)">لا توجد بصمات عتاد مسجلة بعد</td></tr>';
 }
 async function viewDts(id){
@@ -1642,11 +1750,11 @@ async function loadRootWatchdog(){
   if(!tb) return;
   tb.innerHTML = rows.length ? rows.map(s => `
     <tr>
-      <td class="mono">${esc(s.ip)}</td>
-      <td>${esc(s.strategy_used || '—')}</td>
-      <td>${esc(s.mode || '—')}</td>
-      <td><span class="badge ${s.status==='open'?'b-warn':'b-ok'}">${esc(s.status)}</span></td>
-      <td>${s.status==='open' ? `<button class="btn btn-danger btn-sm js-wd-close" type="button" data-ip="${esc(s.ip)}">إغلاق SSH</button>` : '—'}</td>
+      <td data-label="IP" class="mono">${esc(s.ip)}</td>
+      <td data-label="الاستراتيجية">${esc(s.strategy_used || '—')}</td>
+      <td data-label="الوضع">${esc(s.mode || '—')}</td>
+      <td data-label="الحالة"><span class="badge ${s.status==='open'?'b-warn':'b-ok'}">${esc(s.status)}</span></td>
+      <td data-label="إجراء">${s.status==='open' ? `<button class="btn btn-danger btn-sm js-wd-close" type="button" data-ip="${esc(s.ip)}">إغلاق SSH</button>` : '—'}</td>
     </tr>`).join('') : '<tr><td colspan="5" style="color:var(--muted)">لا توجد جلسات SSH مؤقتة مفتوحة ✓</td></tr>';
 }
 document.getElementById('wdTbody').addEventListener('click', (e) => {

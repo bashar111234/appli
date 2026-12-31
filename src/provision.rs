@@ -650,7 +650,10 @@ pub async fn inspect_single_ap(
         }
 
         if !http_open {
-            let snmp_raw = if ssh_open == 1 || !sysd.is_empty() {
+            let ag_probe = snmp::poll_alqanas_agent(ip, community, 550).await;
+            let snmp_raw = if let Some(ref ag) = ag_probe {
+                format!("alqanas_agent_v{}", ag.get("agent_ver").and_then(|v| v.as_i64()).unwrap_or(2))
+            } else if ssh_open == 1 || !sysd.is_empty() {
                 snmp::check_snmp_alqanas(ip, community).await
             } else {
                 String::new()
@@ -660,14 +663,15 @@ pub async fn inspect_single_ap(
                 rtt.unwrap_or(0.0),
                 tries,
                 if ssh_open == 1 { format!(" | SSH ({})", ssh_banner) } else { String::new() },
-                if !sysd.is_empty() { format!(" | SNMP: {}", sysd) } else { String::new() }
+                if !sysd.is_empty() { format!(" | SNMP: {}", sysd) } else if ag_probe.is_some() { " | وكيل مراقبة UDP نشط".to_string() } else { String::new() }
             );
             return Some(json!({
                 "ip": ip,
                 "status": "other_device",
                 "ssh_open": ssh_open,
                 "ping_ms": rtt,
-                "has_snmpd": if !snmp_raw.is_empty() || !sysd.is_empty() { 1 } else { 0 },
+                "has_snmpd": if ag_probe.is_some() || !snmp_raw.is_empty() || !sysd.is_empty() { 1 } else { 0 },
+                "agent_ver": ag_probe.as_ref().and_then(|a| a.get("agent_ver")).and_then(|v| v.as_i64()).unwrap_or(0),
                 "snmp_raw": if snmp_raw.is_empty() { &sysd } else { &snmp_raw },
                 "http_info": if sysd.is_empty() { "HTTP:80 closed" } else { &sysd },
                 "last_note": note,
@@ -702,6 +706,9 @@ pub async fn inspect_single_ap(
                 format!("جهاز غير OpenWrt — قراءة فقط دون لمس ({})", fp_str),
             )
         };
+        let ag_probe = snmp::poll_alqanas_agent(ip, community, 550).await;
+        let ag_ver = ag_probe.as_ref().and_then(|a| a.get("agent_ver")).and_then(|v| v.as_i64()).unwrap_or(0);
+        let has_mon = if ag_probe.is_some() || !sysd.is_empty() { 1 } else { 0 };
         let grp = classify_device_group(vendor, "", "", "", &fp_str, "");
         return Some(json!({
             "ip": ip,
@@ -711,8 +718,9 @@ pub async fn inspect_single_ap(
             "fw_subgroup": grp.fw_subgroup,
             "ssh_open": ssh_open,
             "ping_ms": rtt,
-            "snmp_raw": sysd,
-            "has_snmpd": if !sysd.is_empty() { 1 } else { 0 },
+            "snmp_raw": if ag_ver > 0 { format!("alqanas_agent_v{}", ag_ver) } else { sysd },
+            "has_snmpd": has_mon,
+            "agent_ver": ag_ver,
             "http_info": fp_str,
             "auth_status": if status == "auth_failed" { "failed" } else { "readonly_probe" },
             "last_note": note,
@@ -741,7 +749,16 @@ pub async fn inspect_single_ap(
     };
     let family = family_opt.unwrap_or_default();
 
-    let snmp_raw = if has_snmpd == 1 || has_stats == 1 {
+    let ag_probe = snmp::poll_alqanas_agent(ip, community, 650).await;
+    let ag_ver = ag_probe
+        .as_ref()
+        .and_then(|a| a.get("agent_ver"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let snmp_raw = if ag_probe.is_some() {
+        has_snmpd = 1;
+        format!("alqanas_agent_v{}", ag_ver.max(2))
+    } else if has_snmpd == 1 || has_stats == 1 {
         snmp::check_snmp_alqanas(ip, community).await
     } else {
         String::new()
@@ -758,15 +775,19 @@ pub async fn inspect_single_ap(
             ("ready_to_patch", format!("{} — جاهز لفتح SSH فورياً بدون ريستارت", family))
         }
     } else if patch_name.is_empty() {
-        if ssh_open == 1 {
+        if ag_probe.is_some() {
+            ("provisioned", format!("{} — وكيل المراقبة المدمج نشط ✓", if family.is_empty() { board_name } else { &family }))
+        } else if ssh_open == 1 {
             ("provisioned", format!("جهاز OpenWrt مرن ({} / {}) — SSH مفتوح وجاهز للفحص واستخراج الشجرة", board_name, kernel))
         } else if sid.is_some() && (has_dropbear == 1 || (can_bkp == 1 && can_upl == 1)) {
             ("ready_to_patch", format!("موديل جديد ({} / {}) — جاهز للفتح المرن واستخراج العتاد", board_name, kernel))
         } else {
             ("unmatched", format!("موديل جديد ({} / {}) — يدعم الفحص المرن عبر ubus", board_name, kernel))
         }
-    } else if has_dropbear == 1 && has_snmpd == 1 && has_stats == 1 {
-        ("provisioned", format!("{} — SSH + SNMP مفعّلان مسبقاً ✓", family))
+    } else if has_dropbear == 1 && has_snmpd == 1 && (has_stats == 1 || ag_probe.is_some()) {
+        ("provisioned", format!("{} — SSH + المراقبة مفعّلان ✓", family))
+    } else if ag_probe.is_some() {
+        ("provisioned", format!("{} — وكيل المراقبة المدمج نشط ✓", family))
     } else if ssh_open == 1 && zero_reb_tar && patch_exists == 1 {
         ("ready_to_patch", format!("{} — SSH مفتوح وجاهز لتفعيل SNMP بدون ريستارت", family))
     } else if can_bkp == 1 && can_upl == 1 && (patch_exists == 1 || has_dropbear == 1) {
@@ -792,6 +813,7 @@ pub async fn inspect_single_ap(
         "patch_exists": patch_exists,
         "has_dropbear": has_dropbear,
         "has_snmpd": has_snmpd,
+        "agent_ver": ag_ver,
         "has_stats": has_stats,
         "can_backup": can_bkp,
         "can_upload": can_upl,

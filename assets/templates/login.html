@@ -10,16 +10,19 @@
 <style>
   body {
     margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    padding: 20px 14px;
+    padding: 20px 14px 68px;
   }
   .custom-bg-layer {
     position: fixed; inset: 0; z-index: -1; background-size: cover; background-position: center;
     filter: brightness(0.42); pointer-events: none;
   }
   .login-card {
-    width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border-strong);
-    border-top: 3px solid var(--ok-solid);
-    border-radius: var(--radius-xl); padding: 28px 26px 22px; box-shadow: var(--shadow-modal);
+    width: 100%; max-width: 440px;
+    background: var(--bg-surface);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--border-strong);
+    border-top: 3px solid var(--accent);
+    border-radius: var(--radius-xl); padding: 26px 24px 20px; box-shadow: var(--shadow-modal);
     position: relative;
   }
   .login-top {
@@ -28,11 +31,11 @@
   }
   .brand-row { display: flex; align-items: center; gap: 11px; min-width: 0; }
   .brand-logo {
-    width: 44px; height: 44px; border-radius: 11px; object-fit: cover;
+    width: 44px; height: 44px; border-radius: var(--radius-md); object-fit: cover;
     border: 1px solid var(--border-strong); outline: 1px solid var(--logo-outline); outline-offset: -1px;
-    background: var(--surface-inset); flex-shrink: 0;
+    background: var(--bg-subtle); flex-shrink: 0;
   }
-  h1 { margin: 0; font-size: 18px; font-weight: 800; color: var(--text); text-wrap: balance; }
+  h1 { margin: 0; font-size: 17.5px; font-weight: 800; color: var(--ink-primary); text-wrap: balance; }
   .brand-meta { display: flex; align-items: center; gap: 7px; margin-top: 4px; flex-wrap: wrap; }
   .ver {
     font-size: 11px; font-weight: 700; background: var(--info-bg); border: 1px solid var(--info-border);
@@ -44,16 +47,22 @@
   }
   .sub { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.65; }
   .login-panel {
-    background: var(--surface-inset); border: 1px solid var(--border); border-radius: 13px; padding: 16px;
+    background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px;
   }
   label { display: block; font-size: 12.5px; font-weight: 700; margin-bottom: 6px; color: var(--text-2); }
   input[type="text"], input[type="password"] {
     width: 100%; min-height: 42px; padding: 10px 12px; margin-bottom: 14px; font-size: 14px;
     direction: ltr; text-align: left;
   }
+  .aq-pass-eye {
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border: 0; color: var(--muted); cursor: pointer;
+    transition-property: color, transform; transition-duration: 140ms;
+  }
+  .aq-pass-eye:hover { color: var(--ink-primary); }
   .submit-btn {
     width: 100%; min-height: 44px; padding: 11px; font-size: 15px; font-weight: 800; margin-top: 2px;
-    box-shadow: 0 6px 18px rgba(5, 150, 105, 0.28);
+    box-shadow: 0 6px 18px rgba(14, 165, 233, 0.22);
   }
   .err {
     background: var(--crit-bg); color: var(--crit-fg); padding: 10px 12px; border-radius: var(--radius-sm);
@@ -61,7 +70,7 @@
     border-right: 3px solid var(--crit-solid);
   }
   .support-line {
-    margin-top: 14px; text-align: center; font-size: 12px; color: var(--brand-fg); font-weight: 700;
+    margin-top: 14px; text-align: center; font-size: 12px; color: var(--cyan-fg); font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
   .ftr {
@@ -118,7 +127,10 @@
         <label for="inpPass">كلمة المرور</label>
         <div class="aq-pass-wrap">
           <input type="password" name="password" id="inpPass" placeholder="أدخل كلمة المرور" required autocomplete="current-password" autofocus>
-          <button type="button" class="aq-pass-eye" title="إظهار / إخفاء كلمة المرور" onclick="const i=document.getElementById('inpPass');const sh=i.type==='password';i.type=sh?'text':'password';this.textContent=sh?'🙈':'👁️';">👁️</button>
+          <button type="button" class="aq-pass-eye" aria-label="إظهار أو إخفاء كلمة المرور" title="إظهار / إخفاء كلمة المرور" onclick="const i=document.getElementById('inpPass');const sh=i.type==='password';i.type=sh?'text':'password';this.querySelector('.eye-open').style.display=sh?'none':'block';this.querySelector('.eye-shut').style.display=sh?'block':'none';">
+            <svg class="icon eye-open" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="icon eye-shut" viewBox="0 0 24 24" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+          </button>
         </div>
 
         <button type="submit" class="btn btn-emerald submit-btn" style="min-height:44px;margin-top:6px">تسجيل الدخول</button>
@@ -130,5 +142,6 @@
     {% endif %}
     <div class="ftr">{{ report_footer }}</div>
   </div>
+  <footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>
 </body>
 </html>

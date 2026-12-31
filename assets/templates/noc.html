@@ -11,12 +11,8 @@
 <style>
   * { box-sizing: border-box; }
   :root {
-    --bg: #060b16;
-    --surface: #0d1629;
-    --surface2: #121f38;
-    --border: #1e2f4d;
-    --text: #e2e8f0;
-    --muted: #94a3b8;
+    --surface: var(--bg-surface);
+    --surface2: var(--bg-elevated);
     --cyan: #38bdf8;
     --emerald: #10b981;
     --amber: #f59e0b;
@@ -26,19 +22,12 @@
   body {
     margin: 0; background: transparent; color: var(--text);
     font-family: var(--font-sans); font-size: 13px;
+    font-variant-numeric: tabular-nums;
   }
-  .topbar {
-    background: var(--topbar-bg); backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-topbar);
-    padding: 11px 18px;
-    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
-    position: sticky; top: 0; z-index: 40;
-  }
-  .brand { font-size: 16.5px; font-weight: bold; color: #34d399; display: flex; align-items: center; gap: 10px; }
-  .brand small { display: block; font-size: 11px; color: var(--muted); font-weight: normal; margin-top: 2px; }
+  .brand { font-size: 15.5px; font-weight: 800; color: var(--ink-primary); display: flex; align-items: center; gap: 10px; }
+  .brand small { display: block; font-size: 11px; color: var(--muted); font-weight: 500; margin-top: 2px; }
   .pulse {
-    width: 11px; height: 11px; border-radius: 50%; background: var(--emerald);
+    width: 10px; height: 10px; border-radius: 50%; background: var(--emerald);
     box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75); animation: pulse 2s infinite; flex-shrink: 0;
   }
   .pulse.paused { background: var(--amber); animation: none; }
@@ -47,68 +36,76 @@
     70% { box-shadow: 0 0 0 10px rgba(16,185,129,0); }
     100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); }
   }
-  .container { max-width: 1600px; margin: 0 auto; padding: 14px 16px; }
+  .container { max-width: 1600px; margin: 0 auto; width: 100%; }
   .panel {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-    padding: 13px 15px; margin-bottom: 13px;
+    background: var(--bg-surface);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-glass);
+    padding: 14px 16px; margin-bottom: 13px;
   }
   .panel h2 {
-    margin: 0 0 10px; font-size: 14px; color: #f8fafc;
-    border-right: 4px solid var(--emerald); padding-right: 9px;
+    margin: 0 0 10px; font-size: 14px; font-weight: 800; color: var(--ink-primary);
+    border-right: 3px solid var(--accent); padding-right: 10px;
   }
   .row { display: flex; flex-wrap: wrap; gap: 9px; align-items: flex-end; }
   .field { display: flex; flex-direction: column; gap: 4px; }
   .field label { font-size: 11px; color: var(--muted); }
   input[type=text], input[type=date], select {
-    background: #070d1a; border: 1px solid #334155; color: #f8fafc;
-    border-radius: 8px; padding: 6px 10px; font-size: 12.5px;
+    background: var(--input-bg); border: 1px solid var(--input-border); color: var(--ink-primary);
+    border-radius: var(--radius-sm); padding: 6px 10px; font-size: 12.5px; font-family: inherit;
+    transition-property: border-color, box-shadow; transition-duration: 140ms;
+  }
+  input[type=text]:focus, input[type=date]:focus, select:focus {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .btn {
-    border: 0; border-radius: 8px; padding: 7px 12px; font-size: 12px;
-    font-weight: bold; cursor: pointer; color: #fff; text-decoration: none;
-    display: inline-flex; align-items: center; gap: 5px;
-    transition: filter 0.15s, transform 140ms var(--ease-press);
+    border: 1px solid transparent; border-radius: var(--radius-sm); padding: 7px 12px; font-size: 12px;
+    font-weight: 700; cursor: pointer; color: #fff; text-decoration: none; font-family: inherit;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition-property: background-color, border-color, filter, transform;
+    transition-duration: 140ms; transition-timing-function: var(--ease-press);
   }
-  .btn:hover { filter: brightness(1.1); }
-  .btn:active { transform: scale(0.96); }
-  .btn-sm { padding: 5px 9px; font-size: 11.5px; }
-  .btn-blue { background: #0284c7; }
-  .btn-green { background: #16a34a; }
-  .btn-teal { background: #0d9488; }
-  .btn-cyan { background: #0891b2; }
-  .btn-indigo { background: #4f46e5; }
-  .btn-amber { background: #d97706; }
-  .btn-gray { background: #334155; }
+  .btn:hover { filter: brightness(1.08); }
+  .btn:active { transform: scale(0.97); }
+  .btn-sm { padding: 5px 10px; font-size: 11.5px; }
+  .btn-blue { background: var(--accent); border-color: rgba(56, 189, 248, 0.35); }
+  .btn-green { background: #16a34a; border-color: rgba(34, 197, 94, 0.35); }
+  .btn-teal { background: #0d9488; border-color: rgba(45, 212, 191, 0.3); }
+  .btn-cyan { background: #0891b2; border-color: rgba(34, 211, 238, 0.35); }
+  .btn-indigo { background: #4f46e5; border-color: rgba(129, 140, 248, 0.35); }
+  .btn-amber { background: #d97706; border-color: rgba(251, 191, 36, 0.35); }
+  .btn-gray { background: var(--bg-subtle); border-color: var(--border-strong); color: var(--ink-primary); }
 
-  /* MikroTik Core Strip */
-  .mt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); gap: 10px; margin-bottom: 11px; }
+  /* MikroTik Core Strip (Compact) */
+  .mt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 8px; margin-bottom: 9px; }
   .mt-card {
-    background: linear-gradient(180deg, #0f1e3a, #091326);
-    border: 1px solid #1e3a5f; border-right: 4px solid #38bdf8;
-    border-radius: 11px; padding: 10px 13px; cursor: pointer; position: relative;
-    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border); border-right: 4px solid #38bdf8;
+    border-radius: var(--radius-md); padding: 9px 11px; cursor: pointer; position: relative;
+    transition-property: transform, border-color, box-shadow; transition-duration: 150ms; transition-timing-function: var(--ease-out);
   }
-  .mt-card:hover { transform: translateY(-2px); border-color: #38bdf8; box-shadow: 0 8px 20px rgba(2,6,23,0.55); }
+  .mt-card:hover { transform: translateY(-2px); border-color: var(--accent-border); box-shadow: var(--shadow-float); }
   .mt-card.mc-lb { border-right-color: #22d3ee; }
   .mt-card.mc-dist { border-right-color: #a78bfa; }
   .mt-card.mc-adm { border-right-color: #f59e0b; }
   .mt-card.mc-loss-ok { border-right-color: #22c55e; }
   .mt-card.mc-loss-warn { border-right-color: #f59e0b; }
-  .mt-card.mc-loss-crit { border-right-color: #ef4444; background: linear-gradient(180deg, #27131a, #12090d); }
+  .mt-card.mc-loss-crit { border-right-color: #ef4444; background: rgba(127, 29, 29, 0.18); }
   .mt-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px; }
-  .mt-title { font-size: 12px; font-weight: bold; color: #e2e8f0; }
-  .mt-sub { font-size: 11px; color: #94a3b8; margin-top: 3px; }
+  .mt-title { font-size: 12px; font-weight: 700; color: var(--ink-primary); }
+  .mt-sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
   .pppoe-dots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
   .pp-dot {
-    display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 5px;
-    font-family: monospace; font-size: 10.5px; font-weight: bold;
+    display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: var(--radius-xs);
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums;
   }
-  .pp-up { background: rgba(20, 83, 45, 0.75); color: #86efac; border: 1px solid #22c55e; }
-  .pp-down { background: rgba(127, 29, 29, 0.9); color: #fecaca; border: 1px solid #ef4444; animation: pulseDown 1.4s infinite; }
+  .pp-up { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-border); }
+  .pp-down { background: var(--crit-bg); color: var(--crit-fg); border: 1px solid var(--crit-border); animation: pulseDown 1.4s infinite; }
   @keyframes pulseDown { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
   .tag-vlan {
-    display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 9.8px;
-    background: #0c4a6e; color: #7dd3fc; border: 1px solid #0284c7; margin-right: 4px;
+    display: inline-block; padding: 1px 6px; border-radius: var(--radius-xs); font-size: 9.8px;
+    background: var(--info-bg); color: var(--info-fg); border: 1px solid var(--info-border); margin-right: 4px;
   }
 
   /* Dedicated Core MikroTik Hardware Cards (v5.6) */
@@ -117,21 +114,23 @@
     gap: 11px; margin-bottom: 13px;
   }
   .core-hw-card {
-    background: linear-gradient(180deg, #0e1c36 0%, #091224 100%);
-    border: 1px solid #1e3a5f; border-top: 3px solid #22d3ee;
-    border-radius: 12px; padding: 12px 14px; cursor: pointer;
-    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    background: var(--bg-surface);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border); border-top: 3px solid #22d3ee;
+    border-radius: var(--radius-lg); padding: 13px 15px; cursor: pointer;
+    box-shadow: var(--shadow-glass);
+    transition-property: transform, border-color, box-shadow; transition-duration: 150ms; transition-timing-function: var(--ease-out);
   }
   .core-hw-card:hover {
-    transform: translateY(-2px); border-color: #38bdf8;
-    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.6);
+    transform: translateY(-2px); border-color: var(--accent-border);
+    box-shadow: var(--shadow-float);
   }
   .core-hw-card.hw-dist { border-top-color: #a78bfa; }
-  .core-hw-card.hw-dist:hover { border-color: #c4b5fd; }
-  .core-hw-card.hw-down { border-color: #dc2626; border-top-color: #ef4444; background: linear-gradient(180deg, #271219, #12090e); }
+  .core-hw-card.hw-dist:hover { border-color: rgba(167, 139, 250, 0.55); }
+  .core-hw-card.hw-down { border-color: var(--crit-border); border-top-color: #ef4444; background: rgba(127, 29, 29, 0.16); }
   .core-hw-top {
     display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
-    margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px dashed #1e2f4d;
+    margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px dashed var(--border-dashed);
   }
   .core-hw-body {
     display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; align-items: stretch;
@@ -145,23 +144,26 @@
   }
   .hw-pill {
     display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
-    border-radius: 6px; font-size: 10.8px; font-family: "DejaVu Sans Mono", Consolas, monospace;
-    background: #08101f; border: 1px solid #1e2f4d; color: #cbd5e1;
+    border-radius: var(--radius-xs); font-size: 10.8px; font-family: var(--font-mono);
+    background: var(--bg-subtle); border: 1px solid var(--border); color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
-  .hw-pill.ok { border-color: #065f46; color: #86efac; background: rgba(6, 78, 59, 0.25); }
-  .hw-pill.warn { border-color: #b45309; color: #fde68a; background: rgba(120, 53, 15, 0.3); }
-  .hw-pill.crit { border-color: #dc2626; color: #fecaca; background: rgba(127, 29, 29, 0.35); }
+  .hw-pill.ok { border-color: var(--ok-border); color: var(--ok-fg); background: var(--ok-bg); }
+  .hw-pill.warn { border-color: var(--warn-border); color: var(--warn-fg); background: var(--warn-bg); }
+  .hw-pill.crit { border-color: var(--crit-border); color: var(--crit-fg); background: var(--crit-bg); }
   .hw-net-panel {
-    background: #08101f; border: 1px solid #162238; border-radius: 9px;
+    background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md);
     padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between; gap: 5px;
   }
 
-  /* Fleet KPI Strip */
-  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; margin-bottom: 13px; }
+  /* Fleet KPI Strip (Compact) */
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-bottom: 10px; }
   .kpi {
-    background: linear-gradient(180deg, #101b33, #0b1324);
+    background: var(--bg-surface);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     border: 1px solid var(--border); border-top: 3px solid var(--cyan);
-    border-radius: 11px; padding: 11px 13px;
+    border-radius: var(--radius-md); padding: 9px 11px;
+    box-shadow: var(--shadow-glass);
   }
   .kpi.k-green { border-top-color: #22c55e; }
   .kpi.k-purple { border-top-color: #a78bfa; }
@@ -169,134 +171,137 @@
   .kpi.k-amber { border-top-color: #f59e0b; }
   .kpi.k-red { border-top-color: #ef4444; }
   .kpi .lbl { font-size: 11.5px; color: var(--muted); }
-  .kpi .val { font-size: 21px; font-weight: bold; margin-top: 4px; color: #f8fafc; }
-  .kpi .sub { font-size: 11px; color: #cbd5e1; margin-top: 3px; }
+  .kpi .val { font-size: 22px; font-weight: 800; margin-top: 4px; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
+  .kpi .sub { font-size: 11px; color: var(--text-2); margin-top: 3px; }
   .kpi-btn {
     position: relative; cursor: pointer; user-select: none;
-    transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    transition-property: transform, border-color, box-shadow, background-color;
+    transition-duration: 150ms; transition-timing-function: var(--ease-out);
   }
   .kpi-btn:hover, .kpi-btn:focus-visible {
     transform: translateY(-2px);
-    background: linear-gradient(180deg, #142442, #0d182e);
-    border-color: #38bdf8;
-    box-shadow: 0 8px 22px rgba(2, 6, 23, 0.55), 0 0 0 1px rgba(56, 189, 248, 0.25);
+    background: var(--bg-elevated);
+    border-color: var(--accent-border);
+    box-shadow: var(--shadow-float), 0 0 0 1px var(--accent-soft);
     outline: none;
   }
-  .kpi-btn.k-green:hover { border-color: #22c55e; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(34,197,94,0.28); }
-  .kpi-btn.k-purple:hover { border-color: #a78bfa; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(167,139,250,0.28); }
-  .kpi-btn.k-cyan:hover { border-color: #22d3ee; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(34,211,238,0.28); }
-  .kpi-btn.k-amber:hover { border-color: #f59e0b; box-shadow: 0 8px 22px rgba(2,6,23,0.55), 0 0 0 1px rgba(245,158,11,0.3); }
+  .kpi-btn.k-green:hover { border-color: #22c55e; box-shadow: var(--shadow-float), 0 0 0 1px rgba(34,197,94,0.28); }
+  .kpi-btn.k-purple:hover { border-color: #a78bfa; box-shadow: var(--shadow-float), 0 0 0 1px rgba(167,139,250,0.28); }
+  .kpi-btn.k-cyan:hover { border-color: #22d3ee; box-shadow: var(--shadow-float), 0 0 0 1px rgba(34,211,238,0.28); }
+  .kpi-btn.k-amber:hover { border-color: #f59e0b; box-shadow: var(--shadow-float), 0 0 0 1px rgba(245,158,11,0.3); }
   .kpi-btn:active { transform: translateY(0); }
   .kpi-hint {
     position: absolute; top: 9px; left: 10px;
-    font-size: 10.5px; color: #64748b; background: rgba(15, 23, 42, 0.72);
-    border: 1px solid #1e2f4d; border-radius: 99px; padding: 1px 7px;
-    transition: color 0.16s, border-color 0.16s, background 0.16s;
+    font-size: 10.5px; color: var(--muted); background: var(--bg-subtle);
+    border: 1px solid var(--border); border-radius: 99px; padding: 1px 7px;
+    transition-property: color, border-color, background-color; transition-duration: 140ms;
   }
   .kpi-btn:hover .kpi-hint {
-    color: #e2e8f0; border-color: rgba(148, 163, 184, 0.5); background: rgba(30, 41, 59, 0.9);
+    color: var(--ink-primary); border-color: var(--accent-border); background: var(--accent-soft);
   }
 
   /* KPI Interactive Breakdown Modal */
   #apDetailModal { z-index: 105; }
   .kpi-modal-box {
-    background: #0f172a; border: 1px solid #334155; border-radius: 14px;
+    background: var(--modal-bg); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
     max-width: 1120px; width: 100%; max-height: 90vh; padding: 16px 18px;
-    display: flex; flex-direction: column; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.7);
+    display: flex; flex-direction: column; box-shadow: var(--shadow-modal);
   }
   .kpi-stat-strip {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 8px; margin-bottom: 11px;
   }
   .kpi-stat-mini {
-    background: #121f38; border: 1px solid #1e2f4d; border-radius: 9px;
+    background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md);
     padding: 8px 11px;
   }
   .kpi-stat-mini .sk { font-size: 10.8px; color: var(--muted); }
-  .kpi-stat-mini .sv { font-size: 16px; font-weight: bold; color: #f8fafc; margin-top: 2px; }
+  .kpi-stat-mini .sv { font-size: 16px; font-weight: 800; color: var(--ink-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
   .kpi-toolbar {
     display: flex; justify-content: space-between; align-items: center;
     flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
   }
   .kpi-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .kpi-pill {
-    background: #070d1a; border: 1px solid #334155; color: #cbd5e1;
+    background: var(--bg-subtle); border: 1px solid var(--border-strong); color: var(--text-2);
     padding: 4px 10px; border-radius: 99px; cursor: pointer; font-size: 11.5px;
-    transition: background 0.12s, border-color 0.12s;
+    transition-property: background-color, border-color, color; transition-duration: 120ms;
   }
-  .kpi-pill:hover { border-color: #64748b; }
-  .kpi-pill.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
+  .kpi-pill:hover { border-color: var(--accent-border); }
+  .kpi-pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   .kpi-pill.active-red { background: #b91c1c; color: #fff; border-color: #ef4444; }
   .kpi-pill.active-amber { background: #b45309; color: #fff; border-color: #f59e0b; }
   .kpi-pill.active-green { background: #15803d; color: #fff; border-color: #22c55e; }
   .share-bar-wrap { display: flex; align-items: center; gap: 7px; min-width: 120px; }
-  .share-bar-track { flex: 1; height: 7px; background: #162238; border-radius: 99px; overflow: hidden; min-width: 55px; }
+  .share-bar-track { flex: 1; height: 7px; background: var(--bg-subtle); border-radius: 99px; overflow: hidden; min-width: 55px; }
   .share-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #0284c7, #38bdf8); }
   .share-bar-fill.purple { background: linear-gradient(90deg, #7c3aed, #c4b5fd); }
   .alert-tags { display: flex; flex-wrap: wrap; gap: 4px; }
   .alert-tag {
-    display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px;
-    background: rgba(146, 64, 14, 0.35); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a;
+    display: inline-block; padding: 2px 8px; border-radius: var(--radius-xs); font-size: 11px;
+    background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-fg);
   }
   .alert-tag.crit {
-    background: rgba(153, 27, 27, 0.45); border-color: rgba(239, 68, 68, 0.55); color: #fecaca;
+    background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit-fg);
   }
 
   .filters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .chip {
-    background: #070d1a; border: 1px solid #334155; color: #cbd5e1;
+    background: var(--bg-subtle); border: 1px solid var(--border-strong); color: var(--text-2);
     padding: 5px 11px; border-radius: 99px; cursor: pointer; font-size: 12px;
+    transition-property: background-color, border-color, color; transition-duration: 140ms;
   }
   .chip.active { background: #0d9488; color: #fff; border-color: #2dd4bf; }
 
   /* Sticky Table Container */
   .noc-table-wrap {
     max-height: 70vh; overflow: auto;
-    border: 1px solid var(--border); border-radius: 10px; background: #08101f;
+    border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--table-bg);
   }
   table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
   thead th {
     position: sticky; top: 0; z-index: 8;
-    background: #0b162c; color: #93c5fd; padding: 10px 8px;
-    text-align: right; border-bottom: 2px solid #1e3a5f; white-space: nowrap;
-    font-size: 12px;
+    background: var(--thead-bg); color: var(--cyan-fg); padding: 10px 8px;
+    text-align: right; border-bottom: 1px solid var(--border-strong); white-space: nowrap;
+    font-size: 12px; font-weight: 700;
   }
   td {
-    padding: 8px 8px; border-bottom: 1px solid #162238; vertical-align: middle;
+    padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-align: middle;
   }
-  tbody tr { cursor: pointer; transition: background 0.12s; }
-  tbody tr:hover td { background: #14223d; }
-  tbody tr.row-down td { background: rgba(127, 29, 29, 0.28); }
-  tbody tr.row-crit td { background: rgba(153, 27, 27, 0.15); }
-  tbody tr.row-warn td { background: rgba(146, 64, 14, 0.14); }
+  tbody tr { cursor: pointer; transition-property: background-color; transition-duration: 120ms; }
+  tbody tr:hover td { background: var(--row-hover); }
+  tbody tr.row-down td { background: rgba(127, 29, 29, 0.24); }
+  tbody tr.row-crit td { background: rgba(153, 27, 27, 0.14); }
+  tbody tr.row-warn td { background: rgba(146, 64, 14, 0.12); }
 
-  .mono { font-family: "DejaVu Sans Mono", Consolas, monospace; direction: ltr; unicode-bidi: embed; }
+  .mono { font-family: var(--font-mono); direction: ltr; unicode-bidi: embed; font-variant-numeric: tabular-nums; }
   .ltr { direction: ltr; unicode-bidi: embed; display: inline-block; }
 
   .badge {
-    display: inline-block; padding: 2px 8px; border-radius: 99px;
-    font-size: 10.8px; font-weight: bold; white-space: nowrap;
+    display: inline-block; padding: 2px 8px; border-radius: var(--radius-xs);
+    font-size: 10.8px; font-weight: 700; white-space: nowrap;
   }
-  .b-ok { background: #14532d; color: #86efac; }
-  .b-down { background: #7f1d1d; color: #fecaca; }
-  .b-warn { background: #78350f; color: #fde68a; }
+  .b-ok { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-border); }
+  .b-down { background: var(--crit-bg); color: var(--crit-fg); border: 1px solid var(--crit-border); }
+  .b-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); }
   .b-crit { background: #dc2626; color: #fff; }
-  .b-info { background: #0c4a6e; color: #7dd3fc; }
-  .b-sw { background: #78350f; color: #fde68a; border: 1px solid #f59e0b; }
-  .b-muted { background: #1e293b; color: #94a3b8; }
+  .b-info { background: var(--info-bg); color: var(--info-fg); border: 1px solid var(--info-border); }
+  .b-sw { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid #f59e0b; }
+  .b-muted { background: var(--bg-subtle); color: var(--muted); border: 1px solid var(--border); }
 
   /* Resource Progress Bars (CPU / RAM / Flash / Busy) */
   .res-stack { display: flex; flex-direction: column; gap: 4px; min-width: 155px; }
   .res-line { display: flex; align-items: center; gap: 6px; font-size: 11px; }
-  .res-tag { width: 34px; color: var(--muted); font-weight: bold; font-size: 10.5px; }
+  .res-tag { width: 34px; color: var(--muted); font-weight: 700; font-size: 10.5px; }
   .bar-track {
-    flex: 1; height: 6px; background: #162238; border-radius: 99px; overflow: hidden; min-width: 52px;
+    flex: 1; height: 6px; background: var(--bg-subtle); border-radius: 99px; overflow: hidden; min-width: 52px;
   }
-  .bar-fill { height: 100%; border-radius: 99px; transition: width 0.3s; }
+  .bar-fill { height: 100%; border-radius: 99px; transition-property: width; transition-duration: 300ms; }
   .bf-ok { background: #22c55e; }
   .bf-warn { background: #f59e0b; }
   .bf-crit { background: #ef4444; }
-  .res-val { font-family: monospace; font-size: 10.8px; color: #e2e8f0; min-width: 68px; text-align: left; direction: ltr; }
+  .res-val { font-family: var(--font-mono); font-size: 10.8px; color: var(--ink-primary); min-width: 68px; text-align: left; direction: ltr; font-variant-numeric: tabular-nums; }
 
   /* Traffic & Clients Cells */
   .net-box { display: flex; flex-direction: column; gap: 2px; min-width: 122px; }
@@ -310,88 +315,94 @@
 
   /* Structured 2-line Radio Mini-Card (ZERO wrapping mess!) */
   .rf-box {
-    background: #0b1426; border: 1px solid #1e2f4d; border-radius: 8px;
+    background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm);
     padding: 5px 8px; min-width: 170px;
   }
-  .rf-box.rf-ok { border-color: #065f46; }
-  .rf-box.rf-warn { border-color: #b45309; background: rgba(120, 53, 15, 0.18); }
-  .rf-box.rf-crit { border-color: #b91c1c; background: rgba(127, 29, 29, 0.22); }
+  .rf-box.rf-ok { border-color: var(--ok-border); }
+  .rf-box.rf-warn { border-color: var(--warn-border); background: var(--warn-bg); }
+  .rf-box.rf-crit { border-color: var(--crit-border); background: var(--crit-bg); }
   .rf-top {
     display: flex; justify-content: space-between; align-items: center; gap: 6px;
-    font-family: monospace; font-size: 11px; direction: ltr; color: #f1f5f9;
+    font-family: var(--font-mono); font-size: 11px; direction: ltr; color: var(--ink-primary);
   }
   .rf-bot {
     display: flex; align-items: center; gap: 6px; margin-top: 4px;
-    font-family: monospace; font-size: 10.5px; direction: ltr; color: var(--muted);
+    font-family: var(--font-mono); font-size: 10.5px; direction: ltr; color: var(--muted);
   }
 
   /* Grid Cards View */
   .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(335px, 1fr)); gap: 11px; }
   .ap-card {
-    background: #0b1426; border: 1px solid var(--border); border-radius: 11px;
-    padding: 12px; cursor: pointer; transition: border-color 0.15s, transform 0.15s;
+    background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md);
+    padding: 12px; cursor: pointer;
+    transition-property: border-color, transform, box-shadow; transition-duration: 150ms;
   }
-  .ap-card:hover { border-color: var(--cyan); transform: translateY(-1px); }
-  .ap-card.c-down { border-color: #991b1b; background: rgba(127,29,29,0.2); }
-  .ap-card.c-warn { border-color: #b45309; }
+  .ap-card:hover { border-color: var(--accent-border); transform: translateY(-2px); box-shadow: var(--shadow-float); }
+  .ap-card.c-down { border-color: var(--crit-border); background: var(--crit-bg); }
+  .ap-card.c-warn { border-color: var(--warn-border); }
   .ap-card.c-crit { border-color: #dc2626; }
 
   .events-list { max-height: 250px; overflow-y: auto; }
   .ev-item {
     display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 7px 10px; border-bottom: 1px solid #162238; font-size: 12px;
+    padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 12px;
   }
   .ev-item:last-child { border-bottom: 0; }
   .hide { display: none !important; }
 
   /* Modals */
   .modal-bg {
-    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.86);
+    position: fixed; inset: 0; background: var(--modal-backdrop);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
     display: none; align-items: center; justify-content: center; padding: 14px; z-index: 99;
   }
   .modal-box {
-    background: #0f172a; border: 1px solid #334155; border-radius: 12px;
+    background: var(--modal-bg); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-modal);
     max-width: 1020px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 16px;
     display: flex; flex-direction: column;
   }
   .modal-xl {
-    background: #0f172a; border: 1px solid #334155; border-radius: 12px;
+    background: var(--modal-bg); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-modal);
     max-width: 1280px; width: 100%; height: 90vh; padding: 16px;
     display: flex; flex-direction: column;
   }
-  .preview-iframe { width: 100%; flex: 1; border: 1px solid #334155; border-radius: 8px; background: #fff; }
+  .preview-iframe { width: 100%; flex: 1; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: #fff; }
   pre {
-    background: #020617; border: 1px solid #1e293b; padding: 10px; border-radius: 8px;
-    overflow-x: auto; font-size: 11.5px; color: #cbd5e1; direction: ltr; text-align: left; margin: 6px 0;
+    background: var(--code-bg); border: 1px solid var(--code-border); padding: 10px; border-radius: var(--radius-sm);
+    overflow-x: auto; font-size: 11.5px; color: var(--code-fg); direction: ltr; text-align: left; margin: 6px 0;
   }
   .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin-bottom: 12px; }
-  .kv-card { background: #121f38; border: 1px solid #1e2f4d; border-radius: 8px; padding: 9px 11px; }
+  .kv-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 11px; }
   .kv-card .k { font-size: 11px; color: var(--muted); }
-  .kv-card .v { font-size: 13.5px; font-weight: bold; color: #38bdf8; margin-top: 3px; word-break: break-all; }
+  .kv-card .v { font-size: 13.5px; font-weight: 700; color: var(--cyan-fg); margin-top: 3px; word-break: break-all; }
 
   .custom-bg-layer {
     position: fixed; inset: 0; z-index: -1; background-size: cover; background-position: center;
     filter: brightness(0.42); pointer-events: none;
   }
   .noc-footer-fixed {
-    text-align: center; color: var(--muted); font-size: 12px; padding: 18px 0 8px;
-    border-top: 1px solid var(--border); margin-top: 18px;
-  }
-  [data-theme="light"] .topbar {
-    background: var(--topbar-bg); border-bottom-color: var(--border-strong);
+    text-align: center; color: var(--muted); font-size: 12px; padding: 14px 0 8px;
+    border-top: 1px solid var(--border); margin: 14px 0 8px;
   }
   [data-theme="light"] .panel,
   [data-theme="light"] .kpi,
   [data-theme="light"] .kpi-card,
   [data-theme="light"] .mt-card,
   [data-theme="light"] .core-hw-card,
-  [data-theme="light"] .ap-card,
   [data-theme="light"] .modal-box,
   [data-theme="light"] .modal-xl,
   [data-theme="light"] .kpi-modal-box,
   [data-theme="light"] .modal {
-    background: #ffffff; border-color: #cbd5e1; color: #0f172a;
-    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.10);
+    background: var(--bg-surface); border-color: var(--border); color: var(--ink-primary);
+    box-shadow: var(--shadow-glass);
+  }
+  [data-theme="light"] .ap-card {
+    background: #FFFFFF; border-color: var(--border); color: var(--ink-primary);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
   }
   [data-theme="light"] .panel h2,
   [data-theme="light"] .kpi .val,
@@ -402,7 +413,8 @@
   [data-theme="light"] .mt-sub,
   [data-theme="light"] .res-tag,
   [data-theme="light"] .cli-split,
-  [data-theme="light"] .net-eth { color: #475569 !important; }
+  [data-theme="light"] .net-eth,
+  [data-theme="light"] #cycleMeta { color: #475569 !important; }
   [data-theme="light"] .hw-net-panel,
   [data-theme="light"] .kpi-stat-mini,
   [data-theme="light"] .kv-card,
@@ -418,20 +430,6 @@
   [data-theme="light"] .rf-box.rf-ok { border-color: #10b981; background: #ecfdf5; }
   [data-theme="light"] .rf-box.rf-warn { border-color: #f59e0b; background: #fffbeb; }
   [data-theme="light"] .rf-box.rf-crit { border-color: #ef4444; background: #fef2f2; }
-  [data-theme="light"] thead th {
-    background: #e2e8f0; color: #0f172a; border-bottom-color: #cbd5e1;
-  }
-  [data-theme="light"] td { border-bottom-color: #e2e8f0; color: #0f172a; }
-  [data-theme="light"] tbody tr:hover td { background: #f1f5f9; }
-  [data-theme="light"] .bar-track,
-  [data-theme="light"] .share-bar-track { background: #d5dfe9; }
-  [data-theme="light"] .ev-item { border-bottom-color: #e2e8f0; }
-  [data-theme="light"] input[type=text],
-  [data-theme="light"] input[type=date],
-  [data-theme="light"] select,
-  [data-theme="light"] textarea {
-    background: #ffffff; border-color: #cbd5e1; color: #0f172a;
-  }
   [data-theme="light"] .chip.active { background: #0d9488; color: #fff; border-color: #0f766e; }
   [data-theme="light"] .kpi-pill.active { background: #0369a1; color: #fff; border-color: #0369a1; }
   [data-theme="light"] .ap-card > div > div[style*="background:#08101f"] {
@@ -455,11 +453,6 @@
   [data-theme="light"] .mt-card.mc-loss-crit {
     background: #fef2f2; border-color: #ef4444;
   }
-  [data-theme="light"] .b-ok { background: #dcfce7; color: #166534; }
-  [data-theme="light"] .b-down { background: #fee2e2; color: #991b1b; }
-  [data-theme="light"] .b-warn { background: #fef3c7; color: #92400e; }
-  [data-theme="light"] .b-info { background: #e0f2fe; color: #075985; }
-  [data-theme="light"] .b-muted { background: #e2e8f0; color: #475569; }
   [data-theme="light"] body { background: transparent; color: #0f172a; }
 </style>
 </head>
@@ -469,41 +462,140 @@
   {% else %}
     <div id="alqanasBg" class="alqanas-bg-dark"></div>
   {% endif %}
-  <div class="topbar">
-    <div class="brand">
-      <span class="pulse" id="livePulse"></span>
-      {% if brand and brand.logo_url %}
-        <img src="{{ brand.logo_url }}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;border:1px solid var(--border);">
+<div class="app-shell">
+  <div id="railBackdrop" class="rail-backdrop" onclick="alqanasCloseRail()"></div>
+  <aside id="commandRail" class="command-rail no-print" aria-label="القائمة الرئيسية">
+    <div class="rail-header">
+      <div class="rail-brand">
+        {% if brand and brand.logo_url %}
+          <img src="{{ brand.logo_url }}" alt="" class="rail-logo-img">
+        {% else %}
+          <div class="aq-brand-mark" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+          </div>
+        {% endif %}
+        <div style="min-width:0">
+          <h2 class="rail-title">{{ brand.network_name if brand and brand.network_name else 'منظومة القناص' }}</h2>
+          <p class="rail-sub">{% if is_root %}SNMP NOC · {% endif %}v{{ app_version }}</p>
+        </div>
+      </div>
+      <button type="button" class="rail-close-btn" onclick="alqanasCloseRail()" aria-label="إغلاق القائمة">
+        <svg class="icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <nav class="rail-nav">
+      <div class="rail-section-lbl">التنقل الرئيسي</div>
+      <a class="nav-item" href="/">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>لوحة الإدارة والفحص</span>
+        </span>
+      </a>
+      <a class="nav-item active" href="/noc">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span>المراقبة الحية</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/diag">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <span>الأعطال والصناديق</span>
+        </span>
+      </a>
+      <a class="nav-item" href="/setup">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
+          <span>معالج الإعداد</span>
+        </span>
+      </a>
+
+      <div class="rail-section-lbl">الإعدادات والأدوات</div>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openMtSettingsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
+          <span>إعدادات المايكروتيك</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openApCredsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <span>إعدادات الأكسسات</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openTgSettingsModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>إشعارات تلجرام</span>
+        </span>
+      </button>
+      {% if is_root %}
+      <button class="nav-item is-warn" type="button" onclick="alqanasCloseRail(); openRootConsole()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>لوحة المهندس (root)</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openSnmpSetupModal()">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+          <span>إعدادات اتصال SNMP</span>
+        </span>
+      </button>
       {% endif %}
-      <div>
-        مركز المراقبة الحية — {{ brand.network_name if brand and brand.network_name else 'نظام القناص' }} ({% if is_root %}SNMP NOC {% endif %}v{{ app_version }})
-        <small>{% if is_root %}مراقبة حية للمعالج CPU والرام RAM والفلاش واستخدام الإنترنت (Mbps) والعملاء وإشغال الترددات عبر SNMP{% else %}مراقبة حية لأداء الأجهزة واستخدام الإنترنت والعملاء وإشغال الترددات{% endif %}{% if brand and brand.support_phone %} • الدعم الفني: {{ brand.support_phone }}{% endif %}</small>
+      <button class="nav-item" type="button" onclick="alqanasCloseRail(); openPreviewModal('/manual/preview', '/manual/pdf', '📚 الدليل التعليمي الشامل')">
+        <span class="nav-item-main">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>الدليل التعليمي</span>
+        </span>
+      </button>
+    </nav>
+
+    <div class="rail-footer">
+      <div class="rail-footer-row">
+        <button type="button" class="aq-theme-btn" data-theme-toggle style="flex:1;justify-content:center;">
+          <span class="aq-theme-icon-slot" aria-hidden="true">
+            <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </span>
+          <span class="aq-theme-label"></span>
+        </button>
+        <a class="btn btn-gray btn-sm" href="/logout">خروج</a>
       </div>
     </div>
-    <button type="button" class="aq-mob-menu-btn" onclick="this.closest('.topbar').classList.toggle('mob-open')">☰ القائمة</button>
-    <div class="noc-nav-btns" style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
-      <a class="btn btn-sm" href="/diag" style="text-decoration:none; background:#0369a1; color:#fff;">🩺 الأعطال والصناديق</a>
-      <button class="btn btn-teal" onclick="openMtSettingsModal()">🖧 إعدادات المايكروتيك</button>
-      <button class="btn btn-teal" type="button" onclick="openApCredsModal()">🔑 إعدادات الأكسسات</button>
-      <button class="btn btn-amber" onclick="openTgSettingsModal()">🔔 إشعارات تلجرام</button>
-      {% if is_root %}
-      <button class="btn btn-amber" onclick="openRootConsole()">⚙️ لوحة المهندس (root)</button>
-      {% if is_root %}<button class="btn btn-cyan" onclick="openSnmpSetupModal()">🔌 إعدادات اتصال SNMP</button>{% endif %}
-      {% endif %}
-      <a class="btn btn-blue" href="/">⚙ لوحة الإدارة والفحص والإصلاح</a>
-      <button class="btn btn-indigo" onclick="openPreviewModal('/manual/preview', '/manual/pdf', '📚 الدليل التعليمي الشامل')">📚 الدليل التعليمي</button>
-      <button type="button" class="aq-theme-btn" data-theme-toggle>
-        <span class="aq-theme-icon-slot" aria-hidden="true">
-          <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-          <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-        </span>
-        <span class="aq-theme-label"></span>
-      </button>
-      <a class="btn btn-gray" href="/logout">خروج</a>
-    </div>
-  </div>
+  </aside>
 
-  <div class="container">
+  <div class="workspace">
+    <header class="topbar no-print">
+      <div class="topbar-right">
+        <button type="button" class="mobile-menu-btn" onclick="alqanasToggleRail()" aria-label="فتح القائمة">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <span class="pulse" id="livePulse"></span>
+        <div class="brand" style="min-width:0">
+          <div style="min-width:0">
+            <h1 class="page-title">مركز المراقبة الحية — {{ brand.network_name if brand and brand.network_name else 'نظام القناص' }} ({% if is_root %}SNMP NOC {% endif %}v{{ app_version }})</h1>
+            <small>{% if is_root %}مراقبة حية للمعالج CPU والرام RAM والفلاش واستخدام الإنترنت (Mbps) والعملاء وإشغال الترددات عبر SNMP{% else %}مراقبة حية لأداء الأجهزة واستخدام الإنترنت والعملاء وإشغال الترددات{% endif %}{% if brand and brand.support_phone %} • الدعم الفني: {{ brand.support_phone }}{% endif %}</small>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-meta noc-nav-btns">
+        <a class="btn btn-cyan btn-sm aq-hide-mobile" href="/diag">الأعطال والصناديق</a>
+        <a class="btn btn-blue btn-sm aq-hide-mobile" href="/">الفحص والإصلاح</a>
+        <button type="button" class="aq-theme-btn" data-theme-toggle>
+          <span class="aq-theme-icon-slot" aria-hidden="true">
+            <svg class="aq-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="aq-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </span>
+          <span class="aq-theme-label"></span>
+        </button>
+        <a class="btn btn-gray btn-sm" href="/logout">خروج</a>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <div class="container">
     <!-- ==================== COLLECTOR CONTROL BAR ==================== -->
     <div class="panel" style="padding:10px 14px;">
       <div class="row" style="justify-content:space-between; align-items:center;">
@@ -570,7 +662,7 @@
 
       <!-- Sticky-Header Table View -->
       <div id="nocTableWrap" class="noc-table-wrap">
-        <table>
+        <table class="responsive-cards">
           <thead>
             <tr>
               <th>الجهاز (IP / الاسم / الموديل)</th>
@@ -620,10 +712,14 @@
     <div class="panel">
       <h2>سجل الأحداث الحية (انقطاع / عودة للعمل / إعادة تشغيل / أعطال الموارد والإشارة)</h2>
       <div class="events-list" id="nocEventsList">
-        <div style="text-align:center; color:#64748b; padding:16px;">لا توجد أحداث مسجلة بعد — يتم تسجيل أي انقطاع أو خلل تلقائياً.</div>
+        <div style="text-align:center; color:var(--muted); padding:16px;">لا توجد أحداث مسجلة بعد — يتم تسجيل أي انقطاع أو خلل تلقائياً.</div>
       </div>
     </div>
+    <div class="noc-footer-fixed">{{ report_footer }}</div>
+      </div>
+    </main>
   </div>
+</div>
 
   <!-- ==================== MODAL 0: INTERACTIVE TOP KPI BREAKDOWN ==================== -->
   <div class="modal-bg" id="kpiDetailModal" onclick="if(event.target===this) closeKpiModal()">
@@ -971,6 +1067,23 @@ function renderMiniBar(pct, warnAt, critAt, labelTxt) {
   </div>`;
 }
 
+function collectAllNeighbors() {
+  const mt = nocData.mikrotik || {};
+  const out = [];
+  const seen = new Set();
+  const pushList = (arr, srcLbl) => {
+    (Array.isArray(arr) ? arr : []).forEach(n => {
+      const k = `${String(n.mac||'').toUpperCase()}|${n.address||''}|${n.interface||''}|${n.router_ip||''}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push(Object.assign({ router_label: n.router_name || srcLbl }, n));
+    });
+  };
+  if (mt.dist && Array.isArray(mt.dist.neighbors)) pushList(mt.dist.neighbors, 'راوتر التوزيع');
+  (Array.isArray(mt.lbs) ? mt.lbs : []).forEach((lb, i) => pushList(lb.neighbors, lb.name || `راوتر دمج ${i+1}`));
+  return out;
+}
+
 function renderKpiModalBody(preserveScroll) {
   if (!activeKpiModal) return;
   const titleEl = document.getElementById('kpiModalTitle');
@@ -1048,6 +1161,43 @@ function renderKpiModalBody(preserveScroll) {
       <div class="noc-table-wrap" style="max-height:56vh;">
         <table>
           <thead><tr><th>الجهاز</th><th>الحالة / Ping</th><th>بروتوكول المراقبة</th><th>مدة التشغيل</th><th>الملاحظة الحية</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } else if (activeKpiModal === 'neighbors') {
+    const q = (kpiModalState.search || '').trim().toLowerCase();
+    const allNb = collectAllNeighbors();
+    const list = allNb.filter(n => !q || `${n.identity||''} ${n.address||''} ${n.mac||''} ${n.interface||''} ${n.platform||''} ${n.board||''}`.toLowerCase().includes(q));
+    titleEl.innerText = `🌐 أجهزة الجيران الحيّة من المايكروتيك (${allNb.length})`;
+    titleEl.style.color = '#c4b5fd';
+    subEl.innerText = 'القائمة المستخرجة مباشرة عبر /ip/neighbor/print من راوتر التوزيع وراوترات الدمج';
+
+    const distCnt = allNb.filter(n => n.router_ip === (nocData.mikrotik?.dist?.ip || '')).length;
+    const rowsHtml = list.map((n, idx) => {
+      const canOpen = PROXY_ALLOWED && n.address && /^\d+\.\d+\.\d+\.\d+$/.test(n.address);
+      const modelTxt = [n.platform, n.board].filter(Boolean).join(' · ') || '—';
+      const verTxt = [n.version, n.uptime].filter(Boolean).join(' · ') || '—';
+      return `<tr>
+        <td class="mono" style="color:#94a3b8; width:34px;">#${idx + 1}</td>
+        <td><strong>${escapeHtml(n.identity || '—')}</strong><div style="font-size:10.5px; color:#94a3b8;">${escapeHtml(n.router_label || n.router_ip || '')}</div></td>
+        <td class="mono" style="color:#38bdf8;">${escapeHtml(n.address || '—')}</td>
+        <td class="mono" style="color:#94a3b8; font-size:11px;">${escapeHtml(n.mac || '—')}</td>
+        <td><span class="badge b-info mono">${escapeHtml(n.interface || '—')}</span></td>
+        <td style="font-size:11.5px; color:#5eead4;">${escapeHtml(modelTxt)}</td>
+        <td class="mono" style="font-size:11px; color:#cbd5e1;">${escapeHtml(verTxt)}</td>
+        <td>${canOpen ? `<button type="button" class="btn btn-teal btn-sm" onclick="openMtWebProxy('${escapeHtml(n.address)}', false)">🌐 فتح</button>` : '—'}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="8" style="text-align:center; color:#64748b; padding:22px;">لا توجد أجهزة جيران متوفرة حالياً (تحقق من صلاحية API للمايكروتيك).</td></tr>';
+
+    bodyEl.innerHTML = `
+      <div class="kpi-stat-strip">
+        <div class="kpi-stat-mini"><div class="sk">إجمالي الجيران المكتشفين</div><div class="sv" style="color:#c4b5fd;">${allNb.length}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">على راوتر التوزيع</div><div class="sv" style="color:#38bdf8;">${distCnt}</div></div>
+        <div class="kpi-stat-mini"><div class="sk">نتائج البحث الحالية</div><div class="sv" style="color:#4ade80;">${list.length}</div></div>
+      </div>
+      <div class="noc-table-wrap" style="max-height:58vh;">
+        <table>
+          <thead><tr><th>#</th><th>الاسم / المصدر</th><th>عنوان IP</th><th>MAC Address</th><th>المنفذ / الواجهة</th><th>الموديل / المنصة</th><th>الإصدار والتشغيل</th><th>إجراء</th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>`;
@@ -1356,10 +1506,16 @@ function renderMikroTikCoreStrip() {
   const admTot = dist.admin_total ?? 0;
   const admSummary = (dist.admin_devices || []).slice(0, 5).map(a => a.label).filter(Boolean).join(' · ');
 
-  // 4) Loss / YemenNet Reconciliation Card
-  const lossPct = tsum.lb_total_gb > 0.02 ? (tsum.loss_pct || 0) : (rec.loss_pct || 0);
-  const lossCls = lossPct >= 20 ? 'mc-loss-crit' : (lossPct >= 12 ? 'mc-loss-warn' : 'mc-loss-ok');
-  const lossColor = lossPct >= 20 ? '#f87171' : (lossPct >= 12 ? '#fbbf24' : '#4ade80');
+  // 4) Loss / ISP Reconciliation Card (supports signed negative diff as local surplus)
+  const useToday = tsum.lb_total_gb > 0.02;
+  const diffGbLive = useToday ? (tsum.diff_gb ?? tsum.loss_gb ?? 0) : (rec.diff_mbps ?? rec.loss_mbps ?? 0);
+  const lossPct = useToday ? (tsum.diff_pct ?? tsum.loss_pct ?? 0) : (rec.diff_pct ?? rec.loss_pct ?? 0);
+  const isSurplus = useToday ? (tsum.diff_gb != null ? tsum.diff_gb < -0.05 : !!tsum.surplus) : (rec.diff_mbps != null && rec.diff_mbps < -0.05);
+  const lossCls = isSurplus ? 'mc-loss-warn' : (lossPct >= 20 ? 'mc-loss-crit' : (lossPct >= 12 ? 'mc-loss-warn' : 'mc-loss-ok'));
+  const lossColor = isSurplus ? '#fbbf24' : (lossPct >= 20 ? '#f87171' : (lossPct >= 12 ? '#fbbf24' : '#4ade80'));
+  const diffValStr = `${tsum.diff_gb ?? tsum.loss_gb ?? 0} GB`;
+  const liveDiffStr = `${rec.diff_mbps ?? rec.loss_mbps ?? 0} Mbps`;
+  const lossBadgeTxt = isSurplus ? `فائض / ازدواجية: ${lossPct}%` : `فاقد: ${lossPct}%`;
 
   box.innerHTML = `
     <div class="mt-card mc-lb" onclick="openKpiModal('mt_lb')" title="اضغط لعرض استهلاك وانقطاعات خطوط الإنترنت (WAN / PPPoE)">
@@ -1368,7 +1524,7 @@ function renderMikroTikCoreStrip() {
         ${lbBadge}
       </div>
       <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
-        <div class="mono" style="font-size:16.5px; font-weight:bold; color:#38bdf8;">↓ ${lb.dl_mbps ?? 0} <span style="font-size:12px; color:#34d399;">↑ ${lb.ul_mbps ?? 0} Mbps</span></div>
+        <div class="mono" style="font-size:16px; font-weight:bold; color:#38bdf8;">↓ ${lb.dl_mbps ?? 0} <span style="font-size:12px; color:#34d399;">↑ ${lb.ul_mbps ?? 0} Mbps</span></div>
         <div class="mono" style="font-size:11px; color:#cbd5e1;">اليوم: <strong>${tsum.lb_total_gb ?? 0} GB</strong></div>
       </div>
       <div class="pppoe-dots">${dotsHtml}</div>
@@ -1376,44 +1532,44 @@ function renderMikroTikCoreStrip() {
       ${(PROXY_ALLOWED && (lb.ip || (Array.isArray(mt.lbs) && mt.lbs.length))) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${((Array.isArray(mt.lbs) && mt.lbs.length) ? mt.lbs : [{ip: lb.ip, name: 'الدمج'}]).filter(x => x && x.ip).map((x,i) => `<button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(x.ip)}', false)">🌐 WebFig${(Array.isArray(mt.lbs) && mt.lbs.length > 1) ? ' ' + (i+1) : ''}</button>`).join('')}</div>` : ''}
     </div>
 
-    <div class="mt-card mc-dist" onclick="openKpiModal('mt_dist')" title="اضغط لعرض المتصلين بكرت وبدون كرت والفيلانات و 172.16">
+    <div class="mt-card mc-dist" onclick="openKpiModal('mt_dist')" title="اضغط لعرض المتصلين بكرت وبدون كرت والفيلانات والمشتركين المباشرين">
       <div class="mt-head">
         <span class="mt-title">📡 راوتر التوزيع <span class="mono" style="color:#c4b5fd;">${escapeHtml(dist.ip || '')}</span></span>
         ${distBadge}
       </div>
       <div style="display:flex; gap:12px; align-items:baseline; flex-wrap:wrap;">
-        <div><strong style="font-size:18px; color:#4ade80;">${dist.active_users ?? 0}</strong> <span style="font-size:11px; color:#cbd5e1;">بكرت فعّال</span></div>
-        <div><strong style="font-size:18px; color:#fbbf24;">${dist.unauth_hosts ?? 0}</strong> <span style="font-size:11px; color:#cbd5e1;">بدون كرت</span></div>
+        <div><strong style="font-size:17px; color:#4ade80;">${dist.active_users ?? 0}</strong> <span style="font-size:11px; color:#cbd5e1;">بكرت فعّال</span></div>
+        <div><strong style="font-size:17px; color:#fbbf24;">${dist.unauth_hosts ?? 0}</strong> <span style="font-size:11px; color:#cbd5e1;">بدون كرت</span></div>
       </div>
-      <div class="mt-sub">سحب الفيلانات: <strong class="mono" style="color:#38bdf8;">↓${dist.vlan_dl_mbps ?? 0} / ↑${dist.vlan_ul_mbps ?? 0} Mbps</strong> · بدون VLAN (172.16): <strong>${p172.active || 0}</strong></div>
+      <div class="mt-sub">سحب الفيلانات: <strong class="mono" style="color:#38bdf8;">↓${dist.vlan_dl_mbps ?? 0} / ↑${dist.vlan_ul_mbps ?? 0} Mbps</strong> · خارج الفيلانات: <strong>${p172.active || 0}</strong></div>
       <div class="mt-sub mono">CPU: ${dist.cpu_pct ?? '—'}% · RAM: ${dist.ram_used_pct ?? '—'}% · ⏱ ${escapeHtml(dist.uptime_str || '—')}</div>
       ${(PROXY_ALLOWED && dist.ip) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"><button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', false)">🌐 WebFig</button><button type="button" class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', true)">👥 User Manager</button></div>` : ''}
     </div>
 
-    <div class="mt-card mc-adm" onclick="openKpiModal('mt_admin')" title="اضغط لعرض استهلاك أجهزة الإدارة الـ 6 (بدون حساب)">
+    <div class="mt-card mc-adm" onclick="openKpiModal('mt_admin')" title="اضغط لعرض استهلاك أجهزة الإدارة (بدون حساب)">
       <div class="mt-head">
         <span class="mt-title">🛡 أجهزة الإدارة (بدون حساب)</span>
         <span class="badge b-warn">${admOn} / ${admTot} متصل</span>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
-        <div class="mono" style="font-size:16.5px; font-weight:bold; color:#fbbf24;">↓ ${dist.admin_dl_mbps ?? 0} <span style="font-size:12px; color:#fde68a;">↑ ${dist.admin_ul_mbps ?? 0} Mbps</span></div>
+        <div class="mono" style="font-size:16px; font-weight:bold; color:#fbbf24;">↓ ${dist.admin_dl_mbps ?? 0} <span style="font-size:12px; color:#fde68a;">↑ ${dist.admin_ul_mbps ?? 0} Mbps</span></div>
         <div class="mono" style="font-size:11.5px; color:#fde68a;">اليوم: <strong>${tsum.admin_total_gb ?? 0} GB</strong></div>
       </div>
-      <div class="mt-sub">محسوبة كأجهزة إدارة منفصلة (ليست ضمن المشتركين)</div>
+      <div class="mt-sub">محسوبة كأجهزة إدارة منفصلة (المخصوم: ${tsum.admin_outside_gb ?? 0} GB)</div>
       <div class="mt-sub" style="color:#94a3b8;">${admSummary ? escapeHtml(admSummary) : 'اضغط لإضافة أجهزة الإدارة المستثناة من المايكروتيك'}</div>
     </div>
 
     <div class="mt-card ${lossCls}" onclick="openKpiModal('mt_reconcile')" title="اضغط لفتح تقرير المطابقة الكامل مع مزوّد الإنترنت والفاقد">
       <div class="mt-head">
         <span class="mt-title">⚖ مطابقة النت والفاقد (الدمج ↔ التوزيع)</span>
-        <span class="badge ${lossPct >= 20 ? 'b-crit' : (lossPct >= 12 ? 'b-warn' : 'b-ok')}">فاقد: ${lossPct}%</span>
+        <span class="badge ${isSurplus ? 'b-warn' : (lossPct >= 20 ? 'b-crit' : (lossPct >= 12 ? 'b-warn' : 'b-ok'))}">${lossBadgeTxt}</span>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
-        <div class="mono" style="font-size:16.5px; font-weight:bold; color:${lossColor};">${tsum.loss_gb ?? 0} GB <span style="font-size:11px; color:#94a3b8;">(اليوم)</span></div>
-        <div class="mono" style="font-size:11.5px; color:#cbd5e1;">حي: ${rec.loss_mbps ?? 0} Mbps</div>
+        <div class="mono" style="font-size:16px; font-weight:bold; color:${lossColor};">${isSurplus ? 'فائض ' : ''}${diffValStr} <span style="font-size:11px; color:#94a3b8;">(اليوم)</span></div>
+        <div class="mono" style="font-size:11.5px; color:#cbd5e1;">حي: ${liveDiffStr}</div>
       </div>
       <div class="mt-sub mono">الدمج: ${tsum.lb_total_gb ?? 0} GB | الموزّع+الإدارة: ${tsum.accounted_total_gb ?? 0} GB</div>
-      <div class="mt-sub" style="color:#5eead4;">اضغط لمقارنة اليوم / 7 أيام / 30 يوماً مع تقارير مزوّد الإنترنت ↗</div>
+      <div class="mt-sub" style="color:#5eead4;">${isSurplus ? 'فائض محلي / ازدواجية — اضغط للتفاصيل ↗' : 'اضغط لمقارنة اليوم / 7 أيام / 30 يوماً مع مزوّد الإنترنت ↗'}</div>
     </div>
   `;
 }
@@ -1543,7 +1699,7 @@ function renderMikroTikHardwareCards() {
 
   box.innerHTML = `${lbCardsHtml}
 
-    <div class="core-hw-card hw-dist ${dist.online === false ? 'hw-down' : ''}" onclick="openKpiModal('mt_dist')" title="اضغط لفتح تفاصيل الفيلانات والمتصلين و 172.16">
+    <div class="core-hw-card hw-dist ${dist.online === false ? 'hw-down' : ''}" onclick="openKpiModal('mt_dist')" title="اضغط لفتح تفاصيل الفيلانات والمتصلين والمشتركين المباشرين">
       <div class="core-hw-top">
         <div>
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -1568,7 +1724,7 @@ function renderMikroTikHardwareCards() {
           <div style="border-top:1px dashed #1e2f4d; padding-top:5px; font-size:11px; display:flex; flex-wrap:wrap; gap:6px;">
             <span style="color:#4ade80;">✓ بكرت: <strong>${dist.active_users ?? 0}</strong></span>
             <span style="color:#fbbf24;">بدون: <strong>${dist.unauth_hosts ?? 0}</strong></span>
-            <span style="color:#38bdf8;">172.16: <strong>${p172.active || 0}</strong></span>
+            <span style="color:#38bdf8;">خارج الفيلانات: <strong>${p172.active || 0}</strong></span>
             <span style="color:#f59e0b;">إدارة: <strong>${dist.admin_online ?? 0}/${dist.admin_total ?? 0}</strong></span>
           </div>
           ${(PROXY_ALLOWED && dist.ip) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;"><button type="button" class="btn btn-teal btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', false)">🌐 فتح WebFig</button><button type="button" class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openMtWebProxy('${escapeHtml(dist.ip)}', true)">👥 فتح User Manager</button></div>` : ''}
@@ -1657,14 +1813,14 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
   }
 
   if (type === 'mt_dist') {
-    titleEl.innerText = `📡 ${dist.name || 'راوتر التوزيع الرئيسي'} — الفيلانات النشطة وشبكة 172.16 (بدون VLAN)`;
+    titleEl.innerText = `📡 ${dist.name || 'راوتر التوزيع الرئيسي'} — الفيلانات النشطة والمشتركون المباشرون`;
     titleEl.style.color = '#c4b5fd';
     subEl.innerText = `تتم فلترة ضوضاء الفيلانات الفارغة (< ${mt.noise_floor_mbps ?? 0.05} Mbps) تلقائياً — الفيلانات الخاملة المستبعدة: ${dist.filtered_idle_vlans ?? 0}`;
 
     const vlans = (dist.active_vlans || []).filter(v => !q || `${v.vlan} ${v.ap_ip}`.toLowerCase().includes(q));
-    const vRows = vlans.map(v => `<tr class="${v.anomaly ? 'row-warn' : ''}" onclick="openApDetail('${escapeHtml(v.ap_ip)}')">
+    const vRows = vlans.map(v => `<tr class="${v.anomaly ? 'row-warn' : ''}" ${v.ap_ip ? `onclick="openApDetail('${escapeHtml(v.ap_ip)}')"` : ''}>
       <td><strong class="mono" style="color:#22d3ee;">${escapeHtml(v.vlan)}</strong></td>
-      <td class="mono" style="color:#38bdf8; font-weight:bold;">${escapeHtml(v.ap_ip)}</td>
+      <td class="mono" style="color:#38bdf8; font-weight:bold;">${escapeHtml(v.ap_ip || '—')}</td>
       <td><span class="badge b-ok">${v.active} بكرت</span></td>
       <td><span class="badge ${v.unauth > 0 ? 'b-warn' : 'b-muted'}">${v.unauth} بدون كرت</span></td>
       <td>${v.admin > 0 ? `<span class="badge b-info">${v.admin} إدارة</span>` : '—'}</td>
@@ -1673,7 +1829,7 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
     </tr>`).join('') || '<tr><td colspan="7" style="text-align:center; color:#64748b; padding:18px;">لا توجد فيلانات نشطة عليها متصلون حالياً.</td></tr>';
 
     const p172 = dist.pool172 || {};
-    const pUsers = (p172.users || []).slice(0, 30).map(u => `<span class="badge b-info mono" style="margin:2px;">${escapeHtml(u.user)} (${escapeHtml(u.ip)})</span>`).join('') || '<span style="color:#64748b;">لا يوجد متصلون حالياً على 172.16.x.x</span>';
+    const pUsers = (p172.users || []).slice(0, 30).map(u => `<span class="badge b-info mono" style="margin:2px;">${escapeHtml(u.user)} (${escapeHtml(u.ip)})</span>`).join('') || '<span style="color:#64748b;">لا يوجد مشتركون مباشرون خارج الفيلانات حالياً</span>';
     const distOpenBar = (PROXY_ALLOWED && dist.ip)
       ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"><button type="button" class="btn btn-teal btn-sm" onclick="openMtWebProxy('${escapeHtml(dist.ip)}', false)">🌐 فتح WebFig التوزيع (${escapeHtml(dist.ip)})</button><button type="button" class="btn btn-primary btn-sm" onclick="openMtWebProxy('${escapeHtml(dist.ip)}', true)">👥 فتح User Manager</button></div>`
       : '';
@@ -1684,7 +1840,7 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
         <div class="kpi-stat-mini"><div class="sk">المتصلون بكرت فعّال</div><div class="sv" style="color:#4ade80;">${dist.active_users ?? 0}</div></div>
         <div class="kpi-stat-mini"><div class="sk">متصلون بدون كرت (Hosts)</div><div class="sv" style="color:#fbbf24;">${dist.unauth_hosts ?? 0}</div></div>
         <div class="kpi-stat-mini"><div class="sk">فيلانات نشطة / مُفلترة خاملة</div><div class="sv mono">${(dist.active_vlans || []).length} / ${dist.filtered_idle_vlans ?? 0}</div></div>
-        <div class="kpi-stat-mini"><div class="sk">شبكة بدون VLAN (172.16)</div><div class="sv" style="color:#38bdf8;">${p172.active || 0} بكرت <span style="font-size:11px; color:#fbbf24;">+${p172.unauth || 0}</span></div></div>
+        <div class="kpi-stat-mini"><div class="sk">مشتركون مباشرون / خارج الفيلانات</div><div class="sv" style="color:#38bdf8;">${p172.active || 0} بكرت <span style="font-size:11px; color:#fbbf24;">+${p172.unauth || 0}</span></div></div>
         <div class="kpi-stat-mini"><div class="sk">الهاردوير (CPU / RAM / حرارة / جهد)</div><div class="sv mono" style="font-size:12.5px;">${dist.cpu_pct ?? '—'}% | ${dist.ram_used_pct ?? '—'}%${dist.temp_c != null ? ' | ' + dist.temp_c + '°C' : ''}${dist.voltage != null ? ' | ' + dist.voltage + 'V' : ''}</div></div>
       </div>
       ${dist.api_error ? `<div style="background:rgba(153,27,27,0.3); border:1px solid #dc2626; padding:8px 10px; border-radius:8px; color:#fecaca; margin-bottom:10px; font-size:12px;">⚠️ تنبيه API (${escapeHtml(dist.ip)}): ${escapeHtml(dist.api_error)}</div>` : ''}
@@ -1695,7 +1851,7 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
         </table>
       </div>
       <div style="background:#0b1426; border:1px solid #1e2f4d; border-radius:9px; padding:10px;">
-        <strong style="color:#38bdf8;">الأجهزة المتصلة بدون VLAN (نطاق 172.16.0.1/16 — سحب حي: ↓${p172.dl_mbps || 0} / ↑${p172.ul_mbps || 0} Mbps | اليوم: ${tsum.pool172_total_gb ?? 0} GB):</strong>
+        <strong style="color:#38bdf8;">مشتركون مباشرون / خارج الفيلانات (سحب حي: ↓${p172.dl_mbps || 0} / ↑${p172.ul_mbps || 0} Mbps | اليوم: ${tsum.pool172_total_gb ?? 0} GB):</strong>
         <div style="margin-top:6px;">${pUsers}</div>
       </div>`;
     return true;
@@ -1713,7 +1869,7 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
     const aRows = adms.map(a => {
       const td = tAdmMap[a.mac] || {};
       return `<tr>
-        <td><strong style="color:#f8fafc;">${escapeHtml(a.label)}</strong></td>
+        <td><strong style="color:#f8fafc;">${escapeHtml(a.label)}</strong>${a.local_only ? ' <span class="badge b-muted" style="font-size:9.5px;">محلي فقط (لا يُخصم)</span>' : ''}</td>
         <td class="mono" style="color:#94a3b8;">${escapeHtml(a.mac)}</td>
         <td>${a.online ? '<span class="badge b-ok">متصل الآن</span>' : '<span class="badge b-muted">غير نشط</span>'}</td>
         <td class="mono" style="color:#38bdf8;">${escapeHtml(a.ip || '—')}</td>
@@ -1751,8 +1907,11 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
       loadMtReconciliation('today');
     }
     const rpt = mtReconcileCache || tsum;
-    const lp = rpt.loss_pct || 0;
-    const lpColor = lp >= 20 ? '#f87171' : (lp >= 12 ? '#fbbf24' : '#4ade80');
+    const diffGb = rpt.diff_gb ?? rpt.loss_gb ?? 0;
+    const lp = rpt.diff_pct ?? rpt.loss_pct ?? 0;
+    const isSurplus = (diffGb < -0.05) || !!rpt.surplus;
+    const lpColor = isSurplus ? '#fbbf24' : (lp >= 20 ? '#f87171' : (lp >= 12 ? '#fbbf24' : '#4ade80'));
+    const diffTitle = isSurplus ? 'فائض محلي / ازدواجية ⓘ' : 'الفاقد الحقيقي ⓘ';
 
     const wRows = (rpt.wan_lines || []).map(w => `<tr>
       <td class="mono" style="color:#38bdf8; font-weight:bold;">${escapeHtml(w.iface_name)}</td>
@@ -1790,9 +1949,9 @@ function renderMikroTikSpecialModals(type, titleEl, subEl, bodyEl) {
         <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_dist')" title="اضغط لعرض تفاصيل الفيلانات والمايكروتيك"><div class="sk">إجمالي الفيلانات (عام) ↗</div><div class="sv mono" style="color:#94a3b8;">${rpt.vlan_total_gb ?? 0} GB</div></div>
         <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_dist')" title="تفصيل واجهة الاستراحة داخل بيانات راوتر التوزيع"><div class="sk">الاستراحة المجانية${dist.estiraha_iface ? ' (' + escapeHtml(dist.estiraha_iface) + ')' : ''} ↗</div><div class="sv mono" style="color:#f472b6;">-${rpt.estiraha_total_gb ?? 0} GB</div></div>
         <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_dist')" title="اضغط لعرض صافي إنترنت المشتركين"><div class="sk">صافي إنترنت المشتركين ↗</div><div class="sv mono" style="color:#4ade80;">${rpt.vlan_net_internet_gb ?? rpt.vlan_total_gb ?? 0} GB</div></div>
-        <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_dist')" title="اضغط لعرض شبكة 172.16"><div class="sk">شبكة بدون VLAN (172.16) ↗</div><div class="sv mono" style="color:#c4b5fd;">${rpt.pool172_total_gb ?? 0} GB</div></div>
-        <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_admin')" title="اضغط لإدارة واستعراض أجهزة الإدارة"><div class="sk">أجهزة الإدارة (بدون حساب) ↗</div><div class="sv mono" style="color:#fbbf24;">${rpt.admin_total_gb ?? 0} GB</div></div>
-        <div class="kpi-stat-mini" style="cursor:pointer;" onclick="alert('معادلة احتساب الفاقد الحقيقي:\\nالدمج (' + (${rpt.lb_total_gb ?? 0}) + ' GB) - [صافي الفيلانات (' + (${rpt.vlan_net_internet_gb ?? rpt.vlan_total_gb ?? 0}) + ' GB) + بدون VLAN (' + (${rpt.pool172_total_gb ?? 0}) + ' GB) + الإدارة (' + (${rpt.admin_total_gb ?? 0}) + ' GB)] = ' + (${rpt.loss_gb ?? 0}) + ' GB (' + (${lp}) + '%)')"><div class="sk">الفاقد الحقيقي ⓘ</div><div class="sv mono" style="color:${lpColor};">${rpt.loss_gb ?? 0} GB (${lp}%)</div></div>
+        <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_dist')" title="اضغط لعرض المشتركين المباشرين"><div class="sk">مشتركون مباشرون / خارج الفيلانات ↗</div><div class="sv mono" style="color:#c4b5fd;">${rpt.pool172_total_gb ?? 0} GB</div></div>
+        <div class="kpi-stat-mini" style="cursor:pointer;" onclick="openKpiModal('mt_admin')" title="اضغط لإدارة واستعراض أجهزة الإدارة"><div class="sk">أجهزة الإدارة (بدون حساب) ↗</div><div class="sv mono" style="color:#fbbf24;">${rpt.admin_total_gb ?? 0} GB <span style="font-size:10.5px; color:#94a3b8;">(المخصوم: ${rpt.admin_outside_gb ?? 0} GB)</span></div></div>
+        <div class="kpi-stat-mini" style="cursor:pointer;" onclick="alert('معادلة احتساب المطابقة والفاقد:\\nالدمج (' + (${rpt.lb_total_gb ?? 0}) + ' GB) - [صافي الفيلانات (' + (${rpt.vlan_net_internet_gb ?? rpt.vlan_total_gb ?? 0}) + ' GB) + مشتركون مباشرون (' + (${rpt.pool172_total_gb ?? 0}) + ' GB) + الإدارة المخصومة خارج الفيلانات (' + (${rpt.admin_outside_gb ?? 0}) + ' GB من أصل ' + (${rpt.admin_total_gb ?? 0}) + ' GB)] = ' + (${diffGb}) + ' GB (' + (${lp}) + '%)')"><div class="sk">${diffTitle}</div><div class="sv mono" style="color:${lpColor};">${isSurplus ? 'فائض محلي / ازدواجية (' + diffGb + ' GB)' : (diffGb + ' GB (' + lp + '%)')}</div></div>
       </div>
       <h4 style="margin:6px 0; color:#22d3ee;">تفصيل خطوط الدمج (WAN / PPPoE):</h4>
       <div class="noc-table-wrap" style="max-height:28vh; margin-bottom:12px;">
@@ -2525,6 +2684,8 @@ function renderNocMetaAndKpi() {
     ivSel.value = String(m.interval);
   }
 
+  const allNb = collectAllNeighbors();
+  const mtDist = (nocData.mikrotik && nocData.mikrotik.dist) ? nocData.mikrotik.dist : {};
   document.getElementById('nocKpiGrid').innerHTML = `
     <div class="kpi k-green kpi-btn" role="button" tabindex="0" title="اضغط لعرض حالة كل جهاز بالتفصيل" onclick="openKpiModal('fleet')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('fleet');}">
       <span class="kpi-hint">تفاصيل ↗</span>
@@ -2532,11 +2693,11 @@ function renderNocMetaAndKpi() {
       <div class="val" style="color:#4ade80;">${k.online || 0} <span style="font-size:14px; color:#94a3b8;">/ ${k.total || 0}</span></div>
       <div class="sub">طافي / منقطع: <strong style="color:${(k.offline||0)?'#f87171':'#94a3b8'};">${k.offline || 0}</strong></div>
     </div>
-    <div class="kpi k-purple kpi-btn" role="button" tabindex="0" title="اضغط لعرض الأجهزة التي بها متصلون الآن" onclick="openKpiModal('clients')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('clients');}">
+    <div class="kpi k-purple kpi-btn" role="button" tabindex="0" title="اضغط لعرض قائمة أجهزة الجيران الحيّة من المايكروتيك" onclick="openKpiModal('neighbors')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('neighbors');}">
       <span class="kpi-hint">تفاصيل ↗</span>
-      <div class="lbl">العملاء النشطون الآن (Active)</div>
-      <div class="val" style="color:#c4b5fd;">${k.clients_total || 0}</div>
-      <div class="sub mono">2.4G: ${k.clients_2g || 0} &nbsp;|&nbsp; 5G: ${k.clients_5g || 0}</div>
+      <div class="lbl">أجهزة الجيران (Neighbors)</div>
+      <div class="val" style="color:#c4b5fd;">${allNb.length}</div>
+      <div class="sub mono">بكرت نشط: ${mtDist.active_users ?? (k.clients_total || 0)} &nbsp;|&nbsp; الأسطول: ${k.total || 0}</div>
     </div>
     <div class="kpi k-cyan kpi-btn" role="button" tabindex="0" title="اضغط لعرض استهلاك الإنترنت لكل جهاز" onclick="openKpiModal('bandwidth')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openKpiModal('bandwidth');}">
       <span class="kpi-hint">تفاصيل ↗</span>
@@ -2629,15 +2790,15 @@ function renderNocDevices() {
     else if (d.online === true) noteBadge = '<span class="badge b-ok">سليم</span> ';
 
     return `<tr class="${rowCls}" onclick="openApDetail('${escapeHtml(d.ip)}')">
-      <td>
+      <td data-label="الجهاز">
         <div><strong class="mono" style="color:#38bdf8; font-size:12.5px;">${escapeHtml(d.ip)}</strong>${sw}${repBdg}${tp}</div>
         <div style="font-weight:bold; color:#f1f5f9; font-size:12px;">${escapeHtml(d.custom_name || d.hostname || '—')}</div>
         <div style="font-size:10.8px; color:#5eead4;">${escapeHtml(d.model_group || '')} · ${escapeHtml(d.fw_subgroup || '')}</div>
       </td>
-      <td>${stHtml}</td>
-      <td>${renderResourceStack(d)}</td>
-      <td>${renderNetCell(d)}</td>
-      <td class="cli-box">
+      <td data-label="الحالة">${stHtml}</td>
+      <td data-label="المعالج والذاكرة">${renderResourceStack(d)}</td>
+      <td data-label="الإنترنت والكيبل">${renderNetCell(d)}</td>
+      <td data-label="العملاء" class="cli-box">
         ${d.mt_active != null
           ? `<div class="cli-total" style="color:#4ade80;" title="متصلون بكرت فعّال من المايكروتيك">${d.mt_active} <span style="font-size:10.5px; color:#fbbf24;">+${d.mt_unauth ?? 0}</span></div>
              <div class="cli-split">بكرت · بدون كرت</div>
@@ -2645,9 +2806,9 @@ function renderNocDevices() {
           : `<div class="cli-total">${d.clients_total ?? 0}</div>
              <div class="cli-split mono">2G:${d.w2_clients ?? 0} · 5G:${d.w5_clients ?? 0}</div>`}
       </td>
-      <td>${renderRadioCard(d.w2_ch, d.w2_tx, d.w2_noise, d.w2_busy, d.w2_clients)}</td>
-      <td>${renderRadioCard(d.w5_ch, d.w5_tx, d.w5_noise, d.w5_busy, d.w5_clients)}</td>
-      <td style="max-width:255px;">
+      <td data-label="راديو 2.4G">${renderRadioCard(d.w2_ch, d.w2_tx, d.w2_noise, d.w2_busy, d.w2_clients)}</td>
+      <td data-label="راديو 5G">${renderRadioCard(d.w5_ch, d.w5_tx, d.w5_noise, d.w5_busy, d.w5_clients)}</td>
+      <td data-label="الملاحظات" style="max-width:255px;">
         <div>${noteBadge}<span style="font-size:11.5px;">${escapeHtml(d.note || '')}</span></div>
         ${d.last_event ? `<div style="font-size:10.5px; color:#94a3b8; margin-top:2px;">آخر حدث: ${escapeHtml(d.last_event)}</div>` : ''}
       </td>
@@ -2832,7 +2993,7 @@ async function fetchLiveBypassModal() {
       return;
     }
     const saved = Array.isArray(j.saved_admin_devices) ? j.saved_admin_devices : [];
-    const savedMacs = new Set(saved.map(x => String(x.mac || '').toUpperCase()));
+    const savedMap = new Map(saved.map(x => [String(x.mac || '').toUpperCase(), x]));
     const byp = Array.isArray(j.bypassed) ? j.bypassed : [];
     const dis = Array.isArray(j.disabled_bypassed) ? j.disabled_bypassed : [];
     const hosts = Array.isArray(j.hosts) ? j.hosts : [];
@@ -2844,19 +3005,27 @@ async function fetchLiveBypassModal() {
       if (!items.length) return '';
       return `<div style="margin-bottom:12px;">
         <div style="font-size:12px; font-weight:bold; color:#cbd5e1; margin-bottom:6px;">${title} (${items.length}) ${badgeHtml}</div>
-        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:7px;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(245px, 1fr)); gap:7px;">
           ${items.map(it => {
             const mac = String(it.mac || '').toUpperCase();
             const lbl = it.label || it.comment || mac;
-            const chk = savedMacs.has(mac) ? 'checked' : '';
-            const isNew = !savedMacs.has(mac);
-            return `<label style="display:flex; align-items:flex-start; gap:7px; padding:7px 9px; background:#0b1426; border:1px solid ${chk ? '#14b8a6' : '#1e3a5f'}; border-radius:8px; cursor:pointer;">
-              <input type="checkbox" class="bp-modal-chk" data-mac="${escapeHtml(mac)}" data-label="${escapeHtml(lbl)}" ${chk} style="margin-top:3px;">
-              <div style="min-width:0;">
-                <div style="font-size:12px; font-weight:bold; color:#f8fafc;">${escapeHtml(lbl)} ${isNew ? '<span class="badge b-info" style="font-size:9px;">غير مضاف</span>' : ''}</div>
-                <div class="mono" style="font-size:10.5px; color:#38bdf8;">${escapeHtml(mac)}${it.address || it.ip ? ' · ' + escapeHtml(it.address || it.ip) : ''}</div>
-              </div>
-            </label>`;
+            const prev = savedMap.get(mac);
+            const chk = prev ? 'checked' : '';
+            const lchk = (prev && prev.local_only) ? 'checked' : '';
+            const isNew = !prev;
+            return `<div style="display:flex; flex-direction:column; gap:4px; padding:7px 9px; background:#0b1426; border:1px solid ${chk ? '#14b8a6' : '#1e3a5f'}; border-radius:8px;">
+              <label style="display:flex; align-items:flex-start; gap:7px; cursor:pointer;">
+                <input type="checkbox" class="bp-modal-chk" data-mac="${escapeHtml(mac)}" data-label="${escapeHtml(lbl)}" ${chk} style="margin-top:3px;">
+                <div style="min-width:0;">
+                  <div style="font-size:12px; font-weight:bold; color:#f8fafc;">${escapeHtml(lbl)} ${isNew ? '<span class="badge b-info" style="font-size:9px;">غير مضاف</span>' : ''}</div>
+                  <div class="mono" style="font-size:10.5px; color:#38bdf8;">${escapeHtml(mac)}${it.address || it.ip ? ' · ' + escapeHtml(it.address || it.ip) : ''}</div>
+                </div>
+              </label>
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:10.8px; color:#fbbf24; cursor:pointer; margin-right:20px;">
+                <input type="checkbox" class="bp-local-chk" data-mac="${escapeHtml(mac)}" ${lchk}>
+                <span>جهاز/سيرفر محلي لا يُخصم من الـ WAN</span>
+              </label>
+            </div>`;
           }).join('')}
         </div>
       </div>`;
@@ -2881,7 +3050,8 @@ async function saveBypassPicker() {
     const mac = String(chk.dataset.mac || '').toUpperCase();
     if (!mac || seen.has(mac)) return;
     seen.add(mac);
-    list.push({ mac, label: chk.dataset.label || mac });
+    const lchk = document.querySelector(`.bp-local-chk[data-mac="${CSS.escape(mac)}"]`);
+    list.push({ mac, label: chk.dataset.label || mac, local_only: lchk ? lchk.checked : false });
   });
   const r = await fetch('/api/mikrotik/admin_devices', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -3053,7 +3223,6 @@ setInterval(async () => {
 
 // noc_v81_cards_boot (hydrated early above)
 </script>
-<div class="noc-footer-fixed">{{ report_footer }}</div>
 {% include '_shared_settings_modals.html' %}
 {% if is_root %}{% include '_wizard_modal.html' %}{% endif %}
 <footer class="alqanas-fixed-footer">تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل <a href="tel:772432226">772432226</a></footer>

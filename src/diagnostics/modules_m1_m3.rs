@@ -714,11 +714,9 @@ pub fn evaluate_m3_factory_reset(
                     let nb_ip = nb.get("address").map(|s| s.as_str()).unwrap_or("");
                     let nb_id = nb.get("identity").map(|s| s.as_str()).unwrap_or("");
                     let id_low = nb_id.to_lowercase();
-                    if nb_ip == "192.168.1.1"
-                        || nb_ip == "192.168.88.1"
-                        || nb_ip != ap.ip
-                        || id_low.contains("openwrt")
-                        || id_low.contains("x-wrt")
+                    if (!nb_ip.is_empty() && nb_ip != ap.ip)
+                        || id_low == "openwrt"
+                        || id_low == "x-wrt"
                     {
                         verdicts.push(Verdict {
                             fault_code: "AP_RESET_NEIGHBOR".into(),

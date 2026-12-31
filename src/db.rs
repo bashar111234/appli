@@ -345,6 +345,45 @@ impl Db {
                 message TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_mt_events_ts ON mikrotik_wan_events(ts);
+            CREATE TABLE IF NOT EXISTS mikrotik_daily_rollup (
+                day TEXT NOT NULL,
+                role TEXT NOT NULL,
+                delta_dl_bytes INTEGER DEFAULT 0,
+                delta_ul_bytes INTEGER DEFAULT 0,
+                vlan_delta_dl_bytes INTEGER DEFAULT 0,
+                vlan_delta_ul_bytes INTEGER DEFAULT 0,
+                estiraha_delta_dl_bytes INTEGER DEFAULT 0,
+                estiraha_delta_ul_bytes INTEGER DEFAULT 0,
+                admin_delta_dl_bytes INTEGER DEFAULT 0,
+                admin_delta_ul_bytes INTEGER DEFAULT 0,
+                admin_outside_delta_dl_bytes INTEGER DEFAULT 0,
+                admin_outside_delta_ul_bytes INTEGER DEFAULT 0,
+                pool172_delta_dl_bytes INTEGER DEFAULT 0,
+                pool172_delta_ul_bytes INTEGER DEFAULT 0,
+                samples_cnt INTEGER DEFAULT 0,
+                PRIMARY KEY (day, role)
+            );
+            CREATE TABLE IF NOT EXISTS mikrotik_wan_daily_rollup (
+                day TEXT NOT NULL,
+                router_ip TEXT NOT NULL DEFAULT '',
+                iface_name TEXT NOT NULL,
+                delta_dl_bytes INTEGER DEFAULT 0,
+                delta_ul_bytes INTEGER DEFAULT 0,
+                sum_dl_mbps REAL DEFAULT 0,
+                max_dl_mbps REAL DEFAULT 0,
+                samples_cnt INTEGER DEFAULT 0,
+                up_cnt INTEGER DEFAULT 0,
+                PRIMARY KEY (day, router_ip, iface_name)
+            );
+            CREATE TABLE IF NOT EXISTS mikrotik_admin_daily_rollup (
+                day TEXT NOT NULL,
+                mac TEXT NOT NULL,
+                label TEXT DEFAULT '',
+                delta_dl_bytes INTEGER DEFAULT 0,
+                delta_ul_bytes INTEGER DEFAULT 0,
+                samples_cnt INTEGER DEFAULT 0,
+                PRIMARY KEY (day, mac)
+            );
             CREATE TABLE IF NOT EXISTS reports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL,
@@ -431,6 +470,44 @@ impl Db {
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
+        }
+        let daily_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mikrotik_daily_rollup", [], |r| r.get(0))
+            .unwrap_or(0);
+        if daily_cnt == 0 {
+            let _ = conn.execute_batch(
+                "INSERT OR IGNORE INTO mikrotik_daily_rollup (
+                    day, role, delta_dl_bytes, delta_ul_bytes, vlan_delta_dl_bytes, vlan_delta_ul_bytes,
+                    estiraha_delta_dl_bytes, estiraha_delta_ul_bytes, admin_delta_dl_bytes, admin_delta_ul_bytes,
+                    admin_outside_delta_dl_bytes, admin_outside_delta_ul_bytes, pool172_delta_dl_bytes, pool172_delta_ul_bytes,
+                    samples_cnt
+                 )
+                 SELECT substr(ts,1,10), role,
+                    COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0),
+                    COALESCE(SUM(vlan_delta_dl_bytes),0), COALESCE(SUM(vlan_delta_ul_bytes),0),
+                    COALESCE(SUM(estiraha_delta_dl_bytes),0), COALESCE(SUM(estiraha_delta_ul_bytes),0),
+                    COALESCE(SUM(admin_delta_dl_bytes),0), COALESCE(SUM(admin_delta_ul_bytes),0),
+                    COALESCE(SUM(admin_outside_delta_dl_bytes),0), COALESCE(SUM(admin_outside_delta_ul_bytes),0),
+                    COALESCE(SUM(pool172_delta_dl_bytes),0), COALESCE(SUM(pool172_delta_ul_bytes),0),
+                    COUNT(*)
+                 FROM mikrotik_samples WHERE length(ts) >= 10
+                 GROUP BY substr(ts,1,10), role;
+                 INSERT OR IGNORE INTO mikrotik_wan_daily_rollup (
+                    day, router_ip, iface_name, delta_dl_bytes, delta_ul_bytes, sum_dl_mbps, max_dl_mbps, samples_cnt, up_cnt
+                 )
+                 SELECT substr(ts,1,10), COALESCE(router_ip,''), iface_name,
+                    COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0),
+                    COALESCE(SUM(dl_mbps),0), COALESCE(MAX(dl_mbps),0), COUNT(*), COALESCE(SUM(running),0)
+                 FROM mikrotik_wan_samples WHERE length(ts) >= 10
+                 GROUP BY substr(ts,1,10), COALESCE(router_ip,''), iface_name;
+                 INSERT OR IGNORE INTO mikrotik_admin_daily_rollup (
+                    day, mac, label, delta_dl_bytes, delta_ul_bytes, samples_cnt
+                 )
+                 SELECT substr(ts,1,10), mac, MAX(COALESCE(label,'')),
+                    COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0), COUNT(*)
+                 FROM mikrotik_admin_samples WHERE length(ts) >= 10
+                 GROUP BY substr(ts,1,10), mac;",
+            );
         }
         Ok(())
     }
@@ -1274,10 +1351,48 @@ impl Db {
                 pool172_delta_dl, pool172_delta_ul
             ],
         );
+        let day = ts.get(..10).unwrap_or(ts);
+        if day.len() == 10 {
+            let _ = conn.execute(
+                "INSERT INTO mikrotik_daily_rollup (
+                    day, role, delta_dl_bytes, delta_ul_bytes, vlan_delta_dl_bytes, vlan_delta_ul_bytes,
+                    estiraha_delta_dl_bytes, estiraha_delta_ul_bytes, admin_delta_dl_bytes, admin_delta_ul_bytes,
+                    admin_outside_delta_dl_bytes, admin_outside_delta_ul_bytes, pool172_delta_dl_bytes, pool172_delta_ul_bytes,
+                    samples_cnt
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1)
+                 ON CONFLICT(day, role) DO UPDATE SET
+                    delta_dl_bytes = delta_dl_bytes + excluded.delta_dl_bytes,
+                    delta_ul_bytes = delta_ul_bytes + excluded.delta_ul_bytes,
+                    vlan_delta_dl_bytes = vlan_delta_dl_bytes + excluded.vlan_delta_dl_bytes,
+                    vlan_delta_ul_bytes = vlan_delta_ul_bytes + excluded.vlan_delta_ul_bytes,
+                    estiraha_delta_dl_bytes = estiraha_delta_dl_bytes + excluded.estiraha_delta_dl_bytes,
+                    estiraha_delta_ul_bytes = estiraha_delta_ul_bytes + excluded.estiraha_delta_ul_bytes,
+                    admin_delta_dl_bytes = admin_delta_dl_bytes + excluded.admin_delta_dl_bytes,
+                    admin_delta_ul_bytes = admin_delta_ul_bytes + excluded.admin_delta_ul_bytes,
+                    admin_outside_delta_dl_bytes = admin_outside_delta_dl_bytes + excluded.admin_outside_delta_dl_bytes,
+                    admin_outside_delta_ul_bytes = admin_outside_delta_ul_bytes + excluded.admin_outside_delta_ul_bytes,
+                    pool172_delta_dl_bytes = pool172_delta_dl_bytes + excluded.pool172_delta_dl_bytes,
+                    pool172_delta_ul_bytes = pool172_delta_ul_bytes + excluded.pool172_delta_ul_bytes,
+                    samples_cnt = samples_cnt + 1",
+                params![
+                    day, role, delta_dl, delta_ul, vlan_delta_dl, vlan_delta_ul,
+                    est_delta_dl, est_delta_ul, admin_delta_dl, admin_delta_ul,
+                    admin_outside_delta_dl, admin_outside_delta_ul, pool172_delta_dl, pool172_delta_ul
+                ],
+            );
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_daily_rollup WHERE day NOT IN (
+                    SELECT day FROM (SELECT DISTINCT day FROM mikrotik_daily_rollup ORDER BY day DESC LIMIT 90)
+                 )",
+                [],
+            );
+        }
         if max_rows > 0 {
             let _ = conn.execute(
-                "DELETE FROM mikrotik_samples WHERE id NOT IN (SELECT id FROM mikrotik_samples ORDER BY id DESC LIMIT ?1)",
-                params![max_rows],
+                "DELETE FROM mikrotik_samples WHERE role=?1 AND id NOT IN (
+                    SELECT id FROM mikrotik_samples WHERE role=?1 ORDER BY id DESC LIMIT ?2
+                 )",
+                params![role, max_rows],
             );
         }
     }
@@ -1293,11 +1408,35 @@ impl Db {
             return;
         }
         let conn = self.conn.lock().unwrap();
+        let day = ts.get(..10).unwrap_or(ts);
         for (iface, running, dl, ul, d_dl, d_ul) in rows {
+            let run_i = if *running { 1i64 } else { 0i64 };
             let _ = conn.execute(
                 "INSERT INTO mikrotik_wan_samples (ts, router_ip, iface_name, running, dl_mbps, ul_mbps, delta_dl_bytes, delta_ul_bytes)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![ts, router_ip, iface, if *running { 1i64 } else { 0i64 }, dl, ul, d_dl, d_ul],
+                params![ts, router_ip, iface, run_i, dl, ul, d_dl, d_ul],
+            );
+            if day.len() == 10 {
+                let _ = conn.execute(
+                    "INSERT INTO mikrotik_wan_daily_rollup (day, router_ip, iface_name, delta_dl_bytes, delta_ul_bytes, sum_dl_mbps, max_dl_mbps, samples_cnt, up_cnt)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8)
+                     ON CONFLICT(day, router_ip, iface_name) DO UPDATE SET
+                        delta_dl_bytes = delta_dl_bytes + excluded.delta_dl_bytes,
+                        delta_ul_bytes = delta_ul_bytes + excluded.delta_ul_bytes,
+                        sum_dl_mbps = sum_dl_mbps + excluded.sum_dl_mbps,
+                        max_dl_mbps = MAX(max_dl_mbps, excluded.max_dl_mbps),
+                        samples_cnt = samples_cnt + 1,
+                        up_cnt = up_cnt + excluded.up_cnt",
+                    params![day, router_ip, iface, d_dl, d_ul, dl, dl, run_i],
+                );
+            }
+        }
+        if day.len() == 10 {
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_wan_daily_rollup WHERE day NOT IN (
+                    SELECT day FROM (SELECT DISTINCT day FROM mikrotik_wan_daily_rollup ORDER BY day DESC LIMIT 90)
+                 )",
+                [],
             );
         }
         if max_rows > 0 {
@@ -1318,6 +1457,7 @@ impl Db {
             return;
         }
         let conn = self.conn.lock().unwrap();
+        let day = ts.get(..10).unwrap_or(ts);
         for (mac, label, online, ip, ap_ip, in_vlan, dl, ul, d_dl, d_ul) in rows {
             let _ = conn.execute(
                 "INSERT INTO mikrotik_admin_samples (ts, mac, label, online, ip, ap_ip, in_vlan, dl_mbps, ul_mbps, delta_dl_bytes, delta_ul_bytes)
@@ -1326,6 +1466,26 @@ impl Db {
                     ts, mac, label, if *online { 1i64 } else { 0i64 }, ip, ap_ip,
                     if *in_vlan { 1i64 } else { 0i64 }, dl, ul, d_dl, d_ul
                 ],
+            );
+            if day.len() == 10 {
+                let _ = conn.execute(
+                    "INSERT INTO mikrotik_admin_daily_rollup (day, mac, label, delta_dl_bytes, delta_ul_bytes, samples_cnt)
+                     VALUES (?1,?2,?3,?4,?5,1)
+                     ON CONFLICT(day, mac) DO UPDATE SET
+                        label = CASE WHEN TRIM(excluded.label) != '' THEN excluded.label ELSE mikrotik_admin_daily_rollup.label END,
+                        delta_dl_bytes = delta_dl_bytes + excluded.delta_dl_bytes,
+                        delta_ul_bytes = delta_ul_bytes + excluded.delta_ul_bytes,
+                        samples_cnt = samples_cnt + 1",
+                    params![day, mac, label, d_dl, d_ul],
+                );
+            }
+        }
+        if day.len() == 10 {
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_admin_daily_rollup WHERE day NOT IN (
+                    SELECT day FROM (SELECT DISTINCT day FROM mikrotik_admin_daily_rollup ORDER BY day DESC LIMIT 90)
+                 )",
+                [],
             );
         }
         if max_rows > 0 {
@@ -1393,19 +1553,88 @@ impl Db {
                 "DELETE FROM mikrotik_wan_samples WHERE LOWER(TRIM(iface_name))=?1",
                 params![est],
             );
+            let _ = conn.execute(
+                "DELETE FROM mikrotik_wan_daily_rollup WHERE LOWER(TRIM(iface_name))=?1",
+                params![est],
+            );
         }
 
-        let (lb_dl, lb_ul): (f64, f64) = conn
+        let start_day = start_ts.get(..10).unwrap_or("");
+        let end_day = end_ts.get(..10).unwrap_or("");
+        let whole_days = start_day.len() == 10
+            && end_day.len() == 10
+            && start_ts.ends_with("00:00:00")
+            && end_ts.ends_with("23:59:59");
+        let rollup_rows_cnt: i64 = if start_day.len() == 10 && end_day.len() == 10 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM mikrotik_daily_rollup WHERE day BETWEEN ?1 AND ?2",
+                params![start_day, end_day],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        let min_raw_lb: Option<String> = conn
             .query_row(
+                "SELECT MIN(ts) FROM mikrotik_samples WHERE role='loadbalancer'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten();
+        let raw_truncated_before_start = min_raw_lb
+            .as_deref()
+            .map(|m| m > start_ts)
+            .unwrap_or(true);
+        let use_daily_rollup = rollup_rows_cnt > 0
+            && (whole_days
+                || period == "7d"
+                || period == "30d"
+                || period == "monthly"
+                || start_day != end_day
+                || raw_truncated_before_start);
+
+        let (lb_dl, lb_ul): (f64, f64) = if use_daily_rollup {
+            conn.query_row(
+                "SELECT COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0)
+                 FROM mikrotik_daily_rollup WHERE role='loadbalancer' AND day BETWEEN ?1 AND ?2",
+                params![start_day, end_day],
+                |r| Ok((r.get::<_, i64>(0)? as f64, r.get::<_, i64>(1)? as f64)),
+            )
+            .unwrap_or((0.0, 0.0))
+        } else {
+            conn.query_row(
                 "SELECT COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0)
                  FROM mikrotik_samples WHERE role='loadbalancer' AND ts BETWEEN ?1 AND ?2",
                 params![start_ts, end_ts],
                 |r| Ok((r.get::<_, i64>(0)? as f64, r.get::<_, i64>(1)? as f64)),
             )
-            .unwrap_or((0.0, 0.0));
+            .unwrap_or((0.0, 0.0))
+        };
 
-        let (vlan_dl, vlan_ul, est_dl, est_ul, adm_dl, adm_ul, adm_out_dl, adm_out_ul, p172_dl, p172_ul): (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) = conn
-            .query_row(
+        let (vlan_dl, vlan_ul, est_dl, est_ul, adm_dl, adm_ul, adm_out_dl, adm_out_ul, p172_dl, p172_ul): (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) = if use_daily_rollup {
+            conn.query_row(
+                "SELECT COALESCE(SUM(vlan_delta_dl_bytes),0), COALESCE(SUM(vlan_delta_ul_bytes),0),
+                        COALESCE(SUM(estiraha_delta_dl_bytes),0), COALESCE(SUM(estiraha_delta_ul_bytes),0),
+                        COALESCE(SUM(admin_delta_dl_bytes),0), COALESCE(SUM(admin_delta_ul_bytes),0),
+                        COALESCE(SUM(admin_outside_delta_dl_bytes),0), COALESCE(SUM(admin_outside_delta_ul_bytes),0),
+                        COALESCE(SUM(pool172_delta_dl_bytes),0), COALESCE(SUM(pool172_delta_ul_bytes),0)
+                 FROM mikrotik_daily_rollup WHERE role='distribution' AND day BETWEEN ?1 AND ?2",
+                params![start_day, end_day],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as f64, r.get::<_, i64>(1)? as f64,
+                        r.get::<_, i64>(2)? as f64, r.get::<_, i64>(3)? as f64,
+                        r.get::<_, i64>(4)? as f64, r.get::<_, i64>(5)? as f64,
+                        r.get::<_, i64>(6)? as f64, r.get::<_, i64>(7)? as f64,
+                        r.get::<_, i64>(8)? as f64, r.get::<_, i64>(9)? as f64,
+                    ))
+                },
+            )
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        } else {
+            conn.query_row(
                 "SELECT COALESCE(SUM(vlan_delta_dl_bytes),0), COALESCE(SUM(vlan_delta_ul_bytes),0),
                         COALESCE(SUM(estiraha_delta_dl_bytes),0), COALESCE(SUM(estiraha_delta_ul_bytes),0),
                         COALESCE(SUM(admin_delta_dl_bytes),0), COALESCE(SUM(admin_delta_ul_bytes),0),
@@ -1423,7 +1652,8 @@ impl Db {
                     ))
                 },
             )
-            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        };
 
         // Per-WAN breakdown + uptime% + drop counts
         let mut wan_lines = Vec::new();
@@ -1442,7 +1672,57 @@ impl Db {
                 }
             }
         }
-        if let Ok(mut stmt) = conn.prepare(
+        let wan_rollup_cnt: i64 = if use_daily_rollup {
+            conn.query_row(
+                "SELECT COUNT(*) FROM mikrotik_wan_daily_rollup WHERE day BETWEEN ?1 AND ?2",
+                params![start_day, end_day],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        if wan_rollup_cnt > 0 {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT iface_name, COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0),
+                        CASE WHEN SUM(samples_cnt) > 0 THEN SUM(sum_dl_mbps) * 1.0 / SUM(samples_cnt) ELSE 0 END,
+                        COALESCE(MAX(max_dl_mbps),0),
+                        COALESCE(SUM(samples_cnt),0), COALESCE(SUM(up_cnt),0)
+                 FROM mikrotik_wan_daily_rollup WHERE day BETWEEN ?1 AND ?2
+                 GROUP BY iface_name ORDER BY iface_name ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![start_day, end_day], |r| {
+                    let ifc: String = r.get(0)?;
+                    let dl_b = r.get::<_, i64>(1)? as f64;
+                    let ul_b = r.get::<_, i64>(2)? as f64;
+                    let avg_dl = r.get::<_, f64>(3)?;
+                    let max_dl = r.get::<_, f64>(4)?;
+                    let cnt = r.get::<_, i64>(5)?;
+                    let up_cnt = r.get::<_, i64>(6)?;
+                    let up_pct = if cnt > 0 { round1(up_cnt as f64 * 100.0 / cnt as f64) } else { 100.0 };
+                    let drops = *wan_drop_map.get(&ifc).unwrap_or(&0);
+                    Ok((ifc.clone(), serde_json::json!({
+                        "iface_name": ifc,
+                        "dl_gb": to_gb(dl_b),
+                        "ul_gb": to_gb(ul_b),
+                        "total_gb": to_gb(dl_b + ul_b),
+                        "avg_dl_mbps": round2(avg_dl),
+                        "max_dl_mbps": round2(max_dl),
+                        "drops": drops,
+                        "uptime_pct": up_pct,
+                    })))
+                }) {
+                    wan_lines = rows
+                        .flatten()
+                        .filter(|(ifc, _)| {
+                            let il = ifc.trim().to_lowercase();
+                            !est_set.contains(&il) && (allowed_wans.is_empty() || allowed_wans.contains(ifc))
+                        })
+                        .map(|(_, v)| v)
+                        .collect();
+                }
+            }
+        } else if let Ok(mut stmt) = conn.prepare(
             "SELECT iface_name, COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0),
                     COALESCE(AVG(dl_mbps),0), COALESCE(MAX(dl_mbps),0),
                     COUNT(*), COALESCE(SUM(running),0)
@@ -1483,7 +1763,39 @@ impl Db {
 
         // Per-Admin device period breakdown
         let mut admin_devices = Vec::new();
-        if let Ok(mut stmt) = conn.prepare(
+        let adm_rollup_cnt: i64 = if use_daily_rollup {
+            conn.query_row(
+                "SELECT COUNT(*) FROM mikrotik_admin_daily_rollup WHERE day BETWEEN ?1 AND ?2",
+                params![start_day, end_day],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        if adm_rollup_cnt > 0 {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT mac, MAX(COALESCE(label,'')), COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0)
+                 FROM mikrotik_admin_daily_rollup WHERE day BETWEEN ?1 AND ?2
+                 GROUP BY mac ORDER BY (SUM(delta_dl_bytes) + SUM(delta_ul_bytes)) DESC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![start_day, end_day], |r| {
+                    let mac: String = r.get(0)?;
+                    let lbl: String = r.get(1)?;
+                    let dl_b = r.get::<_, i64>(2)? as f64;
+                    let ul_b = r.get::<_, i64>(3)? as f64;
+                    Ok(serde_json::json!({
+                        "mac": mac,
+                        "label": if lbl.is_empty() { mac.clone() } else { lbl },
+                        "dl_gb": to_gb(dl_b),
+                        "ul_gb": to_gb(ul_b),
+                        "total_gb": to_gb(dl_b + ul_b),
+                    }))
+                }) {
+                    admin_devices = rows.flatten().collect();
+                }
+            }
+        } else if let Ok(mut stmt) = conn.prepare(
             "SELECT mac, MAX(COALESCE(label,'')), COALESCE(SUM(delta_dl_bytes),0), COALESCE(SUM(delta_ul_bytes),0)
              FROM mikrotik_admin_samples WHERE ts BETWEEN ?1 AND ?2
              GROUP BY mac ORDER BY (SUM(delta_dl_bytes) + SUM(delta_ul_bytes)) DESC",
@@ -1535,18 +1847,21 @@ impl Db {
         let adm_tot = adm_dl + adm_ul;
         let adm_out_tot = adm_out_dl + adm_out_ul;
         let accounted_tot = net_vlan_tot + p172_tot + adm_out_tot;
-        let loss_bytes = (lb_tot - accounted_tot).max(0.0);
-        let loss_pct = if lb_tot > 20.0 * 1024.0 * 1024.0 {
-            round1((loss_bytes * 100.0 / lb_tot).min(100.0))
+        let diff_bytes = lb_tot - accounted_tot;
+        let diff_gb = to_gb(diff_bytes);
+        let diff_pct = if lb_tot > 20.0 * 1024.0 * 1024.0 {
+            round1((diff_bytes * 100.0 / lb_tot).clamp(-200.0, 200.0))
         } else {
             0.0
         };
+        let surplus = diff_gb < -0.05;
 
         serde_json::json!({
             "period": period,
             "label": label,
             "start_ts": start_ts,
             "end_ts": end_ts,
+            "rollup_used": use_daily_rollup,
             "lb_dl_gb": to_gb(lb_dl),
             "lb_ul_gb": to_gb(lb_ul),
             "lb_total_gb": to_gb(lb_tot),
@@ -1562,8 +1877,13 @@ impl Db {
             "admin_total_gb": to_gb(adm_tot),
             "admin_outside_gb": to_gb(adm_out_tot),
             "accounted_total_gb": to_gb(accounted_tot),
-            "loss_gb": to_gb(loss_bytes),
-            "loss_pct": loss_pct,
+            "diff_gb": diff_gb,
+            "diff_pct": diff_pct,
+            "surplus": surplus,
+            "loss_gb": diff_gb,
+            "loss_pct": diff_pct,
+            "real_loss_gb": diff_gb,
+            "real_loss_pct": diff_pct,
             "total_wan_drops": total_wan_drops,
             "wan_lines": wan_lines,
             "admin_devices": admin_devices,
@@ -2241,10 +2561,10 @@ impl Db {
                 "INSERT INTO mikrotik_rollups
                     (bucket_min, bucket_ts, avg_dl_mbps, avg_ul_mbps, max_active, avg_loss_mbps, samples_cnt)
                  SELECT ?1, {b} AS bts,
-                    ROUND(AVG(lb_total_dl_mbps), 2),
-                    ROUND(AVG(lb_total_ul_mbps), 2),
-                    MAX(COALESCE(dist_active, 0)),
-                    ROUND(AVG(real_loss_mbps), 2),
+                    ROUND(COALESCE(AVG(CASE WHEN role='loadbalancer' THEN dl_mbps END), 0), 2),
+                    ROUND(COALESCE(AVG(CASE WHEN role='loadbalancer' THEN ul_mbps END), 0), 2),
+                    MAX(CASE WHEN role='distribution' THEN COALESCE(active_users, 0) ELSE 0 END),
+                    ROUND(COALESCE(AVG(CASE WHEN role='loadbalancer' THEN loss_mbps END), 0), 2),
                     COUNT(*)
                  FROM mikrotik_samples
                  WHERE length(ts) >= 16
@@ -2699,6 +3019,82 @@ mod tests {
         assert_eq!(sender["dl_gb"], serde_json::json!(7.0));
         assert_eq!(sender["ul_gb"], serde_json::json!(1.0));
         assert_eq!(usage["ap_total_gb"], serde_json::json!(12.0));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_mikrotik_daily_rollup_signed_loss_and_per_role_pruning() {
+        let tmp_dir = std::env::temp_dir().join(format!("alqanas_db_mt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg = AppConfig {
+            base_dir: tmp_dir.clone(),
+            env_file: tmp_dir.join(".env"),
+            db_path: tmp_dir.join("fleet.db"),
+            upload_dir: tmp_dir.clone(),
+            backup_dir: tmp_dir.clone(),
+            patch_dir: tmp_dir.clone(),
+            packs_dir: tmp_dir.clone(),
+            storage_ptr: tmp_dir.join("storage_path.txt"),
+            host: "127.0.0.1".into(),
+            port: 18098,
+            secret_key: "test".into(),
+            cred_enc_key: [9u8; 32],
+            root_pass_hash: String::new(),
+            root_pass_plain: String::new(),
+            rescue_ip: "192.168.99.1".into(),
+            trust_proxy: false,
+            packs_pubkey_hex: String::new(),
+            allow_unsigned_packs: false,
+            default_subnet: String::new(),
+            default_start: 2,
+            default_end: 115,
+            default_community: "public".into(),
+            default_poll_interval: 60,
+            snmp_concurrency: 10,
+            storage_mode: "test_isolated".into(),
+        };
+        let db = Db::open(&cfg).unwrap();
+        let gi = 1024i64 * 1024 * 1024;
+
+        // Day 1: normal LB=10GB, Dist accounted=12GB => signed negative diff (-2GB, surplus=true)
+        db.add_mikrotik_sample(
+            "2026-12-20 10:00:00", "loadbalancer", "192.168.254.1", true, Some(10), Some(20), Some(256.0), Some(1000), None, None,
+            50.0, 10.0, 8 * gi, 2 * gi, 0, 0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0, 0, 4, 4, -2.0, -20.0,
+            0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 2,
+        );
+        db.add_mikrotik_sample(
+            "2026-12-20 10:00:00", "distribution", "192.168.254.10", true, Some(5), Some(30), Some(1024.0), Some(2000), None, None,
+            0.0, 0.0, 0, 0, 40, 2, 45.0, 9.0, 7 * gi, 2 * gi, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0,
+            2, 5.0, 1.0, 2 * gi, 0, gi, 0, 5, 1, 10.0, 2.0, 2 * gi, 0, 2,
+        );
+        // Push 5 extra LB samples with max_rows=2 to confirm distribution row is NOT pruned!
+        for i in 1..=5 {
+            db.add_mikrotik_sample(
+                &format!("2026-12-20 10:0{}:00", i), "loadbalancer", "192.168.254.1", true, Some(10), Some(20), Some(256.0), Some(1000), None, None,
+                10.0, 2.0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0, 0, 4, 4, 0.0, 0.0,
+                0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 2,
+            );
+        }
+        let dist_raw_cnt: i64 = db.with_conn(|c| {
+            c.query_row("SELECT COUNT(*) FROM mikrotik_samples WHERE role='distribution'", [], |r| r.get(0)).unwrap()
+        });
+        assert_eq!(dist_raw_cnt, 1, "per-role pruning must not evict distribution rows");
+
+        // Ensure rollup SQL executes without column errors
+        db.with_conn(|c| Db::refresh_rollups_locked(c, "internal"));
+
+        // Wipe raw samples cleanly and query via 30d daily rollup!
+        db.with_conn(|c| { let _ = c.execute("DELETE FROM mikrotik_samples", []); });
+        let rpt = db.mikrotik_period_summary("30d", "30 يوم", "2026-12-01 00:00:00", "2026-12-30 23:59:59");
+        assert_eq!(rpt["rollup_used"], serde_json::json!(true));
+        assert_eq!(rpt["lb_total_gb"], serde_json::json!(10.0));
+        assert_eq!(rpt["accounted_total_gb"], serde_json::json!(12.0));
+        assert_eq!(rpt["diff_gb"], serde_json::json!(-2.0));
+        assert_eq!(rpt["loss_gb"], serde_json::json!(-2.0));
+        assert_eq!(rpt["surplus"], serde_json::json!(true));
 
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp_dir);

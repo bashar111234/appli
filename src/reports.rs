@@ -377,8 +377,20 @@ pub fn build_usage_report_html(brand_name: &str, ts: &str, usage: &Value, is_roo
     let net_vlan = mt.get("vlan_net_internet_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let est_gb = mt.get("estiraha_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let adm_gb = mt.get("admin_total_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let loss_gb = mt.get("real_loss_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let loss_pct = mt.get("real_loss_pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let loss_gb = mt
+        .get("diff_gb")
+        .or_else(|| mt.get("real_loss_gb"))
+        .or_else(|| mt.get("loss_gb"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let loss_pct = mt
+        .get("diff_pct")
+        .or_else(|| mt.get("real_loss_pct"))
+        .or_else(|| mt.get("loss_pct"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let loss_lbl = if loss_gb < -0.05 { "فائض محلي / ازدواجية" } else { "الفاقد في الشبكة" };
+    let loss_color = if loss_gb < -0.05 { "#d97706" } else { "#0f172a" };
 
     let mut ap_rows_html = String::new();
     let ap_rows = usage.get("ap_rows").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -509,7 +521,7 @@ th{{background:#e2e8f0;color:#0f172a}}
   <div class="kpi"><b>{net_vlan:.2} GB</b><div>صافي استهلاك الفيلانات</div></div>
   <div class="kpi"><b>{est_gb:.2} GB</b><div>الاستراحة المجانية</div></div>
   <div class="kpi"><b>{adm_gb:.2} GB</b><div>أجهزة الإدارة</div></div>
-  <div class="kpi"><b>{loss_gb:.2} GB ({loss_pct:.1}%)</b><div>الفاقد في الشبكة</div></div>
+  <div class="kpi"><b style="color:{loss_color}">{loss_gb:.2} GB ({loss_pct:.1}%)</b><div>{loss_lbl}</div></div>
 </div>
 <table>
   <thead><tr><th>العنوان</th><th>الجهاز</th><th>الدور / الخصم</th><th>تحميل (GB)</th><th>رفع (GB)</th><th>الإجمالي (GB)</th><th>متوسط Mbps</th><th>الذروة</th><th>أقصى عملاء</th><th>التوافر</th><th>الانقطاعات</th><th>CPU / RAM</th></tr></thead>
@@ -531,6 +543,8 @@ th{{background:#e2e8f0;color:#0f172a}}
         adm_gb = adm_gb,
         loss_gb = loss_gb,
         loss_pct = loss_pct,
+        loss_lbl = loss_lbl,
+        loss_color = loss_color,
         ap_rows_html = ap_rows_html,
         mt_section = mt_section,
         footer = esc(FIXED_REPORT_FOOTER),

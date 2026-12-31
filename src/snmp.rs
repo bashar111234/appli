@@ -18,6 +18,7 @@ pub const OID_MEM_CACHE: &str = "1.3.6.1.4.1.2021.4.15.0";
 pub const OID_ALQANAS: &str = "1.3.6.1.4.1.8072.1.3.2.3.1.1.7.97.108.113.97.110.97.115";
 
 pub const OID_IF_DESCR_TREE: &str = "1.3.6.1.2.1.2.2.1.2";
+pub const OID_IF_TYPE: &str = "1.3.6.1.2.1.2.2.1.3";
 pub const OID_IF_NAME_TREE: &str = "1.3.6.1.2.1.31.1.1.1.1";
 pub const OID_IF_SPEED: &str = "1.3.6.1.2.1.2.2.1.5";
 pub const OID_IF_OPER: &str = "1.3.6.1.2.1.2.2.1.8";

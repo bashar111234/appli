@@ -1133,6 +1133,7 @@ struct IfaceSnap {
     running: bool,
     in_bytes: Option<u64>,
     out_bytes: Option<u64>,
+    if_type: Option<i64>,
 }
 
 pub struct MtCycleOutput {
@@ -1185,13 +1186,29 @@ fn norm_prefix(raw: &str, default_p: &str) -> String {
 }
 
 fn safe_delta(cur_b: Option<u64>, prev_b: Option<u64>, dt_sec: f64, max_mbps: f64) -> (i64, f64) {
+    safe_delta_iface(cur_b, prev_b, dt_sec, max_mbps, false)
+}
+
+fn safe_delta_iface(
+    cur_b: Option<u64>,
+    prev_b: Option<u64>,
+    dt_sec: f64,
+    max_mbps: f64,
+    allow_reset_delta: bool,
+) -> (i64, f64) {
     let (Some(cur), Some(prev)) = (cur_b, prev_b) else {
         return (0, 0.0);
     };
-    if dt_sec < 2.0 || cur < prev {
+    if dt_sec < 2.0 {
         return (0, 0.0);
     }
-    let delta = cur - prev;
+    let delta = if cur >= prev {
+        cur - prev
+    } else if allow_reset_delta {
+        cur
+    } else {
+        return (0, 0.0);
+    };
     let mbps = (delta as f64 * 8.0) / (dt_sec * 1_000_000.0);
     if mbps.is_nan() || mbps.is_infinite() || mbps > max_mbps {
         return (0, 0.0);
@@ -1223,7 +1240,98 @@ fn vlan_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)^(?:hs-)?vlan(\d+)$").unwrap())
 }
 
-fn parse_admin_devices(mt_cfg: &Value, db: &Db) -> Vec<(String, String)> {
+fn trailing_num_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\d+)$").unwrap())
+}
+
+fn parse_cidr_net_mask(cidr: &str) -> Option<(u32, u32)> {
+    let (ip_s, pfx_s) = cidr.trim().split_once('/')?;
+    let ip: std::net::Ipv4Addr = ip_s.trim().parse().ok()?;
+    let pfx: u32 = pfx_s.trim().parse().ok()?;
+    if pfx > 32 {
+        return None;
+    }
+    let mask = if pfx == 0 { 0 } else { (!0u32) << (32 - pfx) };
+    Some((u32::from(ip) & mask, mask))
+}
+
+fn ip_in_cidrs(ip_str: &str, cidrs: &[(u32, u32, String)]) -> Option<String> {
+    let ip: std::net::Ipv4Addr = ip_str.trim().parse().ok()?;
+    let ip_u32 = u32::from(ip);
+    let mut best: Option<(u32, &str)> = None;
+    for (net, mask, iface) in cidrs {
+        if *mask == 0 {
+            continue;
+        }
+        if (ip_u32 & *mask) == *net {
+            let bits = mask.count_ones();
+            if best.as_ref().map(|(b, _)| bits > *b).unwrap_or(true) {
+                best = Some((bits, iface.as_str()));
+            }
+        }
+    }
+    best.map(|(_, i)| i.to_string())
+}
+
+fn normalize_neighbor_rows(
+    rows: Vec<HashMap<String, String>>,
+    router_ip: &str,
+    router_name: &str,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for r in rows {
+        let mac = norm_mac(r.get("mac-address").map(|s| s.as_str()));
+        let addr = r.get("address").map(|s| s.trim().to_string()).unwrap_or_default();
+        let ifc = r.get("interface").map(|s| s.trim().to_string()).unwrap_or_default();
+        let idn = r.get("identity").map(|s| s.trim().to_string()).unwrap_or_default();
+        let key = format!("{}|{}|{}", mac, addr, ifc);
+        if key == "||" || !seen.insert(key) {
+            continue;
+        }
+        out.push(json!({
+            "identity": idn,
+            "address": addr,
+            "mac": mac,
+            "interface": ifc,
+            "platform": r.get("platform").map(|s| s.trim()).unwrap_or(""),
+            "board": r.get("board").map(|s| s.trim()).unwrap_or(""),
+            "version": r.get("version").map(|s| s.trim()).unwrap_or(""),
+            "uptime": r.get("uptime").map(|s| s.trim()).unwrap_or(""),
+            "router_ip": router_ip,
+            "router_name": router_name,
+        }));
+    }
+    out
+}
+
+fn resolve_ap_for_vlan(
+    vlan_name: &str,
+    ap_prefix: &str,
+    known_ap_ips: &HashSet<String>,
+) -> Option<String> {
+    if let Some(caps) = vlan_re().captures(vlan_name) {
+        if let Some(x) = caps.get(1).and_then(|m| m.as_str().parse::<i64>().ok()) {
+            if (2..=254).contains(&x) {
+                return Some(format!("{}{}", ap_prefix, x));
+            }
+        }
+    }
+    if let Some(caps) = trailing_num_re().captures(vlan_name) {
+        if let Some(x) = caps.get(1).and_then(|m| m.as_str().parse::<i64>().ok()) {
+            if (2..=254).contains(&x) {
+                let cand = format!("{}{}", ap_prefix, x);
+                if known_ap_ips.contains(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_admin_devices(mt_cfg: &Value, db: &Db) -> Vec<(String, String, bool)> {
     let from_cfg = mt_cfg.get("admin_bypass_devices").and_then(|v| v.as_array());
     let fallback_val: Value;
     let arr_opt = if let Some(a) = from_cfg {
@@ -1248,7 +1356,11 @@ fn parse_admin_devices(mt_cfg: &Value, db: &Db) -> Vec<(String, String)> {
                     .chars()
                     .take(40)
                     .collect::<String>();
-                out.push((mac, label));
+                let local_only = item
+                    .get("local_only")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                out.push((mac, label, local_only));
             }
         }
     }
@@ -1441,6 +1553,12 @@ async fn poll_interfaces_snmp(ip: &str, community: &str) -> HashMap<String, Ifac
         HashMap::new()
     };
 
+    let if_types: HashMap<String, i64> = snmp::snmp_walk(ip, community, snmp::OID_IF_TYPE, 4096, 2000)
+        .await
+        .into_iter()
+        .filter_map(|(o, v)| Some((oid_idx(&o)?.to_string(), v.as_i64()?)))
+        .collect();
+
     let mut out = HashMap::new();
     for (oid, val) in names {
         let Some(idx) = oid_idx(&oid) else { continue };
@@ -1452,12 +1570,14 @@ async fn poll_interfaces_snmp(ip: &str, community: &str) -> HashMap<String, Ifac
         let running = opers.get(idx).copied() == Some(1);
         let in_b = hc_in.get(idx).or_else(|| in32.get(idx)).copied();
         let out_b = hc_out.get(idx).or_else(|| out32.get(idx)).copied();
+        let if_type = if_types.get(idx).copied();
         out.insert(
             name,
             IfaceSnap {
                 running,
                 in_bytes: in_b,
                 out_bytes: out_b,
+                if_type,
             },
         );
     }
@@ -1658,11 +1778,29 @@ pub async fn poll_mikrotik_cycle(
         let mut tracked_wans: HashSet<String> = if !sel_set.is_empty() {
             sel_set.clone()
         } else {
-            ifaces
+            let pppoes: HashSet<String> = ifaces
                 .keys()
                 .filter(|k| k.to_lowercase().starts_with("pppoe-out"))
                 .cloned()
-                .collect()
+                .collect();
+            if !pppoes.is_empty() {
+                pppoes
+            } else {
+                ifaces
+                    .iter()
+                    .filter(|(k, _)| {
+                        let kl = k.to_lowercase();
+                        !est_set.contains(k.as_str())
+                            && (kl.contains("wan")
+                                || kl.contains("isp")
+                                || kl.contains("pppoe")
+                                || kl.contains("starlink")
+                                || kl.contains("fiber")
+                                || kl.contains("lte"))
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            }
         };
         for kw in &known_wans {
             if sel_set.is_empty() && !est_set.contains(kw) {
@@ -1729,14 +1867,14 @@ pub async fn poll_mikrotik_cycle(
             }
             new_prev_run.insert(wname.clone(), running);
 
-            // On WAN interface: InOctets = Download, OutOctets = Upload
+            // On WAN interface: InOctets = Download, OutOctets = Upload (handle fast PPPoE reconnect counter reset)
             let (d_dl, mb_dl, d_ul, mb_ul) = if let Some(s) = snap {
                 let prev = prev_if.get(wname).copied();
                 let (ddl, mdl, dul, mul) = if !rebooted {
                     if let Some((pin, pout, pts)) = prev {
                         let dt = now_epoch - pts;
-                        let (a, b) = safe_delta(s.in_bytes, Some(pin), dt, 500.0);
-                        let (c, d) = safe_delta(s.out_bytes, Some(pout), dt, 500.0);
+                        let (a, b) = safe_delta_iface(s.in_bytes, Some(pin), dt, 500.0, true);
+                        let (c, d) = safe_delta_iface(s.out_bytes, Some(pout), dt, 500.0, true);
                         (a, b, c, d)
                     } else {
                         (0, 0.0, 0, 0.0)
@@ -1819,6 +1957,23 @@ pub async fn poll_mikrotik_cycle(
         let lb_ul_r = round2(lb_ul);
         let wan_tot = lb_wan_lines.len() as i64;
         db.add_mikrotik_wan_samples(ts, &lb.ip, &db_wan_rows, max_rows.max(12000));
+
+        let mut lb_neighbors = Vec::new();
+        let lb_u = if lb.api_user.trim().is_empty() { api_user.as_str() } else { lb.api_user.trim() };
+        let lb_p = if lb.api_pass.is_empty() { api_pass.as_str() } else { lb.api_pass.as_str() };
+        if !lb_u.is_empty() && !lb_p.is_empty() {
+            if let Ok(mut api) = RouterOsClient::connect(&lb.ip, lb.api_port, lb_u, lb_p).await {
+                if let Ok(nb_rows) = api
+                    .query(
+                        "/ip/neighbor/print",
+                        &["identity", "address", "mac-address", "interface", "platform", "board", "version", "uptime"],
+                    )
+                    .await
+                {
+                    lb_neighbors = normalize_neighbor_rows(nb_rows, &lb.ip, &lb.name);
+                }
+            }
+        }
         db.add_mikrotik_sample(
             ts, "loadbalancer", &lb.ip, true,
             health.get("cpu_pct").and_then(|v| v.as_i64()),
@@ -1853,6 +2008,7 @@ pub async fn poll_mikrotik_cycle(
             m.insert("wan_total".into(), json!(wan_tot));
             m.insert("wan_lines".into(), json!(lb_wan_lines));
             m.insert("lan_out".into(), lan_out_val);
+            m.insert("neighbors".into(), json!(lb_neighbors));
         }
         lb_results.push(obj);
     }
@@ -1924,6 +2080,8 @@ pub async fn poll_mikrotik_cycle(
                 m.insert("admin_dl_mbps".into(), json!(0.0));
                 m.insert("admin_ul_mbps".into(), json!(0.0));
                 m.insert("admin_devices".into(), json!([]));
+                m.insert("neighbors".into(), json!([]));
+                m.insert("neighbors_count".into(), json!(0));
             }
             obj
         } else {
@@ -1970,6 +2128,9 @@ pub async fn poll_mikrotik_cycle(
             let mut api_error = String::new();
             let mut active_rows: Vec<HashMap<String, String>> = Vec::new();
             let mut host_rows: Vec<HashMap<String, String>> = Vec::new();
+            let mut vlan_api_rows: Vec<HashMap<String, String>> = Vec::new();
+            let mut addr_api_rows: Vec<HashMap<String, String>> = Vec::new();
+            let mut dist_neighbors: Vec<Value> = Vec::new();
             if !api_user.is_empty() && !api_pass.is_empty() {
                 match RouterOsClient::connect(&dist_ip, api_port, &api_user, &api_pass).await {
                     Ok(mut api) => {
@@ -1985,6 +2146,27 @@ pub async fn poll_mikrotik_cycle(
                                 &["address", "to-address", "mac-address", "authorized", "bypassed", "bytes-in", "bytes-out", "uptime", "comment"],
                             )
                             .await;
+                        if let Ok(vr) = api
+                            .query("/interface/vlan/print", &["name", "interface", "vlan-id", "disabled"])
+                            .await
+                        {
+                            vlan_api_rows = vr;
+                        }
+                        if let Ok(ar) = api
+                            .query("/ip/address/print", &["address", "network", "interface", "disabled"])
+                            .await
+                        {
+                            addr_api_rows = ar;
+                        }
+                        if let Ok(nr) = api
+                            .query(
+                                "/ip/neighbor/print",
+                                &["identity", "address", "mac-address", "interface", "platform", "board", "version", "uptime"],
+                            )
+                            .await
+                        {
+                            dist_neighbors = normalize_neighbor_rows(nr, &dist_ip, "راوتر التوزيع الرئيسي");
+                        }
                         match (a_res, h_res) {
                             (Ok(a), Ok(h)) => {
                                 active_rows = a;
@@ -2004,9 +2186,65 @@ pub async fn poll_mikrotik_cycle(
                 api_error = "لم يتم حفظ بيانات API (اسم المستخدم أو كلمة المرور)".to_string();
             }
 
+            let vre = vlan_re();
+            let mut api_vlan_set: HashSet<String> = HashSet::new();
+            for vr in &vlan_api_rows {
+                let disabled = vr.get("disabled").map(|s| s == "true").unwrap_or(false);
+                if disabled {
+                    continue;
+                }
+                if let Some(nm) = vr.get("name").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    let clean_low = nm.trim_matches(|c| c == '<' || c == '>' || c == ' ').to_lowercase();
+                    if !est_targets.contains(&clean_low) {
+                        api_vlan_set.insert(nm.to_string());
+                    }
+                }
+            }
+
+            let mut tracked_vlan_set: HashSet<String> = HashSet::new();
+            for (nm, info) in &ifaces {
+                let clean_low = nm.trim().trim_matches(|c| c == '<' || c == '>' || c == ' ').to_lowercase();
+                if est_targets.contains(&clean_low) || clean_low == "lo" || clean_low == "loopback" {
+                    continue;
+                }
+                if api_vlan_set.contains(nm) || info.if_type == Some(135) || vre.is_match(nm) {
+                    tracked_vlan_set.insert(nm.clone());
+                }
+            }
+
+            let mut vlan_cidrs: Vec<(u32, u32, String)> = Vec::new();
+            let mut est_cidrs: Vec<(u32, u32, String)> = Vec::new();
+            for ar in &addr_api_rows {
+                let disabled = ar.get("disabled").map(|s| s == "true").unwrap_or(false);
+                if disabled {
+                    continue;
+                }
+                let ifc = ar.get("interface").map(|s| s.trim()).unwrap_or("");
+                let cidr = ar.get("address").map(|s| s.trim()).unwrap_or("");
+                if ifc.is_empty() || cidr.is_empty() {
+                    continue;
+                }
+                if let Some((net, mask)) = parse_cidr_net_mask(cidr) {
+                    let ifc_low = ifc.trim_matches(|c| c == '<' || c == '>' || c == ' ').to_lowercase();
+                    if est_targets.contains(&ifc_low) {
+                        est_cidrs.push((net, mask, ifc.to_string()));
+                    } else if tracked_vlan_set.contains(ifc) || api_vlan_set.contains(ifc) {
+                        vlan_cidrs.push((net, mask, ifc.to_string()));
+                    }
+                }
+            }
+
+            let mut infra_ips: HashSet<String> = known_ap_ips.clone();
+            infra_ips.insert(dist_ip.clone());
+            for lb_r in &eff_lbs {
+                infra_ips.insert(lb_r.ip.clone());
+            }
+
             // Prepare admin live map
+            let mut adm_local_map: HashMap<String, bool> = HashMap::new();
             let mut admin_live: HashMap<String, (String, bool, String, String, bool, f64, f64, i64, i64)> = HashMap::new();
-            for (mac, lbl) in &admin_cfg {
+            for (mac, lbl, local_only) in &admin_cfg {
+                adm_local_map.insert(mac.clone(), *local_only);
                 admin_live.insert(mac.clone(), (lbl.clone(), false, String::new(), String::new(), false, 0.0, 0.0, 0, 0));
             }
 
@@ -2037,7 +2275,20 @@ pub async fn poll_mikrotik_cycle(
                 mt_vlan_anomaly: bool,
                 mt_raw_vlan_mbps: f64,
             }
+            #[derive(Default)]
+            struct VlanHostStats {
+                active: i64,
+                unauth: i64,
+                admin: i64,
+                other_bypass: i64,
+                fb_dl_mbps: f64,
+                fb_ul_mbps: f64,
+                fb_d_dl: i64,
+                fb_d_ul: i64,
+                ap_hint: Option<String>,
+            }
             let mut ap_buckets: HashMap<String, ApBucket> = HashMap::new();
+            let mut vlan_host_stats: HashMap<String, VlanHostStats> = HashMap::new();
             let mut counted_active_ips: HashSet<String> = HashSet::new();
             let mut total_active = 0i64;
             let mut total_unauth = 0i64;
@@ -2047,7 +2298,7 @@ pub async fn poll_mikrotik_cycle(
             let mut p172_d_ul = 0i64;
             let mut p172_users: Vec<Value> = Vec::new();
 
-            // 4-way Hotspot host classification
+            // 4-way Hotspot host classification (supports generic VLANs & non-172 direct/bridge pools)
             for h in &host_rows {
                 let mac = norm_mac(h.get("mac-address").map(|s| s.as_str()));
                 let ip_to = h
@@ -2083,17 +2334,33 @@ pub async fn poll_mikrotik_cycle(
                     (0, 0.0, 0, 0.0)
                 };
 
+                let mut matched_vlan = ip_in_cidrs(&ip_to, &vlan_cidrs);
                 let mut ap_ip = String::new();
-                let mut in_vlan = false;
                 if let Some(caps) = sub_re.captures(&ip_to) {
                     let x: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
                     let y: i64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
                     if x >= 2 && y >= 2 {
                         ap_ip = format!("{}{}", ap_prefix, x);
-                        in_vlan = true;
+                        if matched_vlan.is_none() {
+                            for cand in [format!("vlan{}", x), format!("hs-vlan{}", x)] {
+                                if tracked_vlan_set.contains(&cand) {
+                                    matched_vlan = Some(cand);
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
-                let is_pool172 = ip_to.starts_with("172.16.");
+                if ap_ip.is_empty() {
+                    if let Some(ref vn) = matched_vlan {
+                        if let Some(mapped) = resolve_ap_for_vlan(vn, &ap_prefix, known_ap_ips) {
+                            ap_ip = mapped;
+                        }
+                    }
+                }
+                let in_vlan = matched_vlan.is_some() || !ap_ip.is_empty();
+                let is_est_ip = !in_vlan && ip_in_cidrs(&ip_to, &est_cidrs).is_some();
+                let is_infra_ip = !in_vlan && (infra_ips.contains(&ip_to) || repeater_ips.contains(&ip_to));
 
                 // 1) Admin bypassed device (tracked separately!)
                 if let Some(adm) = admin_live.get_mut(&mac) {
@@ -2101,10 +2368,10 @@ pub async fn poll_mikrotik_cycle(
                     adm.2 = ip_to.clone();
                     adm.3 = if !ap_ip.is_empty() {
                         ap_ip.clone()
-                    } else if is_pool172 {
-                        "172.16 (مباشر)".to_string()
+                    } else if let Some(ref vn) = matched_vlan {
+                        format!("VLAN: {}", vn)
                     } else {
-                        "مباشر".to_string()
+                        "خارج الفيلانات (مباشر)".to_string()
                     };
                     adm.4 = in_vlan;
                     adm.5 = round2(adm.5 + mb_dl);
@@ -2116,6 +2383,9 @@ pub async fn poll_mikrotik_cycle(
                         b.mt_admin_cnt += 1;
                         b.mt_admin_labels.push(adm.0.clone());
                     }
+                    if let Some(ref vn) = matched_vlan {
+                        vlan_host_stats.entry(vn.clone()).or_default().admin += 1;
+                    }
                     continue;
                 }
 
@@ -2126,6 +2396,9 @@ pub async fn poll_mikrotik_cycle(
 
                 // 2) Paid active Hotspot subscriber
                 if auth {
+                    if is_est_ip || is_infra_ip {
+                        continue;
+                    }
                     total_active += 1;
                     counted_active_ips.insert(ip_to.clone());
                     let act = active_by_ip.get(&ip_to).copied();
@@ -2143,11 +2416,25 @@ pub async fn poll_mikrotik_cycle(
                         "user": u_name, "ip": ip_to, "mac": mac, "uptime": u_up,
                         "dl_mbps": mb_dl, "ul_mbps": mb_ul
                     });
-                    if !ap_ip.is_empty() {
-                        let b = ap_buckets.entry(ap_ip).or_default();
-                        b.mt_active += 1;
-                        b.mt_users.push(u_rec);
-                    } else if is_pool172 {
+                    if in_vlan {
+                        if !ap_ip.is_empty() {
+                            let b = ap_buckets.entry(ap_ip.clone()).or_default();
+                            b.mt_active += 1;
+                            b.mt_users.push(u_rec);
+                        }
+                        if let Some(ref vn) = matched_vlan {
+                            let vs = vlan_host_stats.entry(vn.clone()).or_default();
+                            vs.active += 1;
+                            vs.fb_dl_mbps += mb_dl;
+                            vs.fb_ul_mbps += mb_ul;
+                            vs.fb_d_dl += d_dl;
+                            vs.fb_d_ul += d_ul;
+                            if vs.ap_hint.is_none() && !ap_ip.is_empty() {
+                                vs.ap_hint = Some(ap_ip);
+                            }
+                        }
+                    } else {
+                        // Direct / non-VLAN / flat-bridge subscriber regardless of IP subnet (172.16.*, 10.10.*, etc.)
                         p172_active += 1;
                         p172_dl_mbps += mb_dl;
                         p172_ul_mbps += mb_ul;
@@ -2163,19 +2450,29 @@ pub async fn poll_mikrotik_cycle(
                     if !ap_ip.is_empty() {
                         ap_buckets.entry(ap_ip).or_default().mt_other_bypass += 1;
                     }
+                    if let Some(ref vn) = matched_vlan {
+                        vlan_host_stats.entry(vn.clone()).or_default().other_bypass += 1;
+                    }
                     continue;
                 }
 
                 // 4) Unauthenticated host
-                total_unauth += 1;
-                if !ap_ip.is_empty() {
-                    let b = ap_buckets.entry(ap_ip).or_default();
-                    b.mt_unauth += 1;
-                    if b.mt_unauth_ips.len() < 25 {
-                        b.mt_unauth_ips.push(ip_to);
+                if !is_est_ip && !is_infra_ip {
+                    total_unauth += 1;
+                    if in_vlan {
+                        if !ap_ip.is_empty() {
+                            let b = ap_buckets.entry(ap_ip).or_default();
+                            b.mt_unauth += 1;
+                            if b.mt_unauth_ips.len() < 25 {
+                                b.mt_unauth_ips.push(ip_to);
+                            }
+                        }
+                        if let Some(ref vn) = matched_vlan {
+                            vlan_host_stats.entry(vn.clone()).or_default().unauth += 1;
+                        }
+                    } else {
+                        p172_unauth += 1;
                     }
-                } else if is_pool172 {
-                    p172_unauth += 1;
                 }
             }
 
@@ -2185,7 +2482,35 @@ pub async fn poll_mikrotik_cycle(
                     continue;
                 }
                 let mac = norm_mac(act.get("mac-address").map(|s| s.as_str()));
-                if admin_live.contains_key(&mac) {
+                if admin_live.contains_key(&mac) || repeater_ips.contains(aip) {
+                    continue;
+                }
+                let mut matched_vlan = ip_in_cidrs(aip, &vlan_cidrs);
+                let mut ap_ip = String::new();
+                if let Some(caps) = sub_re.captures(aip) {
+                    let x: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+                    let y: i64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+                    if x >= 2 && y >= 2 {
+                        ap_ip = format!("{}{}", ap_prefix, x);
+                        if matched_vlan.is_none() {
+                            for cand in [format!("vlan{}", x), format!("hs-vlan{}", x)] {
+                                if tracked_vlan_set.contains(&cand) {
+                                    matched_vlan = Some(cand);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if ap_ip.is_empty() {
+                    if let Some(ref vn) = matched_vlan {
+                        if let Some(mapped) = resolve_ap_for_vlan(vn, &ap_prefix, known_ap_ips) {
+                            ap_ip = mapped;
+                        }
+                    }
+                }
+                let in_vlan = matched_vlan.is_some() || !ap_ip.is_empty();
+                if !in_vlan && (ip_in_cidrs(aip, &est_cidrs).is_some() || infra_ips.contains(aip)) {
                     continue;
                 }
                 total_active += 1;
@@ -2195,110 +2520,172 @@ pub async fn poll_mikrotik_cycle(
                     "uptime": act.get("uptime").cloned().unwrap_or_default(),
                     "dl_mbps": 0.0, "ul_mbps": 0.0
                 });
-                if let Some(caps) = sub_re.captures(aip) {
-                    let x: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-                    let y: i64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-                    if x >= 2 && y >= 2 {
-                        let b = ap_buckets.entry(format!("{}{}", ap_prefix, x)).or_default();
+                if in_vlan {
+                    if !ap_ip.is_empty() {
+                        let b = ap_buckets.entry(ap_ip.clone()).or_default();
                         b.mt_active += 1;
                         b.mt_users.push(u_rec);
-                        continue;
                     }
-                }
-                if aip.starts_with("172.16.") {
+                    if let Some(ref vn) = matched_vlan {
+                        let vs = vlan_host_stats.entry(vn.clone()).or_default();
+                        vs.active += 1;
+                        if vs.ap_hint.is_none() && !ap_ip.is_empty() {
+                            vs.ap_hint = Some(ap_ip);
+                        }
+                    }
+                } else {
                     p172_active += 1;
                     p172_users.push(u_rec);
                 }
             }
 
-            // Map 64-bit VLAN SNMP counters -> APs with Idle-VLAN noise filtering
+            // Map 64-bit VLAN SNMP counters -> APs & generic VLANs with Idle-VLAN noise filtering
             let mut new_dist_if = prev_if_copy.clone();
             let mut vlan_rows: Vec<Value> = Vec::new();
             let mut vlan_delta_dl = 0i64;
             let mut vlan_delta_ul = 0i64;
             let mut filtered_idle_cnt = 0i64;
 
-            let vre = vlan_re();
-            for (nm, info) in &ifaces {
-                let Some(caps) = vre.captures(nm) else { continue };
-                let x_num: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-                if !vlan_tracking || x_num < 2 {
-                    continue;
-                }
-                let ap_ip = format!("{}{}", ap_prefix, x_num);
-                // On VLAN facing subscribers: OutOctets = Download, InOctets = Upload
-                let (d_dl, raw_dl, d_ul, raw_ul) = if !rebooted {
-                    if let Some((pin, pout, pts)) = prev_if_copy.get(nm).copied() {
-                        let dt = now_epoch - pts;
-                        let (a, b) = safe_delta(info.out_bytes, Some(pout), dt, 1000.0);
-                        let (c, d) = safe_delta(info.in_bytes, Some(pin), dt, 1000.0);
-                        (a, b, c, d)
+            if vlan_tracking {
+                let mut sorted_vlans: Vec<String> = tracked_vlan_set.iter().cloned().collect();
+                sorted_vlans.sort();
+                for nm in sorted_vlans {
+                    let Some(info) = ifaces.get(&nm) else { continue };
+                    let vs_opt = vlan_host_stats.get(&nm);
+                    let ap_ip_opt = resolve_ap_for_vlan(&nm, &ap_prefix, known_ap_ips)
+                        .or_else(|| vs_opt.and_then(|v| v.ap_hint.clone()));
+
+                    // On VLAN facing subscribers: OutOctets = Download, InOctets = Upload
+                    let (d_dl, raw_dl, d_ul, raw_ul) = if !rebooted {
+                        if let Some((pin, pout, pts)) = prev_if_copy.get(&nm).copied() {
+                            let dt = now_epoch - pts;
+                            let (a, b) = safe_delta(info.out_bytes, Some(pout), dt, 1000.0);
+                            let (c, d) = safe_delta(info.in_bytes, Some(pin), dt, 1000.0);
+                            (a, b, c, d)
+                        } else {
+                            (0, 0.0, 0, 0.0)
+                        }
                     } else {
                         (0, 0.0, 0, 0.0)
+                    };
+                    if let (Some(ib), Some(ob)) = (info.in_bytes, info.out_bytes) {
+                        new_dist_if.insert(nm.clone(), (ib, ob, now_epoch));
                     }
-                } else {
-                    (0, 0.0, 0, 0.0)
-                };
-                if let (Some(ib), Some(ob)) = (info.in_bytes, info.out_bytes) {
-                    new_dist_if.insert(nm.clone(), (ib, ob, now_epoch));
-                }
 
-                let has_clients = ap_buckets
-                    .get(&ap_ip)
-                    .map(|b| b.mt_active > 0 || b.mt_unauth > 0 || b.mt_admin_cnt > 0 || b.mt_other_bypass > 0)
-                    .unwrap_or(false);
-                let is_known_ap = known_ap_ips.contains(&ap_ip);
-                let raw_tot = round3(raw_dl + raw_ul);
+                    let ap_bk_opt = ap_ip_opt.as_ref().and_then(|aip| ap_buckets.get(aip));
+                    let v_active = vs_opt.map(|v| v.active).unwrap_or(0).max(ap_bk_opt.map(|b| b.mt_active).unwrap_or(0));
+                    let v_unauth = vs_opt.map(|v| v.unauth).unwrap_or(0).max(ap_bk_opt.map(|b| b.mt_unauth).unwrap_or(0));
+                    let v_admin = vs_opt.map(|v| v.admin).unwrap_or(0).max(ap_bk_opt.map(|b| b.mt_admin_cnt).unwrap_or(0));
+                    let v_other = vs_opt.map(|v| v.other_bypass).unwrap_or(0).max(ap_bk_opt.map(|b| b.mt_other_bypass).unwrap_or(0));
+                    let has_clients = v_active > 0 || v_unauth > 0 || v_admin > 0 || v_other > 0;
+                    let is_known_ap = ap_ip_opt
+                        .as_ref()
+                        .map(|aip| known_ap_ips.contains(aip))
+                        .unwrap_or(false);
+                    let raw_tot = round3(raw_dl + raw_ul);
+                    let ap_ip_str = ap_ip_opt.clone().unwrap_or_default();
 
-                if !has_clients {
-                    if raw_tot < noise_floor || (!is_known_ap && raw_tot < 0.5) {
-                        filtered_idle_cnt += 1;
-                        if is_known_ap {
+                    if !has_clients {
+                        if raw_tot < noise_floor || (!is_known_ap && raw_tot < 0.5) {
+                            filtered_idle_cnt += 1;
+                            if let Some(ref ap_ip) = ap_ip_opt {
+                                if is_known_ap {
+                                    let bk = ap_buckets.entry(ap_ip.clone()).or_default();
+                                    bk.mt_vlan_name = nm.clone();
+                                    bk.mt_dl_mbps = 0.0;
+                                    bk.mt_ul_mbps = 0.0;
+                                    bk.mt_filtered_idle = true;
+                                    bk.mt_raw_vlan_mbps = raw_tot;
+                                }
+                            }
+                            continue;
+                        }
+                        if let Some(ref ap_ip) = ap_ip_opt {
                             let bk = ap_buckets.entry(ap_ip.clone()).or_default();
                             bk.mt_vlan_name = nm.clone();
-                            bk.mt_dl_mbps = 0.0;
-                            bk.mt_ul_mbps = 0.0;
-                            bk.mt_filtered_idle = true;
+                            bk.mt_dl_mbps = raw_dl;
+                            bk.mt_ul_mbps = raw_ul;
                             bk.mt_raw_vlan_mbps = raw_tot;
+                            if raw_tot >= 0.5 {
+                                bk.mt_vlan_anomaly = true;
+                            }
+                        }
+                        // Preserve is_known_ap filter against Broadcast/ARP on Hotspot networks;
+                        // allow >=0.5 Mbps API-verified VLANs only when Hotspot host table is empty.
+                        if is_known_ap || (host_rows.is_empty() && active_rows.is_empty() && api_ok && api_vlan_set.contains(&nm)) {
+                            vlan_total_dl += raw_dl;
+                            vlan_total_ul += raw_ul;
+                            vlan_delta_dl += d_dl;
+                            vlan_delta_ul += d_ul;
+                            vlan_rows.push(json!({
+                                "vlan": nm, "ap_ip": ap_ip_str, "active": 0, "unauth": 0, "admin": 0,
+                                "dl_mbps": raw_dl, "ul_mbps": raw_ul, "anomaly": raw_tot >= 0.5 && ap_ip_opt.is_some(),
+                            }));
                         }
                         continue;
                     }
-                    let bk = ap_buckets.entry(ap_ip.clone()).or_default();
-                    bk.mt_vlan_name = nm.clone();
-                    bk.mt_dl_mbps = raw_dl;
-                    bk.mt_ul_mbps = raw_ul;
-                    bk.mt_raw_vlan_mbps = raw_tot;
-                    if raw_tot >= 0.5 {
-                        bk.mt_vlan_anomaly = true;
+
+                    if let Some(ref ap_ip) = ap_ip_opt {
+                        let bk = ap_buckets.entry(ap_ip.clone()).or_default();
+                        bk.mt_vlan_name = nm.clone();
+                        bk.mt_dl_mbps = raw_dl;
+                        bk.mt_ul_mbps = raw_ul;
+                        bk.mt_filtered_idle = false;
+                        bk.mt_raw_vlan_mbps = raw_tot;
                     }
-                    if is_known_ap {
-                        vlan_total_dl += raw_dl;
-                        vlan_total_ul += raw_ul;
-                        vlan_delta_dl += d_dl;
-                        vlan_delta_ul += d_ul;
-                        vlan_rows.push(json!({
-                            "vlan": nm, "ap_ip": ap_ip, "active": 0, "unauth": 0, "admin": 0,
-                            "dl_mbps": raw_dl, "ul_mbps": raw_ul, "anomaly": bk.mt_vlan_anomaly,
-                        }));
-                    }
-                    continue;
+                    vlan_total_dl += raw_dl;
+                    vlan_total_ul += raw_ul;
+                    vlan_delta_dl += d_dl;
+                    vlan_delta_ul += d_ul;
+                    vlan_rows.push(json!({
+                        "vlan": nm, "ap_ip": ap_ip_str,
+                        "active": v_active, "unauth": v_unauth, "admin": v_admin,
+                        "dl_mbps": raw_dl, "ul_mbps": raw_ul, "anomaly": false,
+                    }));
                 }
 
-                let bk = ap_buckets.entry(ap_ip.clone()).or_default();
-                bk.mt_vlan_name = nm.clone();
-                bk.mt_dl_mbps = raw_dl;
-                bk.mt_ul_mbps = raw_ul;
-                bk.mt_filtered_idle = false;
-                bk.mt_raw_vlan_mbps = raw_tot;
-                vlan_total_dl += raw_dl;
-                vlan_total_ul += raw_ul;
-                vlan_delta_dl += d_dl;
-                vlan_delta_ul += d_ul;
-                vlan_rows.push(json!({
-                    "vlan": nm, "ap_ip": ap_ip,
-                    "active": bk.mt_active, "unauth": bk.mt_unauth, "admin": bk.mt_admin_cnt,
-                    "dl_mbps": raw_dl, "ul_mbps": raw_ul, "anomaly": false,
-                }));
+                // Fallback when VLANs are enslaved inside a single bridge (SNMP VLAN counters stay 0
+                // even though authenticated Hotspot hosts inside those VLANs actively carry traffic).
+                if !rebooted
+                    && vlan_delta_dl == 0
+                    && vlan_delta_ul == 0
+                    && (vlan_total_dl + vlan_total_ul) < 0.01
+                    && !vlan_host_stats.is_empty()
+                {
+                    let mut fb_rows: Vec<(String, i64, i64, f64, f64, i64, i64, i64, Option<String>)> = Vec::new();
+                    for (nm, vs) in &vlan_host_stats {
+                        if vs.active > 0 && (vs.fb_d_dl > 0 || vs.fb_d_ul > 0 || vs.fb_dl_mbps + vs.fb_ul_mbps > 0.01) {
+                            let ap_ip_opt = resolve_ap_for_vlan(nm, &ap_prefix, known_ap_ips)
+                                .or_else(|| vs.ap_hint.clone());
+                            fb_rows.push((nm.clone(), vs.active, vs.unauth, vs.fb_dl_mbps, vs.fb_ul_mbps, vs.fb_d_dl, vs.fb_d_ul, vs.admin, ap_ip_opt));
+                        }
+                    }
+                    for (nm, act, una, fdl, ful, fddl, fdul, fadm, ap_ip_opt) in fb_rows {
+                        vlan_total_dl += fdl;
+                        vlan_total_ul += ful;
+                        vlan_delta_dl += fddl;
+                        vlan_delta_ul += fdul;
+                        if let Some(ref ap_ip) = ap_ip_opt {
+                            let bk = ap_buckets.entry(ap_ip.clone()).or_default();
+                            bk.mt_vlan_name = nm.clone();
+                            bk.mt_dl_mbps = round2(fdl);
+                            bk.mt_ul_mbps = round2(ful);
+                            bk.mt_filtered_idle = false;
+                        }
+                        if let Some(existing) = vlan_rows.iter_mut().find(|r| r.get("vlan").and_then(|v| v.as_str()) == Some(&nm)) {
+                            if let Some(m) = existing.as_object_mut() {
+                                m.insert("dl_mbps".into(), json!(round2(fdl)));
+                                m.insert("ul_mbps".into(), json!(round2(ful)));
+                            }
+                        } else {
+                            vlan_rows.push(json!({
+                                "vlan": nm, "ap_ip": ap_ip_opt.unwrap_or_default(),
+                                "active": act, "unauth": una, "admin": fadm,
+                                "dl_mbps": round2(fdl), "ul_mbps": round2(ful), "anomaly": false,
+                            }));
+                        }
+                    }
+                }
             }
             vlan_rows.sort_by(|a, b| {
                 let da = a.get("dl_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -2348,7 +2735,7 @@ pub async fn poll_mikrotik_cycle(
             let mut admin_json_list: Vec<Value> = Vec::new();
             let mut db_admin_rows = Vec::new();
 
-            for (mac, _) in &admin_cfg {
+            for (mac, _, local_only) in &admin_cfg {
                 if let Some((lbl, on, ip_s, ap_s, in_v, dl, ul, ddl, dul)) = admin_live.get(mac) {
                     if *on {
                         adm_online_cnt += 1;
@@ -2357,7 +2744,7 @@ pub async fn poll_mikrotik_cycle(
                     adm_ul_mbps += *ul;
                     adm_d_dl += *ddl;
                     adm_d_ul += *dul;
-                    if !*in_v {
+                    if !*in_v && !*local_only {
                         adm_out_dl_mbps += *dl;
                         adm_out_ul_mbps += *ul;
                         adm_out_d_dl += *ddl;
@@ -2367,6 +2754,7 @@ pub async fn poll_mikrotik_cycle(
                     admin_json_list.push(json!({
                         "mac": mac, "label": lbl, "online": *on,
                         "ip": ip_s, "ap_ip": ap_s, "in_vlan": *in_v,
+                        "local_only": *local_only,
                         "dl_mbps": *dl, "ul_mbps": *ul,
                     }));
                 }
@@ -2408,9 +2796,8 @@ pub async fn poll_mikrotik_cycle(
             let net_vlan_mbps = ((v_dl_r + v_ul_r) - (e_dl_r + e_ul_r)).max(0.0);
             let accounted_mbps = round2(net_vlan_mbps + p_dl_r + p_ul_r + adm_out_dl_mbps + adm_out_ul_mbps);
             let diff_mbps = round2(lb_tot_mbps - accounted_mbps);
-            let loss_mbps = round2(diff_mbps.max(0.0));
             let loss_pct = if lb_tot_mbps >= 0.25 {
-                round1((loss_mbps * 100.0 / lb_tot_mbps).min(100.0))
+                round1((diff_mbps * 100.0 / lb_tot_mbps).clamp(-200.0, 200.0))
             } else {
                 0.0
             };
@@ -2428,7 +2815,7 @@ pub async fn poll_mikrotik_cycle(
                 total_active, total_unauth,
                 v_dl_r, v_ul_r, vlan_delta_dl, vlan_delta_ul,
                 e_dl_r, e_ul_r, est_delta_dl, est_delta_ul,
-                0, 0, loss_mbps, loss_pct,
+                0, 0, diff_mbps, loss_pct,
                 adm_online_cnt, a_dl_r, a_ul_r, adm_d_dl, adm_d_ul, adm_out_d_dl, adm_out_d_ul,
                 p172_active, p172_unauth, p_dl_r, p_ul_r, p172_d_dl, p172_d_ul,
                 max_rows.max(4000),
@@ -2464,6 +2851,8 @@ pub async fn poll_mikrotik_cycle(
                 m.insert("admin_dl_mbps".into(), json!(a_dl_r));
                 m.insert("admin_ul_mbps".into(), json!(a_ul_r));
                 m.insert("admin_devices".into(), json!(admin_json_list));
+                m.insert("neighbors_count".into(), json!(dist_neighbors.len()));
+                m.insert("neighbors".into(), json!(dist_neighbors));
             }
             obj
         }
@@ -2486,9 +2875,8 @@ pub async fn poll_mikrotik_cycle(
     let adm_out_tot_mbps = round2(adm_out_dl_mbps + adm_out_ul_mbps);
     let accounted_mbps = round2((vlan_tot_mbps - est_tot_mbps).max(0.0) + p172_tot_mbps + adm_out_tot_mbps);
     let diff_mbps = round2(lb_tot_mbps - accounted_mbps);
-    let loss_mbps = round2(diff_mbps.max(0.0));
-    let loss_pct = if lb_tot_mbps >= 0.25 {
-        round1((loss_mbps * 100.0 / lb_tot_mbps).min(100.0))
+    let diff_pct = if lb_tot_mbps >= 0.25 {
+        round1((diff_mbps * 100.0 / lb_tot_mbps).clamp(-200.0, 200.0))
     } else {
         0.0
     };
@@ -2514,8 +2902,10 @@ pub async fn poll_mikrotik_cycle(
                 "admin_outside_mbps": adm_out_tot_mbps,
                 "accounted_total_mbps": accounted_mbps,
                 "diff_mbps": diff_mbps,
-                "loss_mbps": loss_mbps,
-                "loss_pct": loss_pct,
+                "diff_pct": diff_pct,
+                "surplus": diff_mbps < -0.05,
+                "loss_mbps": diff_mbps,
+                "loss_pct": diff_pct,
             }
         }),
         alerts,
@@ -2923,4 +3313,34 @@ pub async fn fetch_neighbor_ap_candidates(db: &Db) -> Vec<(String, String, Strin
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_safe_delta_pppoe_reconnect_and_cidr_vlan_mapping() {
+        // Counter drops on fast PPPoE reconnect within same poll interval
+        assert_eq!(safe_delta_iface(Some(1_000_000), Some(5_000_000), 10.0, 500.0, false), (0, 0.0));
+        let (d, mbps) = safe_delta_iface(Some(1_250_000), Some(5_000_000), 10.0, 500.0, true);
+        assert_eq!(d, 1_250_000);
+        assert!((mbps - 1.0).abs() < 0.01);
+
+        // Generic arbitrary VLAN CIDR matching & AP resolution
+        let cidrs = vec![
+            (parse_cidr_net_mask("10.10.20.1/24").unwrap().0, parse_cidr_net_mask("10.10.20.1/24").unwrap().1, "TAHA70".to_string()),
+            (parse_cidr_net_mask("10.10.30.1/24").unwrap().0, parse_cidr_net_mask("10.10.30.1/24").unwrap().1, "VL-10".to_string()),
+            (parse_cidr_net_mask("172.20.0.1/16").unwrap().0, parse_cidr_net_mask("172.20.0.1/16").unwrap().1, "B1".to_string()),
+        ];
+        assert_eq!(ip_in_cidrs("10.10.20.88", &cidrs).as_deref(), Some("TAHA70"));
+        assert_eq!(ip_in_cidrs("10.10.30.12", &cidrs).as_deref(), Some("VL-10"));
+        assert_eq!(ip_in_cidrs("192.168.50.9", &cidrs), None);
+
+        let mut known = HashSet::new();
+        known.insert("10.0.2.70".to_string());
+        assert_eq!(resolve_ap_for_vlan("TAHA70", "10.0.2.", &known).as_deref(), Some("10.0.2.70"));
+        assert_eq!(resolve_ap_for_vlan("TAHA309", "10.0.2.", &known), None);
+        assert_eq!(resolve_ap_for_vlan("hs-vlan15", "10.0.2.", &known).as_deref(), Some("10.0.2.15"));
+    }
 }

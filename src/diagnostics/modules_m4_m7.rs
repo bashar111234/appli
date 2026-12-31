@@ -780,8 +780,8 @@ pub fn evaluate_m7_rf(aps: &mut HashMap<String, ApDiagState>, topo: &TopologyTre
         }
 
         for (band, rf) in bands {
-            // 1. Immediate DFS radar check
-            if rf.dfs_radar_event || dfs_ap {
+            // 1. Immediate DFS radar check (strictly 5GHz — 2.4GHz does not operate on DFS channels)
+            if band == "5G" && (rf.dfs_radar_event || dfs_ap) {
                 verdicts.push(Verdict {
                     fault_code: "RF_5G_DFS_RADAR_HIT".into(),
                     module_id: "M7_RF_INTERFERENCE".into(),
@@ -1074,5 +1074,45 @@ mod tests {
         assert_eq!(v.evidence["conflict_peers"], json!(["10.0.2.70"]));
         assert!(v.action.contains("10.0.2.70"));
         assert!(!v.action.contains("40MHz"));
+    }
+
+    #[test]
+    fn test_m7_dfs_only_emitted_on_5g_band() {
+        let topo = TopologyTree::build(TopologyInput::default());
+        let mut ap = ApDiagState {
+            ip: "10.0.2.99".into(),
+            alive: true,
+            tier: "A".into(),
+            dfs_radar_event: true,
+            ..Default::default()
+        };
+        ap.rf_bands.insert(
+            "2.4G".into(),
+            RfBandSample {
+                channel: 6,
+                width_mhz: 20,
+                dfs_radar_event: true,
+                ..Default::default()
+            },
+        );
+        let mut aps = HashMap::new();
+        aps.insert("10.0.2.99".into(), ap);
+        let out_2g = evaluate_m7_rf(&mut aps, &topo);
+        assert!(
+            out_2g.iter().all(|v| v.fault_code != "RF_5G_DFS_RADAR_HIT"),
+            "2.4G band must never emit RF_5G_DFS_RADAR_HIT"
+        );
+
+        aps.get_mut("10.0.2.99").unwrap().rf_bands.insert(
+            "5G".into(),
+            RfBandSample {
+                channel: 52,
+                width_mhz: 40,
+                dfs_radar_event: true,
+                ..Default::default()
+            },
+        );
+        let out_5g = evaluate_m7_rf(&mut aps, &topo);
+        assert!(out_5g.iter().any(|v| v.fault_code == "RF_5G_DFS_RADAR_HIT" && v.target_id == "10.0.2.99:5G"));
     }
 }

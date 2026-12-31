@@ -82,4 +82,27 @@
       applyTheme(e.newValue, false);
     }
   });
+
+  // Mobile Command Rail Drawer Controller
+  window.alqanasCloseRail = function () {
+    var r = document.getElementById('commandRail');
+    var b = document.getElementById('railBackdrop');
+    if (r) r.classList.remove('mobile-open');
+    if (b) b.classList.remove('open');
+  };
+
+  window.alqanasToggleRail = function (force) {
+    var r = document.getElementById('commandRail');
+    var b = document.getElementById('railBackdrop');
+    if (!r) return;
+    var next = typeof force === 'boolean' ? force : !r.classList.contains('mobile-open');
+    r.classList.toggle('mobile-open', next);
+    if (b) b.classList.toggle('open', next);
+  };
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      window.alqanasCloseRail();
+    }
+  });
 })();

@@ -286,6 +286,26 @@ impl AppState {
         if self.db.list_devices().iter().any(|d| d.ip.trim() == ip && d.status != "empty") {
             return Some("ap");
         }
+        if let Ok(pm) = self.poll_meta.lock() {
+            let has_addr = |arr_opt: Option<&Value>| -> bool {
+                arr_opt
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter().any(|n| {
+                            n.get("address").and_then(|v| v.as_str()).map(|s| s.trim()) == Some(ip)
+                        })
+                    })
+                    .unwrap_or(false)
+            };
+            if has_addr(pm.mt_payload.get("dist").and_then(|d| d.get("neighbors"))) {
+                return Some("neighbor");
+            }
+            if let Some(lbs) = pm.mt_payload.get("lbs").and_then(|v| v.as_array()) {
+                if lbs.iter().any(|lb| has_addr(lb.get("neighbors"))) {
+                    return Some("neighbor");
+                }
+            }
+        }
         None
     }
 }
@@ -483,9 +503,15 @@ async fn security_headers_mw(req: Request<Body>, next: Next) -> Response {
         || path.starts_with("/p/")
         || path.starts_with("/luci-static/")
         || path.starts_with("/cgi-bin/")
+        || path == "/webfig"
         || path.starts_with("/webfig/")
         || path.starts_with("/userman")
         || path.starts_with("/um5")
+        || path.starts_with("/graphs")
+        || path.starts_with("/winbox")
+        || path.starts_with("/help")
+        || path.starts_with("/files")
+        || path.starts_with("/jsproxy")
     {
         "SAMEORIGIN"
     } else {
@@ -978,6 +1004,20 @@ async fn run_poll_cycle(state: Arc<AppState>) {
             let max_rows = if st.cfg.storage_mode == "usb" { 30000 } else { 3000 };
             st.db.save_snmp_sample(&sample, &down_since, streak, max_rows);
 
+            let ag_ver = sample
+                .get("diag_agent")
+                .and_then(|v| v.get("agent_ver"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            if dev.has_snmpd == 0 && (snmp_ok == 1 || ag_ver >= 2) {
+                let mut f = serde_json::Map::new();
+                f.insert("has_snmpd".to_string(), json!(1));
+                if ag_ver >= 2 {
+                    f.insert("snmp_raw".to_string(), json!(format!("alqanas_agent_v{}", ag_ver)));
+                }
+                st.db.upsert_device_map(&dev.ip, &f, &ts);
+            }
+
             let hn = sample
                 .get("hostname")
                 .and_then(|v| v.as_str())
@@ -1430,7 +1470,7 @@ async fn auto_discover_new_aps(state: Arc<AppState>) {
 
     let mut sub_list: Vec<String> = serde_json::from_str(&state.db.get_setting("setup_ap_subnets", "[]")).unwrap_or_default();
     let raw_subs = state.db.get_setting("ap_subnets", "");
-    for ln in raw_subs.lines() {
+    for ln in raw_subs.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
         let t = ln.trim().to_string();
         if !t.is_empty() && !sub_list.contains(&t) {
             sub_list.push(t);
@@ -1438,8 +1478,8 @@ async fn auto_discover_new_aps(state: Arc<AppState>) {
     }
     if !sub_list.is_empty() {
         if let Ok(expanded) = expand_targets(&sub_list, &excl) {
-            for ip in expanded.into_iter().take(260) {
-                if !neigh_meta.contains_key(&ip) && cands.len() < 300 {
+            for ip in expanded.into_iter().take(1024) {
+                if !neigh_meta.contains_key(&ip) && cands.len() < 1024 {
                     cands.push(ip);
                 }
             }
@@ -1843,6 +1883,12 @@ async fn page_index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         return Redirect::to("/login").into_response();
     }
     let root = is_root(&sess);
+    let saved_subnets = state.db.get_setting("ap_subnets", "");
+    let eff_default_subnet = if saved_subnets.trim().is_empty() {
+        state.cfg.default_subnet.clone()
+    } else {
+        saved_subnets.trim().to_string()
+    };
     let tpl = state.jinja.get_template("index.html").unwrap();
     let html = tpl.render(context! {
         brand => state.db.get_brand_settings(),
@@ -1852,7 +1898,7 @@ async fn page_index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         username => sess.as_ref().map(|s| s.username.as_str()).unwrap_or("admin"),
         setup_completed => state.is_setup_done(),
         admin_has_password => state.admin_has_pw(),
-        default_subnet => state.cfg.default_subnet,
+        default_subnet => eff_default_subnet,
         default_start => state.cfg.default_start,
         default_end => state.cfg.default_end,
         default_delay => 0.5,
@@ -2828,7 +2874,8 @@ async fn api_mt_admin_devices(State(state): State<Arc<AppState>>, headers: Heade
             seen.insert(mac.clone());
             let label = item.get("label").and_then(|v| v.as_str()).unwrap_or(&mac).trim().to_string();
             let lbl = if label.is_empty() { mac.clone() } else { label };
-            saved.push(json!({"mac": mac, "label": lbl}));
+            let local_only = item.get("local_only").and_then(|v| v.as_bool()).unwrap_or(false);
+            saved.push(json!({"mac": mac, "label": lbl, "local_only": local_only}));
         }
     }
     if let Some(obj) = mt_cfg.as_object_mut() {
@@ -2922,7 +2969,24 @@ async fn api_setup_mt_save(State(state): State<Arc<AppState>>, headers: HeaderMa
         .and_then(|v| v.as_bool())
         .unwrap_or_else(|| body.get("admin_bypass_devices").is_some());
     let saved_bypass: Value = if bypass_loaded {
-        body.get("admin_bypass_devices").cloned().unwrap_or_else(|| json!([]))
+        let mut clean_bp = Vec::new();
+        let mut seen_bp = HashSet::new();
+        if let Some(arr) = body.get("admin_bypass_devices").and_then(|v| v.as_array()) {
+            for item in arr {
+                let mac = item.get("mac").and_then(|v| v.as_str()).unwrap_or("").trim().to_uppercase();
+                if mac.is_empty() || !seen_bp.insert(mac.clone()) {
+                    continue;
+                }
+                let lbl = item.get("label").and_then(|v| v.as_str()).unwrap_or(&mac).trim().to_string();
+                let local_only = item.get("local_only").and_then(|v| v.as_bool()).unwrap_or(false);
+                clean_bp.push(json!({
+                    "mac": mac,
+                    "label": if lbl.is_empty() { mac } else { lbl },
+                    "local_only": local_only
+                }));
+            }
+        }
+        json!(clean_bp)
     } else {
         prev_mt.get("admin_bypass_devices").cloned().unwrap_or_else(|| json!([]))
     };
@@ -3427,12 +3491,32 @@ async fn api_job_stop(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
 async fn api_devices(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (sess, _) = get_or_csrf(&state, &headers);
     if let Err(e) = require_login_api(&sess) { return e; }
+    let snmp_states = state.db.get_snmp_state_map();
     let devs: Vec<Value> = state
         .db
         .list_devices()
         .into_iter()
         .filter(|d| d.status != "empty")
-        .map(|d| serde_json::to_value(d).unwrap_or_default())
+        .map(|d| {
+            let mut val = serde_json::to_value(&d).unwrap_or_default();
+            let (ag_ver, snmp_ok_now) = snmp_states
+                .get(&d.ip)
+                .map(|(_, _, _, _, _, j)| {
+                    (
+                        j.get("diag_agent")
+                            .and_then(|v| v.get("agent_ver"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0),
+                        j.get("snmp_ok").and_then(|v| v.as_i64()).unwrap_or(0) == 1,
+                    )
+                })
+                .unwrap_or((0, false));
+            if let Some(o) = val.as_object_mut() {
+                o.insert("agent_ver".to_string(), json!(ag_ver));
+                o.insert("monitored".to_string(), json!(d.has_snmpd == 1 || ag_ver >= 2 || snmp_ok_now));
+            }
+            val
+        })
         .collect();
     let payload = json!({"ok": true, "devices": devs, "groups": []});
     Json(if is_root(&sess) { payload } else { sanitize::sanitize_json(payload) }).into_response()
@@ -3459,20 +3543,51 @@ async fn api_scan_start(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if let Err(e) = require_login_api(&sess) { return e; }
     let custom = body.get("custom_ips").and_then(|v| v.as_str()).unwrap_or("").trim();
     let inputs: Vec<String> = if !custom.is_empty() {
-        custom.split(|c: char| c.is_whitespace() || c == ',' || c == ';').map(|s| s.to_string()).collect()
+        custom
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
     } else {
-        let sub = body.get("subnet").and_then(|v| v.as_str()).unwrap_or(&state.cfg.default_subnet).trim().trim_end_matches('.');
+        let sub_raw = body
+            .get("subnet")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&state.cfg.default_subnet)
+            .trim();
         let s = body.get("start_ip").and_then(|v| v.as_i64()).unwrap_or(2).clamp(1, 254);
         let e = body.get("end_ip").and_then(|v| v.as_i64()).unwrap_or(115).clamp(1, 254);
-        vec![format!("{}.{}-{}", sub, s, e)]
+        sub_raw
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .filter_map(|tok| {
+                let t = tok.trim();
+                if t.is_empty() {
+                    return None;
+                }
+                if t.contains('/') || t.contains('-') || validate_ipv4(t) {
+                    Some(t.to_string())
+                } else {
+                    let pfx = t.trim_end_matches('.');
+                    Some(format!("{}.{}-{}", pfx, s, e))
+                }
+            })
+            .collect()
     };
     let mut excl = HashSet::new();
     state.exclude_infra_ips(&mut excl);
     match expand_targets(&inputs, &excl) {
-        Ok(targets) if !targets.is_empty() => match spawn_discovery_job(state, targets.clone(), "discovery", "discovery") {
-            Ok(()) => Json(json!({"ok": true, "message": "started", "count": targets.len()})).into_response(),
-            Err(e) => json_err(StatusCode::CONFLICT, &e),
-        },
+        Ok(targets) if !targets.is_empty() => {
+            if !inputs.is_empty() {
+                let joined = inputs.join(", ");
+                state.db.set_setting("ap_subnets", &joined);
+                if let Ok(js) = serde_json::to_string(&inputs) {
+                    state.db.set_setting("setup_ap_subnets", &js);
+                }
+            }
+            match spawn_discovery_job(state, targets.clone(), "discovery", "discovery") {
+                Ok(()) => Json(json!({"ok": true, "message": "started", "count": targets.len()})).into_response(),
+                Err(e) => json_err(StatusCode::CONFLICT, &e),
+            }
+        }
         Ok(_) => json_err(StatusCode::BAD_REQUEST, "يرجى تحديد نطاق آيبيهات صحيح"),
         Err(e) => json_err(StatusCode::BAD_REQUEST, &e),
     }
@@ -5509,13 +5624,29 @@ async fn main() {
         .route("/luci-static/*rest", any(proxy_referer_fallback))
         .route("/cgi-bin/*rest", any(proxy_referer_fallback))
         .route("/ubus", any(proxy_referer_fallback))
+        .route("/webfig", any(proxy_referer_fallback))
+        .route("/webfig/", any(proxy_referer_fallback))
         .route("/webfig/*rest", any(proxy_referer_fallback))
         .route("/userman", any(proxy_referer_fallback))
+        .route("/userman/", any(proxy_referer_fallback))
         .route("/userman/*rest", any(proxy_referer_fallback))
         .route("/um5", any(proxy_referer_fallback))
+        .route("/um5/", any(proxy_referer_fallback))
         .route("/um5/*rest", any(proxy_referer_fallback))
         .route("/jsproxy", any(proxy_referer_fallback))
+        .route("/jsproxy/", any(proxy_referer_fallback))
         .route("/jsproxy/*rest", any(proxy_referer_fallback))
+        .route("/graphs", any(proxy_referer_fallback))
+        .route("/graphs/", any(proxy_referer_fallback))
+        .route("/graphs/*rest", any(proxy_referer_fallback))
+        .route("/winbox", any(proxy_referer_fallback))
+        .route("/winbox/", any(proxy_referer_fallback))
+        .route("/winbox/*rest", any(proxy_referer_fallback))
+        .route("/help", any(proxy_referer_fallback))
+        .route("/help/", any(proxy_referer_fallback))
+        .route("/help/*rest", any(proxy_referer_fallback))
+        .route("/files", any(proxy_referer_fallback))
+        .route("/files/*rest", any(proxy_referer_fallback))
         .route("/userRpm/*rest", any(proxy_referer_fallback))
         .route("/goform/*rest", any(proxy_referer_fallback))
         .layer(middleware::from_fn_with_state(state.clone(), security_lock_mw))
@@ -6299,6 +6430,10 @@ async fn run_single_diag_agent_deploy(
         if let Some(ap) = state.diag_engine.lock().unwrap().aps.get_mut(&ip) {
             ap.ram_agent_mode = ram;
         }
+        let mut f = serde_json::Map::new();
+        f.insert("has_snmpd".to_string(), json!(1));
+        f.insert("snmp_raw".to_string(), json!("alqanas_agent_v2"));
+        state.db.upsert_device_map(&ip, &f, &state.now_str());
     }
     v
 }
@@ -6685,7 +6820,14 @@ async fn proxy_device_rest(
     Path((target, rest)): Path<(String, String)>,
     req: Request<Body>,
 ) -> Response {
-    proxy_device_inner(state, target, rest, req).await
+    let prefix_with_slash = format!("/p/{}/", target);
+    let exact_rest = req
+        .uri()
+        .path()
+        .strip_prefix(&prefix_with_slash)
+        .unwrap_or(rest.as_str())
+        .to_string();
+    proxy_device_inner(state, target, exact_rest, req).await
 }
 
 async fn proxy_referer_fallback(
@@ -6698,10 +6840,44 @@ async fn proxy_referer_fallback(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let Some(tgt) = proxy::extract_target_from_referer(&referer) else {
+    let tgt = proxy::extract_target_from_referer(&referer).or_else(|| {
+        parse_cookie_header(req.headers(), "alqanas_proxy_last")
+            .and_then(|v| proxy::parse_proxy_target(&v))
+    });
+    let Some(tgt) = tgt else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let rest = req.uri().path().trim_start_matches('/').to_string();
+    let orig_path = req.uri().path().to_string();
+    let is_doc_fetch = req
+        .headers()
+        .get("sec-fetch-dest")
+        .and_then(|v| v.to_str().ok())
+        == Some("document");
+    let is_nav_entry = matches!(
+        orig_path.as_str(),
+        "/webfig"
+            | "/webfig/"
+            | "/userman"
+            | "/userman/"
+            | "/um5"
+            | "/um5/"
+            | "/graphs"
+            | "/graphs/"
+            | "/winbox"
+            | "/winbox/"
+            | "/help"
+            | "/help/"
+    ) || is_doc_fetch;
+    if req.method() == axum::http::Method::GET && is_nav_entry {
+        let q = req
+            .uri()
+            .query()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("?{}", s))
+            .unwrap_or_default();
+        return Redirect::temporary(&format!("/p/{}{}{}", tgt.raw, orig_path, q)).into_response();
+    }
+    let rest = orig_path.trim_start_matches('/').to_string();
     proxy_device_inner(state, tgt.raw, rest, req).await
 }
 
@@ -6853,6 +7029,10 @@ async fn proxy_device_inner(
         ) {
             builder = builder.header(hn, hv);
         }
+    }
+
+    if let Ok(p_ck) = HeaderValue::from_str(&format!("alqanas_proxy_last={}; Path=/; SameSite=Lax", tgt.raw)) {
+        builder = builder.header(header::SET_COOKIE, p_ck);
     }
 
     builder

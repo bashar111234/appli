@@ -1,14 +1,16 @@
 {% if is_root %}
 <style>
   .rc-backdrop {
-    position: fixed; inset: 0; background: var(--modal-backdrop); backdrop-filter: blur(4px);
+    position: fixed; inset: 0; background: var(--modal-backdrop);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     z-index: 200; display: none; align-items: center; justify-content: center; padding: 14px;
   }
   .rc-backdrop.open { display: flex; }
   .rc-modal {
     width: 100%; max-width: 960px; max-height: 90vh; background: var(--modal-bg);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
     border: 1px solid var(--border-strong); border-top: 3px solid var(--gold-solid);
-    border-radius: 16px; display: flex; flex-direction: column;
+    border-radius: var(--radius-xl); display: flex; flex-direction: column;
     overflow: hidden; box-shadow: var(--shadow-modal); color: var(--text);
   }
   .rc-hdr {
@@ -16,12 +18,13 @@
     background: var(--root-hdr-bg); border-bottom: 1px solid var(--border-strong);
   }
   .rc-hdr h2 { margin: 0; font-size: 16px; font-weight: 800; color: var(--root-hdr-fg); }
-  .rc-tabs { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 18px; background: var(--surface-inset); border-bottom: 1px solid var(--border); }
+  .rc-tabs { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 18px; background: var(--bg-subtle); border-bottom: 1px solid var(--border); }
   .rc-tab {
-    padding: 7px 12px; border-radius: 9px; border: 1px solid var(--border-strong);
+    padding: 7px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
     background: var(--btn-tonal-bg); color: var(--text-2); cursor: pointer;
-    font-size: 12.5px; font-weight: 700;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms var(--ease-press);
+    font-size: 12.5px; font-weight: 700; font-family: inherit;
+    transition-property: background-color, border-color, color, transform;
+    transition-duration: 140ms; transition-timing-function: var(--ease-out);
   }
   .rc-tab:hover { border-color: var(--gold-solid); }
   .rc-tab:active { transform: scale(0.96); }
@@ -30,11 +33,17 @@
   .rc-pane { display: none; }
   .rc-pane.active { display: block; }
   .rc-card {
-    background: var(--surface-inset); border: 1px solid var(--border-strong);
-    border-right: 3px solid var(--gold-solid); border-radius: 12px;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    border-right: 3px solid var(--gold-solid); border-radius: var(--radius-md);
     padding: 14px 16px; margin-bottom: 14px;
   }
   .rc-card h3 { margin: 0 0 8px; font-size: 14.5px; font-weight: 800; color: var(--gold-fg); }
+  .rc-badge {
+    display: inline-block; padding: 2px 7px; border-radius: var(--radius-xs);
+    font-size: 10.8px; font-weight: 700; margin-inline-start: 6px;
+  }
+  .rc-b-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); }
+  .rc-b-run { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-border); }
 </style>
 <div class="rc-backdrop" id="rootConsoleBackdrop">
   <div class="rc-modal">

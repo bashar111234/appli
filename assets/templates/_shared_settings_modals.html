@@ -1,21 +1,27 @@
 <style>
   .aq-sh-overlay{
     display:none;position:fixed;inset:0;z-index:1120;
-    background:rgba(2,6,23,.78);backdrop-filter:blur(6px);
+    background:var(--modal-backdrop,rgba(2,6,23,.78));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
     align-items:center;justify-content:center;padding:14px;
   }
   .aq-sh-box{
-    background:var(--surface,#0f172a);color:var(--text,#f1f5f9);
+    background:var(--modal-bg,rgba(15,23,42,.96));
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+    color:var(--ink-primary,#f1f5f9);
     border:1px solid var(--border-strong,rgba(255,255,255,.16));
-    border-radius:16px;width:100%;max-height:90vh;overflow:auto;padding:18px;
-    box-shadow:0 22px 58px rgba(0,0,0,.48);
+    border-radius:var(--radius-lg,14px);width:100%;max-height:90vh;overflow:auto;padding:18px;
+    box-shadow:var(--shadow-modal,0 22px 58px rgba(0,0,0,.48));
   }
   .aq-sh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
   .aq-sh-fld{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted,#94a3b8)}
   .aq-sh-fld input,.aq-sh-fld textarea{
     background:var(--input-bg,var(--surface-inset,#0b1220));
-    color:var(--text,#f1f5f9);border:1px solid var(--border-strong,#334155);
-    border-radius:9px;padding:8px 10px;font-family:inherit;font-size:13px;min-height:38px;
+    color:var(--ink-primary,#f1f5f9);border:1px solid var(--input-border,var(--border-strong,#334155));
+    border-radius:var(--radius-sm,8px);padding:8px 10px;font-family:inherit;font-size:13px;min-height:38px;
+  }
+  .aq-sh-panel{
+    margin-top:12px;padding:11px;border-radius:var(--radius-md,10px);
+    border:1px solid var(--border);background:var(--bg-subtle);font-size:12px;
   }
 </style>
 
@@ -133,7 +139,7 @@ async function openMtSettingsModal(){
     const j = await r.json();
     if(!j.ok){ box.innerHTML = 'تعذر الجلب'; return; }
     const s = j.settings || {};
-    const admTxt = (s.admin_bypass_devices || []).map(a => `${a.mac} | ${a.label}`).join('\n');
+    const admTxt = (s.admin_bypass_devices || []).map(a => `${a.mac} | ${a.label}${a.local_only ? ' | local' : ''}`).join('\n');
     const lbs = (Array.isArray(s.load_balancers) && s.load_balancers.length)
       ? s.load_balancers : (s.lb_ip ? [{name: 'LB-1', ip: s.lb_ip}] : []);
     const lbRowsHtml = lbs.map(lb => mtLbRowHtml(lb.name || 'LB', lb.ip || '')).join('');
@@ -147,7 +153,7 @@ async function openMtSettingsModal(){
         <label class="aq-sh-fld">عتبة ضوضاء الفيلان (Mbps)<input type="text" id="mtsNoise" value="${_aqShEsc(s.vlan_noise_floor_mbps ?? 0.05)}" dir="ltr"></label>
         <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin-top:8px;cursor:pointer;"><input type="checkbox" id="mtsEnabled" ${s.enabled ? 'checked' : ''}> تفعيل مراقبة المايكروتيك</label>
       </div>
-      <div style="margin-top:12px;padding:10px;border-radius:11px;border:1px solid var(--border,#1e293b);background:rgba(15,23,42,.35);">
+      <div class="aq-sh-panel">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
           <strong style="font-size:12.5px;">راوترات الدمج (Multi-LB)</strong>
           <button type="button" class="btn btn-sm" onclick="document.getElementById('mtsLbList').insertAdjacentHTML('beforeend', mtLbRowHtml('LB-'+(document.querySelectorAll('.mts-lb-row').length+1), ''))">+ إضافة راوتر دمج</button>
@@ -188,9 +194,9 @@ async function mtDiscoverIfacesNow(){
     const j = await r.json();
     if(!j.ok){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(j.error||'تعذر الاكتشاف')}</div>`; return; }
     const vlans = j.vlans || j.interfaces || [];
-    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;font-size:12px;">
-      <strong style="color:#34d399;">✓ تم الاتصال — الواجهات المكتشفة (${vlans.length}):</strong>
-      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${vlans.slice(0,80).map(v => `<span class="badge" style="direction:ltr;font-family:monospace;">${_aqShEsc(typeof v==='string'?v:(v.name||JSON.stringify(v)))}</span>`).join('')}</div>
+    out.innerHTML = `<div class="aq-sh-panel">
+      <strong style="color:var(--ok-fg,#34d399);">✓ تم الاتصال — الواجهات المكتشفة (${vlans.length}):</strong>
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${vlans.slice(0,80).map(v => `<span class="badge" style="direction:ltr;font-family:var(--font-mono);">${_aqShEsc(typeof v==='string'?v:(v.name||JSON.stringify(v)))}</span>`).join('')}</div>
     </div>`;
   }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(e)}</div>`; }
 }
@@ -211,8 +217,8 @@ async function mtFetchBypassNow(){
     const j = await r.json();
     const rows = j.devices || j.bypass || j.rows || [];
     if(!j.ok || !rows.length){ out.innerHTML = `<div style="color:#fbbf24;font-size:12px;">${_aqShEsc(j.error||'لا توجد أجهزة Bypass مكتشفة')}</div>`; return; }
-    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;font-size:12px;">
-      <strong style="color:#34d399;">اضغط على أي جهاز لإضافته لقائمة الإدارة (${rows.length}):</strong>
+    out.innerHTML = `<div class="aq-sh-panel">
+      <strong style="color:var(--ok-fg,#34d399);">اضغط على أي جهاز لإضافته لقائمة الإدارة (${rows.length}):</strong>
       <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto;">${rows.map(d => {
         const mac = d.mac || d['mac-address'] || '';
         const lbl = d.label || d.comment || d.address || mac;
@@ -240,12 +246,12 @@ async function mtGenScriptNow(){
     });
     const j = await r.json();
     const sc = j.script || j.dist_script || JSON.stringify(j, null, 2);
-    out.innerHTML = `<div style="padding:9px;border-radius:9px;background:#071120;border:1px solid #1e3a5f;">
+    out.innerHTML = `<div class="aq-sh-panel">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-        <strong style="font-size:12px;color:#38bdf8;">سكربت تهيئة المايكروتيك (RouterOS):</strong>
+        <strong style="font-size:12px;color:var(--cyan-fg,#38bdf8);">سكربت تهيئة المايكروتيك (RouterOS):</strong>
         <button type="button" class="btn btn-sm" onclick="navigator.clipboard.writeText(this.parentElement.nextElementSibling.textContent)">نسخ</button>
       </div>
-      <pre style="margin:0;white-space:pre-wrap;direction:ltr;font-size:11px;color:#e2e8f0;max-height:130px;overflow:auto;">${_aqShEsc(sc)}</pre>
+      <pre style="margin:0;white-space:pre-wrap;direction:ltr;font-size:11px;background:var(--code-bg);color:var(--code-fg);border:1px solid var(--code-border);padding:8px;border-radius:var(--radius-sm);max-height:130px;overflow:auto;">${_aqShEsc(sc)}</pre>
     </div>`;
   }catch(e){ out.innerHTML = `<div style="color:#fca5a5;font-size:12px;">${_aqShEsc(e)}</div>`; }
 }
@@ -259,7 +265,9 @@ async function saveMtSettingsForm(){
     const parts = t.split('|');
     const mac = (parts[0] || '').trim();
     const label = (parts[1] || mac).trim();
-    if(mac) adms.push({mac, label});
+    const flagRaw = (parts[2] || '').trim().toLowerCase();
+    const local_only = ['local','local_only','true','1','yes'].includes(flagRaw);
+    if(mac) adms.push({mac, label, local_only});
   }
   const lbs = [];
   document.querySelectorAll('.mts-lb-row').forEach(r => {

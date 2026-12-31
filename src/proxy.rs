@@ -1,5 +1,7 @@
 use crate::config::validate_ipv4;
+use flate2::read::GzDecoder;
 use regex::{Captures, Regex};
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -123,7 +125,11 @@ pub fn filter_upstream_cookies(cookie_hdr: &str) -> String {
             continue;
         }
         let name = t.split('=').next().unwrap_or("").trim();
-        if name == "alqanas_sess" || name == "alqanas_rs_sess" || name == "alqanas_csrf" {
+        if name == "alqanas_sess"
+            || name == "alqanas_rs_sess"
+            || name == "alqanas_csrf"
+            || name == "alqanas_proxy_last"
+        {
             continue;
         }
         out.push(t);
@@ -183,8 +189,16 @@ pub fn rewrite_js_paths(js: &str, target: &ProxyTarget) -> String {
         ("'/luci-static/", "/luci-static/"),
         ("\"/ubus\"", "/ubus"),
         ("'/ubus'", "/ubus"),
-        ("\"/webfig/", "/webfig/"),
-        ("'/webfig/", "/webfig/"),
+        ("\"/webfig", "/webfig"),
+        ("'/webfig", "/webfig"),
+        ("\"/graphs", "/graphs"),
+        ("'/graphs", "/graphs"),
+        ("\"/files/", "/files/"),
+        ("'/files/", "/files/"),
+        ("\"/winbox", "/winbox"),
+        ("'/winbox", "/winbox"),
+        ("\"/help", "/help"),
+        ("'/help", "/help"),
         ("\"/jsproxy", "/jsproxy"),
         ("'/jsproxy", "/jsproxy"),
         ("\"/userman", "/userman"),
@@ -211,6 +225,26 @@ pub fn rewrite_js_paths(js: &str, target: &ProxyTarget) -> String {
     out
 }
 
+fn script_block_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?is)(<script\b[^>]*>)(.*?)(</script>)"#).unwrap())
+}
+
+fn rewrite_inline_scripts(html: &str, target: &ProxyTarget) -> String {
+    script_block_regex()
+        .replace_all(html, |caps: &Captures| {
+            let open = &caps[1];
+            let body = &caps[2];
+            let close = &caps[3];
+            if body.trim().is_empty() {
+                return format!("{}{}{}", open, body, close);
+            }
+            let rw_body = rewrite_js_paths(body, target);
+            format!("{}{}{}", open, rw_body, close)
+        })
+        .into_owned()
+}
+
 /// Injects client-side `fetch`/`XHR` root-prefix hook + rewrites root-relative attributes inside HTML.
 pub fn rewrite_html(html: &str, target: &ProxyTarget) -> String {
     let prefix = format!("/p/{}", target.raw);
@@ -234,7 +268,7 @@ pub fn rewrite_html(html: &str, target: &ProxyTarget) -> String {
         })
         .into_owned();
 
-    let step3 = rewrite_css(&step2, target);
+    let step3 = rewrite_inline_scripts(&rewrite_css(&step2, target), target);
 
     let hook = format!(
         r#"<script>(function(){{var P={prefix_json};function rw(u){{if(typeof u!=='string')return u;if(u.indexOf(P+'/')===0||u===P)return u;if(u.charAt(0)==='/'&&u.charAt(1)!=='/')return P+u;return u;}}if(window.fetch){{var _f=window.fetch;window.fetch=function(i,n){{if(typeof i==='string')i=rw(i);else if(i&&typeof i.url==='string'){{try{{i=new Request(rw(i.url),i);}}catch(_e){{}}}}return _f.call(this,i,n);}};}}if(window.XMLHttpRequest){{var _o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){{var a=Array.prototype.slice.call(arguments);if(typeof u==='string')a[1]=rw(u);return _o.apply(this,a);}};}}}})();</script>"#,
@@ -258,6 +292,30 @@ pub struct UpstreamResp {
     pub body: Vec<u8>,
 }
 
+fn maybe_gunzip_response(headers: &mut Vec<(String, String)>, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    let has_gzip_hdr = headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("content-encoding") && v.to_ascii_lowercase().contains("gzip")
+    });
+    let is_gzip_magic = body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b;
+    if !has_gzip_hdr && !is_gzip_magic {
+        return Ok(body);
+    }
+    if !is_gzip_magic {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
+        return Ok(body);
+    }
+    let mut decoder = GzDecoder::new(&body[..]).take((MAX_RESP_BYTES + 1) as u64);
+    let mut out = Vec::new();
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| format!("تعذر فك ضغط gzip من الجهاز: {}", e))?;
+    if out.len() > MAX_RESP_BYTES {
+        return Err("حجم استجابة الجهاز بعد فك الضغط يتجاوز 4 ميجابايت".to_string());
+    }
+    headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
+    Ok(out)
+}
+
 /// Executes one blocking HTTP proxy hop via `ureq` with redirect suppression and bounded body size.
 pub fn execute_upstream_http(
     method: &str,
@@ -276,7 +334,7 @@ pub fn execute_upstream_http(
         .build();
 
     let mut req = agent.request(method, upstream_url);
-    req = req.set("Accept-Encoding", "identity");
+    req = req.set("Accept-Encoding", "gzip");
     for (k, v) in req_headers {
         req = req.set(&k, &v);
     }
@@ -307,7 +365,7 @@ pub fn execute_upstream_http(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        match std::io::Read::read(&mut reader, &mut chunk) {
+        match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 if buf.len() + n > MAX_RESP_BYTES {
@@ -319,10 +377,12 @@ pub fn execute_upstream_http(
         }
     }
 
+    let decoded = maybe_gunzip_response(&mut out_headers, buf)?;
+
     Ok(UpstreamResp {
         status,
         headers: out_headers,
-        body: buf,
+        body: decoded,
     })
 }
 
@@ -370,10 +430,80 @@ mod tests {
         assert!(sc.contains("Path=/p/192.168.254.10/"));
         assert!(!sc.contains("Domain="));
         assert_eq!(
-            filter_upstream_cookies("alqanas_sess=xyz; sysauth=123; alqanas_csrf=foo"),
+            filter_upstream_cookies("alqanas_sess=xyz; alqanas_proxy_last=192.168.254.10; sysauth=123; alqanas_csrf=foo"),
             "sysauth=123"
         );
+        let inline_html = "<html><head></head><body><script>var u='/jsproxy'; var w=\"/webfig/\";</script></body></html>";
+        let rw_inline = rewrite_html(inline_html, &tgt);
+        assert!(rw_inline.contains("'/p/192.168.254.10/jsproxy'"));
+        assert!(rw_inline.contains("\"/p/192.168.254.10/webfig/\""));
         let rt = extract_target_from_referer("https://lab.alqanasnet.cc.cd/p/192.168.254.10/um5/").unwrap();
         assert_eq!(rt.ip, "192.168.254.10");
+    }
+
+    #[test]
+    fn test_maybe_gunzip_response_decompresses_and_strips_encoding() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let orig = b"<html><head></head><body><script>var a='/webfig/';</script></body></html>";
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(orig).unwrap();
+        let gz = enc.finish().unwrap();
+        let mut hdrs = vec![
+            ("Content-Type".to_string(), "text/html".to_string()),
+            ("Content-Encoding".to_string(), "gzip".to_string()),
+        ];
+        let out = maybe_gunzip_response(&mut hdrs, gz).unwrap();
+        assert_eq!(out, orig);
+        assert!(!hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+    }
+
+    #[test]
+    fn test_execute_upstream_http_sends_gzip_and_avoids_406() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).unwrap();
+            let req_str = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            if req_str.contains("accept-encoding: gzip") {
+                let html = b"<html><head></head><body>WebFig OK</body></html>";
+                let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(html).unwrap();
+                let gz = enc.finish().unwrap();
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    gz.len()
+                );
+                sock.write_all(hdr.as_bytes()).unwrap();
+                sock.write_all(&gz).unwrap();
+            } else {
+                let body = b"Error 406: Not Acceptable";
+                let hdr = format!(
+                    "HTTP/1.1 406 Not Acceptable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(hdr.as_bytes()).unwrap();
+                sock.write_all(body).unwrap();
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{}/webfig/", port);
+        let res = execute_upstream_http("GET", &url, vec![], vec![]).unwrap();
+        assert_eq!(res.status, 200);
+        assert_eq!(
+            String::from_utf8_lossy(&res.body),
+            "<html><head></head><body>WebFig OK</body></html>"
+        );
+        assert!(!res
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+        handle.join().unwrap();
     }
 }

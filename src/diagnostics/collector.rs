@@ -409,11 +409,56 @@ pub async fn probe_tier_a_aps(
     out
 }
 
+fn infer_gateway_from_proc_route(ap_ip: &str, route_txt: &str) -> Option<String> {
+    let ap_addr: std::net::Ipv4Addr = ap_ip.trim().parse().ok()?;
+    let ap_u32 = u32::from(ap_addr);
+    let mut best: Option<(u32, String)> = None;
+    for line in route_txt.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 8 || cols[0] == "lo" {
+            continue;
+        }
+        let Ok(flags) = u32::from_str_radix(cols[3], 16) else { continue };
+        if flags & 0x1 == 0 {
+            continue;
+        }
+        let Ok(dest_raw) = u32::from_str_radix(cols[1], 16) else { continue };
+        let Ok(gw_raw) = u32::from_str_radix(cols[2], 16) else { continue };
+        let Ok(mask_raw) = u32::from_str_radix(cols[7], 16) else { continue };
+        let dest = u32::from(std::net::Ipv4Addr::from(dest_raw.to_ne_bytes()));
+        let gw = std::net::Ipv4Addr::from(gw_raw.to_ne_bytes());
+        let mask = u32::from(std::net::Ipv4Addr::from(mask_raw.to_ne_bytes()));
+        if dest == 0 || mask == 0 {
+            continue;
+        }
+        if (ap_u32 & mask) != (dest & mask) {
+            continue;
+        }
+        let prefix_len = mask.count_ones();
+        let candidate = if u32::from(gw) != 0 {
+            gw.to_string()
+        } else if mask != u32::MAX {
+            std::net::Ipv4Addr::from((ap_u32 & mask) | 1).to_string()
+        } else {
+            continue;
+        };
+        if best.as_ref().map(|(b, _)| prefix_len > *b).unwrap_or(true) {
+            best = Some((prefix_len, candidate));
+        }
+    }
+    best.map(|(_, g)| g)
+}
+
 pub fn infer_gateway_for_ip(ap_ip: &str, explicit_gw: Option<&str>) -> String {
     if let Some(g) = explicit_gw {
         let gt = g.trim();
         if !gt.is_empty() {
             return gt.to_string();
+        }
+    }
+    if let Ok(route_txt) = std::fs::read_to_string("/proc/net/route") {
+        if let Some(gw) = infer_gateway_from_proc_route(ap_ip, &route_txt) {
+            return gw;
         }
     }
     let octs: Vec<&str> = ap_ip.trim().split('.').collect();
@@ -571,5 +616,21 @@ running=1
         assert!(sc.contains("GW_IP=\"192.168.50.1\""));
         assert!(sc.contains("PEER_IP=\"192.168.50.26\""));
         assert!(sc.contains("DEPLOY_OK"));
+    }
+
+    #[test]
+    fn test_infer_gateway_non24_proc_route() {
+        // /22 direct route 10.0.0.0/255.255.252.0 (little-endian hex: 0000000A, mask 00FCFFFF)
+        let route = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+                     br-lan\t0000000A\t00000000\t0001\t0\t0\t0\t00FCFFFF\t0\t0\t0\n";
+        let gw = infer_gateway_from_proc_route("10.0.2.75", route);
+        assert_eq!(gw.as_deref(), Some("10.0.0.1"));
+        // Routed subnet 10.10.0.0/23 via 172.16.254.1 (dest=00000A0A, gw=01FE10AC, mask=00FEFFFF)
+        let routed = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+                      eth0\t00000A0A\t01FE10AC\t0003\t0\t0\t0\t00FEFFFF\t0\t0\t0\n";
+        assert_eq!(
+            infer_gateway_from_proc_route("10.10.1.44", routed).as_deref(),
+            Some("172.16.254.1")
+        );
     }
 }
